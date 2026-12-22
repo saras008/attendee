@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="840" height="500" viewBox="0 0 840 500" role="img" aria-label="Cetak dan pasang label QR">
+<rect width="840" height="500" rx="20" fill="#eff6ff"/>
+<rect width="840" height="108" rx="20" fill="#102447"/>
+<text x="28" y="46" fill="#fff" font-family="Arial, sans-serif" font-size="29" font-weight="700">Cetak dan pasang label QR</text>
+<text x="28" y="76" fill="#dbeafe" font-family="Arial, sans-serif" font-size="16" font-weight="400">Label dipasang di titik pemeriksaan yang sesuai</text>
+<rect x="24" y="123" width="792" height="77" rx="13" fill="#fff" stroke="#d4e1f3"/>
+<circle cx="56" cy="161" r="17" fill="#1d4ed8"/>
+<text x="51" y="167" fill="#fff" font-family="Arial, sans-serif" font-size="17" font-weight="700">1</text>
+<text x="87" y="155" fill="#102447" font-family="Arial, sans-serif" font-size="19" font-weight="700">Cetak label</text>
+<text x="87" y="179" fill="#334766" font-family="Arial, sans-serif" font-size="16" font-weight="400">Periksa nama dan kode checkpoint pada pratinjau.</text>
+<rect x="24" y="212" width="792" height="77" rx="13" fill="#fff" stroke="#d4e1f3"/>
+<circle cx="56" cy="250" r="17" fill="#1d4ed8"/>
+<text x="51" y="256" fill="#fff" font-family="Arial, sans-serif" font-size="17" font-weight="700">2</text>
+<text x="87" y="244" fill="#102447" font-family="Arial, sans-serif" font-size="19" font-weight="700">Pasang di titik yang sesuai</text>
+<text x="87" y="268" fill="#334766" font-family="Arial, sans-serif" font-size="16" font-weight="400">Pilih tempat yang mudah dijangkau dan dipindai petugas.</text>
+<rect x="24" y="301" width="792" height="77" rx="13" fill="#fff" stroke="#d4e1f3"/>
+<circle cx="56" cy="339" r="17" fill="#1d4ed8"/>
+<text x="51" y="345" fill="#fff" font-family="Arial, sans-serif" font-size="17" font-weight="700">3</text>
+<text x="87" y="333" fill="#102447" font-family="Arial, sans-serif" font-size="19" font-weight="700">Uji di aplikasi petugas</text>
+<text x="87" y="357" fill="#334766" font-family="Arial, sans-serif" font-size="16" font-weight="400">Buka putaran yang ditugaskan, lalu pindai label dari titik tersebut.</text>
+<rect x="24" y="390" width="792" height="77" rx="13" fill="#fff" stroke="#d4e1f3"/>
+<circle cx="56" cy="428" r="17" fill="#1d4ed8"/>
+<text x="51" y="434" fill="#fff" font-family="Arial, sans-serif" font-size="17" font-weight="700">4</text>
+<text x="87" y="422" fill="#102447" font-family="Arial, sans-serif" font-size="19" font-weight="700">Cetak ulang dari Daftar Checkpoint</text>
+<text x="87" y="446" fill="#334766" font-family="Arial, sans-serif" font-size="16" font-weight="400">Pilih Cetak QR, verifikasi dengan token yang sedang berlaku, lalu cetak.</text>
+</svg>

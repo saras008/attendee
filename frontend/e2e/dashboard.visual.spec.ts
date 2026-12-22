@@ -1,0 +1,69 @@
+import { expect, test, type Page } from "@playwright/test";
+
+import {
+  dashboardFixture,
+  officeSessionFixture,
+  superAdminDashboardFixture,
+  superAdminSessionFixture,
+} from "./fixtures/dashboard";
+
+async function prepare(page: Page, superAdmin: boolean) {
+  await page.context().addCookies([
+    { name: "sa_access", value: "visual-token", domain: "127.0.0.1", path: "/" },
+  ]);
+  const session = superAdmin ? superAdminSessionFixture : officeSessionFixture;
+  const dashboard = superAdmin ? superAdminDashboardFixture : dashboardFixture;
+  await page.addInitScript((userId: string) => {
+    window.localStorage.setItem(`smart-attendance:onboarding:${userId}:dashboard-onboarding-v1`, "done");
+  }, session.user.id);
+  await page.route("**/api/auth/session", (route) =>
+    route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(session) }),
+  );
+  await page.route("**/api/backend/**", (route) => {
+    const path = new URL(route.request().url()).pathname;
+    if (path.endsWith("/admin/dashboard/summary")) {
+      return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(dashboard) });
+    }
+    return route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({ items: [], total: 0, page: 1, page_size: 20, pages: 0 }),
+    });
+  });
+  await page.emulateMedia({ reducedMotion: "reduce" });
+}
+
+test("office dashboard desktop visual regression", async ({ page }) => {
+  await prepare(page, false);
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await page.goto("/dashboard");
+  await expect(page.getByRole("heading", { level: 1, name: "Ringkasan" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Tindak lanjut" })).toBeVisible();
+  await expect(page).toHaveScreenshot("dashboard-office-desktop.png", {
+    animations: "disabled",
+    caret: "hide",
+  });
+});
+
+test("office dashboard mobile visual regression", async ({ page }) => {
+  await prepare(page, false);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/dashboard");
+  await expect(page.getByRole("heading", { name: /Hari ini/ })).toBeVisible();
+  await expect(page).toHaveScreenshot("dashboard-office-mobile.png", {
+    animations: "disabled",
+    caret: "hide",
+  });
+});
+
+test("super admin dashboard desktop visual regression", async ({ page }) => {
+  await prepare(page, true);
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await page.goto("/dashboard");
+  await expect(page.getByRole("heading", { level: 1, name: "Ringkasan" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Status kepegawaian" })).toBeVisible();
+  await expect(page).toHaveScreenshot("dashboard-super-admin-desktop.png", {
+    animations: "disabled",
+    caret: "hide",
+  });
+});

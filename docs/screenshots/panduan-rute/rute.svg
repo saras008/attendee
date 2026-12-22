@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="840" height="500" viewBox="0 0 840 500" role="img" aria-label="Aktifkan rute dan jadwalkan putaran">
+<rect width="840" height="500" rx="20" fill="#eff6ff"/>
+<rect width="840" height="108" rx="20" fill="#102447"/>
+<text x="28" y="46" fill="#fff" font-family="Arial, sans-serif" font-size="29" font-weight="700">Aktifkan rute dan jadwalkan putaran</text>
+<text x="28" y="76" fill="#dbeafe" font-family="Arial, sans-serif" font-size="16" font-weight="400">Rute menentukan titik kunjungan. Putaran menentukan petugas dan jam.</text>
+<rect x="24" y="123" width="792" height="77" rx="13" fill="#fff" stroke="#d4e1f3"/>
+<circle cx="56" cy="161" r="17" fill="#1d4ed8"/>
+<text x="51" y="167" fill="#fff" font-family="Arial, sans-serif" font-size="17" font-weight="700">1</text>
+<text x="87" y="155" fill="#102447" font-family="Arial, sans-serif" font-size="19" font-weight="700">Buat Rute Patroli → Simpan Draf Rute</text>
+<text x="87" y="179" fill="#334766" font-family="Arial, sans-serif" font-size="16" font-weight="400">Pilih lokasi, kode, dan nama rute.</text>
+<rect x="24" y="212" width="792" height="77" rx="13" fill="#fff" stroke="#d4e1f3"/>
+<circle cx="56" cy="250" r="17" fill="#1d4ed8"/>
+<text x="51" y="256" fill="#fff" font-family="Arial, sans-serif" font-size="17" font-weight="700">2</text>
+<text x="87" y="244" fill="#102447" font-family="Arial, sans-serif" font-size="19" font-weight="700">Atur Urutan Checkpoint → Tinjau Sebelum Aktivasi</text>
+<text x="87" y="268" fill="#334766" font-family="Arial, sans-serif" font-size="16" font-weight="400">Pilih checkpoint aktif di lokasi rute dan susun urutannya.</text>
+<rect x="24" y="301" width="792" height="77" rx="13" fill="#fff" stroke="#d4e1f3"/>
+<circle cx="56" cy="339" r="17" fill="#1d4ed8"/>
+<text x="51" y="345" fill="#fff" font-family="Arial, sans-serif" font-size="17" font-weight="700">3</text>
+<text x="87" y="333" fill="#102447" font-family="Arial, sans-serif" font-size="19" font-weight="700">Aktifkan rute → Jadwalkan Putaran</text>
+<text x="87" y="357" fill="#334766" font-family="Arial, sans-serif" font-size="16" font-weight="400">Pilih tanggal tugas dan shift sekuriti yang sudah diterbitkan.</text>
+<rect x="24" y="390" width="792" height="77" rx="13" fill="#fff" stroke="#d4e1f3"/>
+<circle cx="56" cy="428" r="17" fill="#1d4ed8"/>
+<text x="51" y="434" fill="#fff" font-family="Arial, sans-serif" font-size="17" font-weight="700">4</text>
+<text x="87" y="422" fill="#102447" font-family="Arial, sans-serif" font-size="19" font-weight="700">Pilih petugas dan jam → Simpan</text>
+<text x="87" y="446" fill="#334766" font-family="Arial, sans-serif" font-size="16" font-weight="400">Lihat kembali putaran di Shift Ini dan cek di aplikasi petugas.</text>
+</svg>

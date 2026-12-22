@@ -1,0 +1,310 @@
+@import "tailwindcss" source("../");
+@config "../../tailwind.config.mjs";
+@source "./(auth)/login/page.tsx";
+@source "./(portal)/attendance/[id]/page.tsx";
+@source "./(portal)/attendance/page.tsx";
+@source "./(portal)/attendance/live/page.tsx";
+@source "./(portal)/audit-logs/page.tsx";
+@source "./(portal)/audit/page.tsx";
+@source "./(portal)/billing/page.tsx";
+@source "./(portal)/biometrics/page.tsx";
+@source "./(portal)/client-portal/page.tsx";
+@source "./(portal)/dashboard/page.tsx";
+@source "./(portal)/employees/[id]/page.tsx";
+@source "./(portal)/employees/page.tsx";
+@source "./(portal)/error.tsx";
+@source "./(portal)/layout.tsx";
+@source "./(portal)/not-found.tsx";
+@source "./(portal)/offices/page.tsx";
+@source "./(portal)/reports/page.tsx";
+@source "./(portal)/roster/page.tsx";
+@source "./(portal)/schedules/page.tsx";
+@source "./(portal)/settings/page.tsx";
+@source "./(portal)/system-health/page.tsx";
+@source "./(portal)/users/page.tsx";
+@source "../components/settings/user-management.tsx";
+@source "./layout.tsx";
+@source "./not-found.tsx";
+@source "./page.tsx";
+@source "../components/dashboard/action-queue.tsx";
+@source "../components/dashboard/command-center.tsx";
+@source "../components/dashboard/dashboard-analytics.tsx";
+@source "../components/dashboard/dashboard-charts.tsx";
+@source "../components/dashboard/dashboard-skeleton.tsx";
+@source "../components/dashboard/onboarding.tsx";
+@source "../components/dashboard/recent-activity.tsx";
+@source "../components/dashboard/stat-card.tsx";
+@source "../components/dashboard/super-admin-overview.tsx";
+@source "../components/dashboard/system-health.tsx";
+@source "../components/layout/app-shell.tsx";
+@source "../components/providers.tsx";
+@source "../components/schedules/schedule-policy-overview.tsx";
+@source "../components/schedules/shift-matrix.tsx";
+@source "../components/schedules/shift-templates.tsx";
+@source "../components/shared/confirm-dialog.tsx";
+@source "../components/shared/dashboard-breadcrumb.tsx";
+@source "../components/shared/data-freshness.tsx";
+@source "../components/shared/data-table.tsx";
+@source "../components/shared/entity-pickers.tsx";
+@source "../components/shared/entity-select.tsx";
+@source "../components/shared/filter-chips.tsx";
+@source "../components/shared/form-field.tsx";
+@source "../components/shared/global-search.tsx";
+@source "../components/shared/map-preview.tsx";
+@source "../components/shared/page-header.tsx";
+@source "../components/shared/pagination.tsx";
+@source "../components/shared/permission-gate.tsx";
+@source "../components/shared/resource-manager.tsx";
+@source "../components/shared/status-badge.tsx";
+@source "../components/shared/term-help.tsx";
+@source "../components/ui/badge.tsx";
+@source "../components/ui/button.tsx";
+@source "../components/ui/card.tsx";
+@source "../components/ui/checkbox.tsx";
+@source "../components/ui/dialog.tsx";
+@source "../components/ui/dropdown-menu.tsx";
+@source "../components/ui/feedback.tsx";
+@source "../components/ui/input.tsx";
+@source "../components/ui/label.tsx";
+@source "../components/ui/select.tsx";
+@source "../components/ui/switch.tsx";
+@source "../components/ui/table.tsx";
+@source "../components/ui/tabs.tsx";
+@source "../components/ui/textarea.tsx";
+@source "../components/ui/toast.tsx";
+@source "../hooks/use-debounced-value.ts";
+@source "../hooks/use-session.tsx";
+
+@theme {
+  --font-sans: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --color-background: hsl(var(--background));
+  --color-foreground: hsl(var(--foreground));
+  --color-card: hsl(var(--card));
+  --color-card-foreground: hsl(var(--card-foreground));
+  --color-popover: hsl(var(--popover));
+  --color-popover-foreground: hsl(var(--popover-foreground));
+  --color-primary: hsl(var(--primary));
+  --color-primary-foreground: hsl(var(--primary-foreground));
+  --color-secondary: hsl(var(--secondary));
+  --color-secondary-foreground: hsl(var(--secondary-foreground));
+  --color-muted: hsl(var(--muted));
+  --color-muted-foreground: hsl(var(--muted-foreground));
+  --color-accent: hsl(var(--accent));
+  --color-accent-foreground: hsl(var(--accent-foreground));
+  --color-destructive: hsl(var(--destructive));
+  --color-destructive-foreground: hsl(var(--destructive-foreground));
+  --color-border: hsl(var(--border));
+  --color-input: hsl(var(--input));
+  --color-ring: hsl(var(--ring));
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+}
+
+:root {
+  --radius: 0.625rem;
+  --background: 225 38% 97%;
+  --foreground: 222 35% 14%;
+  --card: 0 0% 100%;
+  --card-foreground: 222 35% 14%;
+  --popover: 0 0% 100%;
+  --popover-foreground: 222 47% 11%;
+  --primary: 221 83% 53%;
+  --primary-foreground: 210 40% 98%;
+  --secondary: 210 40% 96%;
+  --secondary-foreground: 222 47% 11%;
+  --muted: 220 30% 96%;
+  --muted-foreground: 216 14% 43%;
+  --accent: 214 95% 93%;
+  --accent-foreground: 222 47% 11%;
+  --destructive: 0 72% 51%;
+  --destructive-foreground: 210 40% 98%;
+  --border: 218 28% 89%;
+  --input: 218 28% 89%;
+  --ring: 221 83% 53%;
+  --success: 142 71% 45%;
+  --warning: 38 92% 50%;
+  --info: 199 89% 48%;
+}
+
+.dark {
+  --background: 222 47% 7%;
+  --foreground: 210 40% 96%;
+  --card: 222 40% 10%;
+  --card-foreground: 210 40% 96%;
+  --popover: 222 40% 10%;
+  --popover-foreground: 210 40% 96%;
+  --primary: 217 91% 60%;
+  --primary-foreground: 222 47% 11%;
+  --secondary: 217 33% 17%;
+  --secondary-foreground: 210 40% 96%;
+  --muted: 217 33% 17%;
+  --muted-foreground: 215 20% 65%;
+  --accent: 217 33% 20%;
+  --accent-foreground: 210 40% 96%;
+  --destructive: 0 63% 45%;
+  --destructive-foreground: 210 40% 98%;
+  --border: 217 33% 20%;
+  --input: 217 33% 20%;
+  --ring: 217 91% 60%;
+  --success: 142 69% 45%;
+  --warning: 38 92% 50%;
+  --info: 199 89% 48%;
+}
+
+@layer base {
+  * {
+    border-color: hsl(var(--border));
+  }
+
+  body {
+    background-color: hsl(var(--background));
+    color: hsl(var(--foreground));
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+  }
+
+  ::selection {
+    background-color: hsl(var(--primary) / 0.18);
+  }
+}
+
+@layer utilities {
+  .text-success {
+    color: hsl(var(--success));
+  }
+
+  .text-warning {
+    color: hsl(var(--warning));
+  }
+
+  .text-info {
+    color: hsl(var(--info));
+  }
+
+  .bg-success {
+    background-color: hsl(var(--success));
+  }
+
+  .bg-warning {
+    background-color: hsl(var(--warning));
+  }
+
+  .bg-info {
+    background-color: hsl(var(--info));
+  }
+
+  .scrollbar-thin {
+    scrollbar-width: thin;
+  }
+}
+
+@keyframes fade-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.animate-fade-in {
+  animation: fade-in 180ms ease-out;
+}
+
+.dashboard-workspace {
+  --dashboard-navy: #111d35;
+  --dashboard-blue: #155eef;
+  --dashboard-green: #15803d;
+  --dashboard-amber: #b45309;
+  --dashboard-violet: #6d28d9;
+  font-variant-numeric: tabular-nums;
+}
+
+.dashboard-workspace > [data-slot="card"] {
+  border-color: #dfe4ed;
+  box-shadow: 0 1px 2px rgb(17 29 53 / 0.045);
+}
+
+.dashboard-workspace [data-slot="card"] {
+  border-radius: 0.75rem;
+}
+
+.dashboard-workspace [data-slot="card-header"] {
+  padding: 1.25rem 1.25rem 1rem;
+}
+
+.dashboard-workspace [data-slot="card-title"] {
+  color: #172033;
+  font-weight: 700;
+  letter-spacing: -0.012em;
+}
+
+.dashboard-workspace [data-slot="card-description"] {
+  color: #667085;
+  line-height: 1.45;
+}
+
+.dashboard-filter-bar {
+  border-radius: 0.75rem !important;
+  border-color: #dfe4ed !important;
+  background:
+    linear-gradient(90deg, rgb(21 94 239 / 0.035), transparent 32%),
+    #ffffff !important;
+  box-shadow: 0 1px 2px rgb(17 29 53 / 0.04) !important;
+}
+
+.dashboard-kpi-grid {
+  gap: 1rem;
+}
+
+.dashboard-action-panel [data-slot="card"] {
+  border-color: #dfe4ed;
+  box-shadow: 0 1px 2px rgb(17 29 53 / 0.04);
+}
+
+.dashboard-analytics-shell {
+  border-color: #dfe4ed !important;
+  background: #ffffff !important;
+  box-shadow: 0 1px 2px rgb(17 29 53 / 0.04);
+}
+
+.dashboard-advanced {
+  border-color: #dfe4ed;
+  background: #ffffff;
+  box-shadow: 0 1px 2px rgb(17 29 53 / 0.04);
+}
+
+.dashboard-kpi-secondary,
+.desktop-operations {
+  display: none;
+}
+
+.mobile-operations {
+  display: block;
+}
+
+@media (min-width: 48rem) {
+  .dashboard-kpi-secondary,
+  .desktop-operations {
+    display: block;
+  }
+
+  .mobile-operations {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    scroll-behavior: auto !important;
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

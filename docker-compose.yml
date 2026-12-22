@@ -1,0 +1,187 @@
+# PostgreSQL and Redis back the API. External S3-compatible storage is optional.
+x-evidence-environment: &evidence-environment
+  ATTENDANCE_EVIDENCE_STORAGE_BACKEND: ${ATTENDANCE_EVIDENCE_STORAGE_BACKEND:-local}
+  ATTENDANCE_EVIDENCE_S3_BUCKET: ${ATTENDANCE_EVIDENCE_S3_BUCKET:-attendance-evidence}
+  ATTENDANCE_EVIDENCE_S3_PREFIX: ${ATTENDANCE_EVIDENCE_S3_PREFIX:-attendance-evidence}
+  ATTENDANCE_EVIDENCE_S3_REGION: ${ATTENDANCE_EVIDENCE_S3_REGION:-us-east-1}
+  ATTENDANCE_EVIDENCE_S3_ENDPOINT_URL: ${ATTENDANCE_EVIDENCE_S3_ENDPOINT_URL:-}
+  ATTENDANCE_EVIDENCE_S3_ACCESS_KEY_ID: ${ATTENDANCE_EVIDENCE_S3_ACCESS_KEY_ID:-}
+  ATTENDANCE_EVIDENCE_S3_SECRET_ACCESS_KEY: ${ATTENDANCE_EVIDENCE_S3_SECRET_ACCESS_KEY:-}
+  ATTENDANCE_EVIDENCE_SIGNED_URL_TTL_SECONDS: ${ATTENDANCE_EVIDENCE_SIGNED_URL_TTL_SECONDS:-300}
+  ATTENDANCE_EVIDENCE_RETENTION_DAYS: ${ATTENDANCE_EVIDENCE_RETENTION_DAYS:-90}
+  CLEANING_PHOTO_RETENTION_DAYS: ${CLEANING_PHOTO_RETENTION_DAYS:-}
+  PATROL_PHOTO_RETENTION_DAYS: ${PATROL_PHOTO_RETENTION_DAYS:-}
+  ISSUE_PHOTO_RETENTION_DAYS: ${ISSUE_PHOTO_RETENTION_DAYS:-}
+
+services:
+  postgres:
+    image: postgis/postgis:16-3.4
+    container_name: attendance-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: attendance
+      POSTGRES_USER: attendance
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+    ports:
+      - "127.0.0.1:${POSTGRES_HOST_PORT:-15432}:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U attendance -d attendance"]
+      interval: 5s
+      timeout: 5s
+      retries: 15
+    networks: [attendance]
+
+  redis:
+    image: redis:7.4-alpine
+    container_name: attendance-redis
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes", "--requirepass", "${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}"]
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}
+    ports:
+      - "127.0.0.1:${REDIS_HOST_PORT:-16379}:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -a $$REDIS_PASSWORD ping | grep PONG"]
+      interval: 5s
+      timeout: 5s
+      retries: 15
+    networks: [attendance]
+
+  # CPU-only by default. See docs/PHASE3.md for GPU deployment notes.
+  api:
+    build: .
+    container_name: attendance-api
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      <<: *evidence-environment
+      DATABASE_URL: postgresql+asyncpg://attendance:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@postgres:5432/attendance
+      REDIS_URL: redis://:${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}@redis:6379/0
+      BIOMETRIC_DETECTOR_MODEL_PATH: /app/models/face_detection_yunet_2023mar.onnx
+      BIOMETRIC_RECOGNIZER_MODEL_PATH: /app/models/arcfaceresnet100-11-int8.onnx
+      BIOMETRIC_REQUIRE_ONNX_MODELS: ${BIOMETRIC_REQUIRE_ONNX_MODELS:-true}
+      CLEANUP_STATE_PATH: /app/storage/state/cleanup.json
+      BACKUP_STATE_PATH: /app/backups/health.json
+    ports:
+      - "${API_BIND_ADDRESS:-127.0.0.1}:8000:8000"
+    volumes:
+      - ./models:/app/models:ro
+      - attendance_evidence_data:/app/storage/attendance-evidence
+      - ops_state:/app/storage/state
+      - ./backups:/app/backups:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8000/health/live >/dev/null || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+    deploy:
+      resources:
+        limits:
+          cpus: "2.0"
+          memory: 2G
+        reservations:
+          cpus: "0.5"
+          memory: 512M
+    command: >
+      sh -c "alembic upgrade head &&
+             python -m app.bootstrap &&
+             uvicorn app.main:app --host 0.0.0.0 --port 8000"
+    networks: [attendance]
+
+  web:
+    build:
+      context: ./frontend
+      args:
+        NEXT_PUBLIC_APP_URL: ${APP_URL:-http://localhost:3000}
+        NEXT_PUBLIC_PREVIEW_PAGES_ENABLED: ${NEXT_PUBLIC_PREVIEW_PAGES_ENABLED:-false}
+    container_name: attendance-web
+    restart: unless-stopped
+    env_file:
+      - path: ./frontend/.env
+        required: false
+    environment:
+      BACKEND_ORIGIN: http://api:8000
+      BACKEND_BASE_PATH: /api/v1
+      NEXT_PUBLIC_APP_URL: ${APP_URL:-http://localhost:3000}
+      NEXT_PUBLIC_PREVIEW_PAGES_ENABLED: ${NEXT_PUBLIC_PREVIEW_PAGES_ENABLED:-false}
+      COOKIE_SECURE: ${COOKIE_SECURE:-false}
+      COOKIE_SAME_SITE: ${COOKIE_SAME_SITE:-lax}
+    ports:
+      - "127.0.0.1:3000:3000"
+    depends_on:
+      api:
+        condition: service_healthy
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - node -e "fetch('http://127.0.0.1:3000/login').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+    networks: [attendance]
+
+  # Daily retention lifecycle runner. State is shared with the API so
+  # system-health can surface failures and staleness.
+  cleanup:
+    build: .
+    container_name: attendance-cleanup
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      <<: *evidence-environment
+      DATABASE_URL: postgresql+asyncpg://attendance:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@postgres:5432/attendance
+      REDIS_URL: redis://:${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}@redis:6379/0
+      CLEANUP_STATE_PATH: /app/storage/state/cleanup.json
+    volumes:
+      - ./models:/app/models:ro
+      - attendance_evidence_data:/app/storage/attendance-evidence
+      - ops_state:/app/storage/state
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks: [attendance]
+    command: >
+      sh -c "while true; do python -m app.jobs.run_cleanup || true; sleep 86400; done"
+
+  # Optional helper: docker compose --profile models run --rm model-downloader
+  model-downloader:
+    image: python:3.12-slim
+    container_name: attendance-model-downloader
+    profiles: ["models"]
+    volumes:
+      - ./models:/models
+    command:
+      - sh
+      - -c
+      - |
+        apt-get update &&
+        apt-get install -y --no-install-recommends ca-certificates curl &&
+        curl -fL --retry 3 -o /models/face_detection_yunet_2023mar.onnx \
+          https://github.com/opencv/opencv_zoo/raw/main/models/face_detection_yunet/face_detection_yunet_2023mar.onnx &&
+        curl -fL --retry 3 -o /models/arcfaceresnet100-11-int8.onnx \
+          https://github.com/onnx/models/raw/main/validated/vision/body_analysis/arcface/model/arcfaceresnet100-11-int8.onnx &&
+        sha256sum /models/*.onnx
+
+volumes:
+  postgres_data:
+    name: smart-attendance_postgres_recovered_data
+  redis_data:
+  attendance_evidence_data:
+  ops_state:
+
+networks:
+  attendance:
+    driver: bridge

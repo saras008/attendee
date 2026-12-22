@@ -1,0 +1,17 @@
+{
+  "Rules": [
+    {
+      "ID": "attendance-evidence-90d",
+      "Status": "Enabled",
+      "Filter": {
+        "Prefix": "attendance-evidence/"
+      },
+      "Expiration": {
+        "Days": 90
+      },
+      "NoncurrentVersionExpiration": {
+        "NoncurrentDays": 30
+      }
+    }
+  ]
+}

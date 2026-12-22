@@ -1,0 +1,917 @@
+from collections import defaultdict
+from collections.abc import Iterable
+from datetime import UTC, date, datetime, time, timedelta
+from typing import TypedDict
+from uuid import UUID
+from zoneinfo import ZoneInfo
+
+from fastapi import Request
+from sqlalchemy import and_, func, or_, select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.exceptions import ConflictError, ForbiddenError, NotFoundError, ValidationError
+from app.models.entities import (
+    AttendanceRecord,
+    BillingRun,
+    CleaningActivity,
+    CleaningAreaAssignment,
+    ClientCompany,
+    ClientCompanyUser,
+    ClientServiceContract,
+    Employee,
+    Office,
+    Organization,
+    PatrolScan,
+    Role,
+    RosterAssignment,
+    RosterPost,
+    User,
+    UserRole,
+)
+from app.permissions.context import (
+    AUDITOR,
+    BUJP_ADMIN,
+    CLIENT_VIEWER,
+    HR_ADMIN,
+    OFFICE_ADMIN,
+    SUPER_ADMIN,
+    TenantContext,
+)
+from app.services.audit_service import log_audit
+
+SERVICE_LABELS = {
+    "security": "Security",
+    "cleaning": "Cleaning Service",
+    "manpower": "Manpower",
+}
+SERVICE_CODES = set(SERVICE_LABELS)
+
+
+class _ServiceMetrics(TypedDict):
+    service_line: str
+    scheduled_count: int
+    on_duty_count: int
+    late_count: int
+    bko_replacement_count: int
+    patrol_scan_count_today: int
+    security_incident_count_today: int
+    cleaning_area_assignment_count_today: int
+    cleaning_checklist_submission_count_today: int
+    cleaning_open_issue_count: int
+    cleaning_inspection_count_today: int
+
+
+def _client_allowed_office_ids(ctx: TenantContext) -> set[UUID]:
+    return {
+        grant.office_id
+        for grant in ctx.grants
+        if grant.name == CLIENT_VIEWER and grant.office_id is not None
+    }
+
+
+def _assert_customer_admin(ctx: TenantContext) -> None:
+    if not (ctx.is_super_admin or HR_ADMIN in ctx.roles):
+        raise ForbiddenError("Client company management permission required")
+    ctx.assert_org_manage(ctx.organization_id)
+    ctx.assert_read_only()
+
+
+def _customer_response(
+    company: ClientCompany,
+    users: Iterable[UUID],
+    contracts: Iterable[ClientServiceContract],
+) -> dict:
+    return {
+        "id": company.id,
+        "name": company.name,
+        "code": company.code,
+        "status": company.status,
+        "user_ids": sorted(users, key=str),
+        "contracts": [
+            {
+                "id": contract.id,
+                "office_id": contract.office_id,
+                "service_line": contract.service_line,
+                "contract_reference": contract.contract_reference,
+                "start_date": contract.start_date,
+                "end_date": contract.end_date,
+                "status": contract.status,
+            }
+            for contract in contracts
+        ],
+    }
+
+
+async def _validate_customer_configuration(
+    db: AsyncSession,
+    ctx: TenantContext,
+    *,
+    user_ids: list[UUID],
+    contracts: list,
+) -> None:
+    if len(set(user_ids)) != len(user_ids):
+        raise ValidationError("A client user may only be assigned once")
+
+    if user_ids:
+        client_user_ids = set(
+            (
+                await db.scalars(
+                    select(User.id)
+                    .join(UserRole, UserRole.user_id == User.id)
+                    .join(Role, Role.id == UserRole.role_id)
+                    .where(
+                        User.id.in_(user_ids),
+                        User.organization_id == ctx.organization_id,
+                        User.is_active.is_(True),
+                        Role.name == CLIENT_VIEWER,
+                        or_(
+                            UserRole.organization_id.is_(None),
+                            UserRole.organization_id == ctx.organization_id,
+                        ),
+                    )
+                    .distinct()
+                )
+            ).all()
+        )
+        if client_user_ids != set(user_ids):
+            raise ValidationError("Every assigned user must be active and have the client_viewer role")
+
+    office_ids = {contract.office_id for contract in contracts}
+    if office_ids:
+        existing_office_ids = set(
+            (
+                await db.scalars(
+                    select(Office.id).where(
+                        Office.id.in_(office_ids),
+                        Office.organization_id == ctx.organization_id,
+                        Office.deleted_at.is_(None),
+                    )
+                )
+            ).all()
+        )
+        if existing_office_ids != office_ids:
+            raise ValidationError("Every contracted office must belong to this organization")
+
+    contract_keys = [
+        (contract.office_id, contract.service_line, contract.contract_reference)
+        for contract in contracts
+    ]
+    if len(set(contract_keys)) != len(contract_keys):
+        raise ValidationError("Duplicate active office and service contracts are not allowed")
+
+
+async def list_customers(db: AsyncSession, ctx: TenantContext) -> list[dict]:
+    _assert_customer_admin(ctx)
+    companies = list(
+        (
+            await db.scalars(
+                select(ClientCompany)
+                .where(ClientCompany.organization_id == ctx.organization_id)
+                .order_by(ClientCompany.name.asc())
+            )
+        ).all()
+    )
+    if not companies:
+        return []
+
+    company_ids = [company.id for company in companies]
+    user_rows = (
+        await db.execute(
+            select(ClientCompanyUser.client_company_id, ClientCompanyUser.user_id)
+            .where(ClientCompanyUser.client_company_id.in_(company_ids))
+        )
+    ).all()
+    contract_rows = list(
+        (
+            await db.scalars(
+                select(ClientServiceContract)
+                .where(ClientServiceContract.client_company_id.in_(company_ids))
+                .order_by(ClientServiceContract.office_id, ClientServiceContract.service_line)
+            )
+        ).all()
+    )
+    users_by_company: dict[UUID, list[UUID]] = defaultdict(list)
+    contracts_by_company: dict[UUID, list[ClientServiceContract]] = defaultdict(list)
+    for company_id, user_id in user_rows:
+        users_by_company[company_id].append(user_id)
+    for contract in contract_rows:
+        contracts_by_company[contract.client_company_id].append(contract)
+    return [
+        _customer_response(
+            company,
+            users_by_company[company.id],
+            contracts_by_company[company.id],
+        )
+        for company in companies
+    ]
+
+
+async def create_customer(
+    db: AsyncSession, ctx: TenantContext, payload, *, request: Request | None = None
+) -> dict:
+    _assert_customer_admin(ctx)
+    await _validate_customer_configuration(
+        db, ctx, user_ids=payload.user_ids, contracts=payload.contracts
+    )
+    company = ClientCompany(
+        organization_id=ctx.organization_id,
+        name=payload.name.strip(),
+        code=payload.code.upper(),
+        status="active",
+    )
+    db.add(company)
+    try:
+        await db.flush()
+        await _replace_customer_configuration(
+            db, ctx, company, user_ids=payload.user_ids, contracts=payload.contracts
+        )
+        await db.flush()
+    except IntegrityError as exc:
+        raise ConflictError("Client company or access configuration conflicts with existing data") from exc
+
+    await log_audit(
+        db,
+        ctx,
+        action="client_portal.customer_created",
+        resource_type="client_company",
+        resource_id=company.id,
+        after={
+            "code": company.code,
+            "contract_count": len(payload.contracts),
+            "user_count": len(payload.user_ids),
+        },
+        request=request,
+    )
+    contract_rows = list(
+        (
+            await db.scalars(
+                select(ClientServiceContract).where(
+                    ClientServiceContract.client_company_id == company.id
+                )
+            )
+        ).all()
+    )
+    return _customer_response(company, payload.user_ids, contract_rows)
+
+
+async def update_customer(
+    db: AsyncSession,
+    ctx: TenantContext,
+    customer_id: UUID,
+    payload,
+    *,
+    request: Request | None = None,
+) -> dict:
+    _assert_customer_admin(ctx)
+    company = await db.scalar(
+        select(ClientCompany).where(
+            ClientCompany.id == customer_id,
+            ClientCompany.organization_id == ctx.organization_id,
+        )
+    )
+    if company is None:
+        raise NotFoundError("Client company not found")
+    before = {"name": company.name, "status": company.status}
+    for key, value in payload.model_dump(exclude_unset=True).items():
+        if key == "name":
+            value = value.strip()
+        setattr(company, key, value)
+    await db.flush()
+    user_ids = list(
+        (
+            await db.scalars(
+                select(ClientCompanyUser.user_id).where(
+                    ClientCompanyUser.client_company_id == company.id
+                )
+            )
+        ).all()
+    )
+    contracts = list(
+        (
+            await db.scalars(
+                select(ClientServiceContract).where(
+                    ClientServiceContract.client_company_id == company.id
+                )
+            )
+        ).all()
+    )
+    await log_audit(
+        db,
+        ctx,
+        action="client_portal.customer_updated",
+        resource_type="client_company",
+        resource_id=company.id,
+        before=before,
+        after={"name": company.name, "status": company.status},
+        request=request,
+    )
+    return _customer_response(company, user_ids, contracts)
+
+
+async def _replace_customer_configuration(
+    db: AsyncSession,
+    ctx: TenantContext,
+    company: ClientCompany,
+    *,
+    user_ids: list[UUID],
+    contracts: list,
+) -> None:
+    await db.execute(
+        ClientCompanyUser.__table__.delete().where(
+            ClientCompanyUser.client_company_id == company.id
+        )
+    )
+    await db.execute(
+        ClientServiceContract.__table__.delete().where(
+            ClientServiceContract.client_company_id == company.id
+        )
+    )
+    db.add_all(
+        [
+            ClientCompanyUser(
+                organization_id=ctx.organization_id,
+                client_company_id=company.id,
+                user_id=user_id,
+            )
+            for user_id in user_ids
+        ]
+    )
+    db.add_all(
+        [
+            ClientServiceContract(
+                organization_id=ctx.organization_id,
+                client_company_id=company.id,
+                office_id=contract.office_id,
+                service_line=contract.service_line,
+                contract_reference=contract.contract_reference,
+                start_date=contract.start_date,
+                end_date=contract.end_date,
+                status=contract.status,
+            )
+            for contract in contracts
+        ]
+    )
+
+
+async def configure_customer(
+    db: AsyncSession,
+    ctx: TenantContext,
+    customer_id: UUID,
+    payload,
+    *,
+    request: Request | None = None,
+) -> dict:
+    _assert_customer_admin(ctx)
+    company = await db.scalar(
+        select(ClientCompany).where(
+            ClientCompany.id == customer_id,
+            ClientCompany.organization_id == ctx.organization_id,
+        )
+    )
+    if company is None:
+        raise NotFoundError("Client company not found")
+    await _validate_customer_configuration(
+        db, ctx, user_ids=payload.user_ids, contracts=payload.contracts
+    )
+    await _replace_customer_configuration(
+        db, ctx, company, user_ids=payload.user_ids, contracts=payload.contracts
+    )
+    try:
+        await db.flush()
+    except IntegrityError as exc:
+        raise ConflictError("Client company access configuration conflicts with another customer") from exc
+    contracts = list(
+        (
+            await db.scalars(
+                select(ClientServiceContract).where(
+                    ClientServiceContract.client_company_id == company.id
+                )
+            )
+        ).all()
+    )
+    await log_audit(
+        db,
+        ctx,
+        action="client_portal.customer_configuration_updated",
+        resource_type="client_company",
+        resource_id=company.id,
+        after={
+            "contract_count": len(payload.contracts),
+            "user_count": len(payload.user_ids),
+        },
+        request=request,
+    )
+    return _customer_response(company, payload.user_ids, contracts)
+
+
+async def _client_contract_scope(
+    db: AsyncSession,
+    ctx: TenantContext,
+    *,
+    today: date,
+) -> tuple[ClientCompany, dict[UUID, set[str]]]:
+    rows = (
+        await db.execute(
+            select(
+                ClientCompany,
+                ClientServiceContract.office_id,
+                ClientServiceContract.service_line,
+            )
+            .join(
+                ClientCompanyUser,
+                ClientCompanyUser.client_company_id == ClientCompany.id,
+            )
+            .join(
+                ClientServiceContract,
+                ClientServiceContract.client_company_id == ClientCompany.id,
+            )
+            .where(
+                ClientCompanyUser.user_id == ctx.user.id,
+                ClientCompany.organization_id == ctx.organization_id,
+                ClientCompany.status == "active",
+                ClientServiceContract.organization_id == ctx.organization_id,
+                ClientServiceContract.status == "active",
+                ClientServiceContract.start_date <= today,
+                or_(
+                    ClientServiceContract.end_date.is_(None),
+                    ClientServiceContract.end_date >= today,
+                ),
+            )
+        )
+    ).all()
+    if not rows:
+        raise ForbiddenError("Active client company and service contracts are required")
+
+    company = rows[0][0]
+    services_by_office: dict[UUID, set[str]] = defaultdict(set)
+    for _, office_id, service_line in rows:
+        if service_line in SERVICE_CODES:
+            services_by_office[office_id].add(service_line)
+
+    explicit_offices = _client_allowed_office_ids(ctx)
+    if explicit_offices:
+        services_by_office = {
+            office_id: services
+            for office_id, services in services_by_office.items()
+            if office_id in explicit_offices
+        }
+    if not services_by_office:
+        raise ForbiddenError("No contracted office is within the user's access scope")
+    return company, services_by_office
+
+
+def _assert_internal_portal_scope(ctx: TenantContext) -> set[UUID]:
+    allowed_roles = {
+        CLIENT_VIEWER,
+        HR_ADMIN,
+        AUDITOR,
+        OFFICE_ADMIN,
+        BUJP_ADMIN,
+        SUPER_ADMIN,
+    }
+    if not (ctx.is_super_admin or ctx.roles & allowed_roles):
+        raise ForbiddenError("Client portal access required")
+    if ctx.is_super_admin or HR_ADMIN in ctx.roles or AUDITOR in ctx.roles:
+        return set()
+    allowed = set(ctx.office_ids or ctx.employee_office_ids)
+    if not allowed:
+        raise ForbiddenError("Office scope is required")
+    return allowed
+
+
+def _active_service_scope(
+    offices: list[Office],
+    services_by_office: dict[UUID, set[str]],
+) -> dict[UUID, set[str]]:
+    office_ids = {office.id for office in offices}
+    return {
+        office_id: services
+        for office_id, services in services_by_office.items()
+        if office_id in office_ids and services
+    }
+
+
+async def overview(
+    db: AsyncSession,
+    ctx: TenantContext,
+    *,
+    office_id: UUID | None = None,
+    request: Request | None = None,
+) -> dict:
+    now_utc = datetime.now(UTC)
+    organization = await db.get(Organization, ctx.organization_id)
+    if organization is None or organization.deleted_at is not None:
+        raise NotFoundError("Organization not found")
+    tenant_timezone = ZoneInfo(organization.timezone)
+    today = now_utc.astimezone(tenant_timezone).date()
+    today_start = datetime.combine(today, time.min, tzinfo=tenant_timezone)
+    next_day_start = today_start + timedelta(days=1)
+
+    client_company = None
+    if ctx.is_client_viewer:
+        client_company, services_by_office = await _client_contract_scope(db, ctx, today=today)
+    else:
+        allowed = _assert_internal_portal_scope(ctx)
+        services_by_office = {}
+
+    office_stmt = select(Office).where(
+        Office.organization_id == ctx.organization_id,
+        Office.deleted_at.is_(None),
+        Office.status == "active",
+    )
+    if ctx.is_client_viewer:
+        office_stmt = office_stmt.where(Office.id.in_(services_by_office))
+    elif allowed:
+        office_stmt = office_stmt.where(Office.id.in_(allowed))
+    if office_id is not None:
+        if ctx.is_client_viewer and office_id not in services_by_office:
+            raise ForbiddenError("Office is not included in an active client contract")
+        if not ctx.is_client_viewer and not ctx.can_access_office(ctx.organization_id, office_id):
+            raise ForbiddenError("Office scope required")
+        office_stmt = office_stmt.where(Office.id == office_id)
+    offices = list((await db.scalars(office_stmt.order_by(Office.name.asc()))).all())
+    office_ids = [office.id for office in offices]
+    services_by_office = _active_service_scope(offices, services_by_office)
+    if not ctx.is_client_viewer:
+        services_by_office = {office.id: set(SERVICE_CODES) for office in offices}
+
+    active_service_codes = sorted(
+        {service for services in services_by_office.values() for service in services}
+    )
+    service_metrics_by_code: dict[str, _ServiceMetrics] = {
+        code: {
+            "service_line": code,
+            "scheduled_count": 0,
+            "on_duty_count": 0,
+            "late_count": 0,
+            "bko_replacement_count": 0,
+            "patrol_scan_count_today": 0,
+            "security_incident_count_today": 0,
+            "cleaning_area_assignment_count_today": 0,
+            "cleaning_checklist_submission_count_today": 0,
+            "cleaning_open_issue_count": 0,
+            "cleaning_inspection_count_today": 0,
+        }
+        for code in active_service_codes
+    }
+    services = [
+        {"code": code, "label": SERVICE_LABELS[code]}
+        for code in sorted(active_service_codes, key=lambda value: list(SERVICE_LABELS).index(value))
+    ]
+    office_by_id = {office.id: office for office in offices}
+    sites = [
+        {
+            "office_id": office.id,
+            "office_name": office.name,
+            "service_lines": sorted(
+                services_by_office[office.id],
+                key=lambda value: list(SERVICE_LABELS).index(value),
+            ),
+        }
+        for office in offices
+    ]
+
+    roster_rows: list[dict] = []
+    if office_ids:
+        roster_stmt = (
+            select(RosterAssignment, RosterPost, Employee, Office)
+            .join(RosterPost, RosterPost.id == RosterAssignment.post_id)
+            .join(Employee, Employee.id == RosterAssignment.employee_id)
+            .join(Office, Office.id == RosterAssignment.office_id)
+            .where(
+                RosterAssignment.organization_id == ctx.organization_id,
+                RosterAssignment.office_id.in_(office_ids),
+                RosterAssignment.duty_date == today,
+                RosterAssignment.status != "cancelled",
+                Employee.organization_id == ctx.organization_id,
+                Employee.deleted_at.is_(None),
+                Office.organization_id == ctx.organization_id,
+            )
+            .order_by(RosterAssignment.planned_start.asc())
+            .limit(500)
+        )
+        for assignment, post, employee, office in (await db.execute(roster_stmt)).all():
+            service_line = assignment.service_line or post.service_line
+            if service_line not in services_by_office.get(office.id, set()):
+                continue
+            service_metrics = service_metrics_by_code.get(service_line)
+            if service_metrics and assignment.status in {"assigned", "checked_in"}:
+                service_metrics["scheduled_count"] += 1
+                if service_line == "manpower" and assignment.bko_assignment_id is not None:
+                    service_metrics["bko_replacement_count"] += 1
+            roster_rows.append(
+                {
+                    "id": assignment.id,
+                    "office_id": office.id,
+                    "office_name": office.name,
+                    "service_line": service_line,
+                    "post_name": post.name,
+                    "employee_name": employee.full_name,
+                    "employee_code": employee.employee_number,
+                    "planned_start": assignment.planned_start,
+                    "planned_end": assignment.planned_end,
+                    "status": assignment.status,
+                }
+            )
+    on_duty: list[dict] = []
+    if office_ids:
+        attendance_stmt = (
+            select(AttendanceRecord, Employee, Office, RosterAssignment.service_line, RosterPost.name)
+            .join(Employee, Employee.id == AttendanceRecord.employee_id)
+            .join(Office, Office.id == AttendanceRecord.office_id)
+            .outerjoin(RosterAssignment, and_(
+                RosterAssignment.attendance_record_id == AttendanceRecord.id,
+                RosterAssignment.organization_id == AttendanceRecord.organization_id,
+                RosterAssignment.employee_id == AttendanceRecord.employee_id,
+                RosterAssignment.office_id == AttendanceRecord.office_id,
+                RosterAssignment.status.not_in(("cancelled", "replaced")),
+            ))
+            .outerjoin(RosterPost, and_(
+                RosterPost.id == RosterAssignment.post_id,
+                RosterPost.organization_id == RosterAssignment.organization_id,
+                RosterPost.office_id == RosterAssignment.office_id,
+            ))
+            .where(
+                AttendanceRecord.organization_id == ctx.organization_id,
+                AttendanceRecord.office_id.in_(office_ids),
+                AttendanceRecord.actual_check_in.is_not(None),
+                AttendanceRecord.actual_check_out.is_(None),
+                Employee.organization_id == ctx.organization_id,
+                Employee.deleted_at.is_(None),
+                Office.organization_id == ctx.organization_id,
+            )
+            .order_by(AttendanceRecord.actual_check_in.desc())
+            .limit(200)
+        )
+        for record, employee, office, assignment_service, post_name in (await db.execute(attendance_stmt)).all():
+            service_line = assignment_service or employee.service_line
+            if ctx.is_client_viewer and service_line not in services_by_office.get(office.id, set()):
+                continue
+            late = bool((record.late_minutes or 0) > 0)
+            service_metrics = service_metrics_by_code.get(service_line or "")
+            if service_metrics:
+                service_metrics["on_duty_count"] += 1
+                if late:
+                    service_metrics["late_count"] += 1
+            on_duty.append(
+                {
+                    "employee_id": employee.id,
+                    "employee_name": employee.full_name,
+                    "employee_code": employee.employee_number,
+                    "service_line": service_line,
+                    "post_name": post_name,
+                    "service_line_source": "assignment" if assignment_service else "employee",
+                    "office_id": office.id,
+                    "office_name": office.name,
+                    "shift_label": None,
+                    "check_in_at": record.actual_check_in,
+                    "status": "Terlambat" if late else "Hadir",
+                    "late": late,
+                    "evidence_available": False,
+                }
+            )
+
+    patrol_logs: list[dict] = []
+    security_office_ids = [
+        current_office_id
+        for current_office_id, service_lines in services_by_office.items()
+        if "security" in service_lines
+    ]
+    if security_office_ids:
+        scan_counts = (
+            await db.execute(
+                select(PatrolScan.finding_status, func.count(PatrolScan.id))
+                .where(
+                    PatrolScan.organization_id == ctx.organization_id,
+                    PatrolScan.office_id.in_(security_office_ids),
+                    PatrolScan.scanned_at >= today_start,
+                    PatrolScan.scanned_at < next_day_start,
+                )
+                .group_by(PatrolScan.finding_status)
+            )
+        ).all()
+        security_metrics = service_metrics_by_code.get("security")
+        if security_metrics:
+            for finding_status, count in scan_counts:
+                security_metrics["patrol_scan_count_today"] += count
+                if finding_status == "incident":
+                    security_metrics["security_incident_count_today"] += count
+
+        scan_stmt = (
+            select(PatrolScan, Employee, Office)
+            .join(Employee, Employee.id == PatrolScan.employee_id)
+            .join(Office, Office.id == PatrolScan.office_id)
+            .where(
+                PatrolScan.organization_id == ctx.organization_id,
+                PatrolScan.office_id.in_(security_office_ids),
+                PatrolScan.scanned_at >= today_start,
+                PatrolScan.scanned_at < next_day_start,
+                Employee.organization_id == ctx.organization_id,
+                Office.organization_id == ctx.organization_id,
+            )
+            .order_by(PatrolScan.scanned_at.desc())
+            .limit(20)
+        )
+        for scan, employee, office in (await db.execute(scan_stmt)).all():
+            status = (
+                "normal"
+                if scan.finding_status == "normal"
+                else "insiden"
+                if scan.finding_status == "incident"
+                else "temuan"
+            )
+            patrol_logs.append(
+                {
+                    "id": scan.id,
+                    "time": scan.scanned_at,
+                    "office_id": office.id,
+                    "office_name": office.name,
+                    "service_line": "security",
+                    "location": office.name,
+                    "status": status,
+                    "detail": f"{employee.full_name} patrol scan: {scan.finding_status}",
+                    "resolution": "Tercatat" if status == "normal" else "Perlu review",
+                }
+            )
+
+    cleaning_office_ids = [
+        current_office_id
+        for current_office_id, service_lines in services_by_office.items()
+        if "cleaning" in service_lines
+    ]
+    cleaning_metrics = service_metrics_by_code.get("cleaning")
+    if cleaning_office_ids and cleaning_metrics:
+        area_assignment_count = await db.scalar(
+            select(func.count(CleaningAreaAssignment.id))
+            .join(
+                RosterAssignment,
+                RosterAssignment.id == CleaningAreaAssignment.roster_assignment_id,
+            )
+            .where(
+                CleaningAreaAssignment.organization_id == ctx.organization_id,
+                CleaningAreaAssignment.office_id.in_(cleaning_office_ids),
+                CleaningAreaAssignment.status == "active",
+                RosterAssignment.organization_id == ctx.organization_id,
+                RosterAssignment.duty_date == today,
+                RosterAssignment.status != "cancelled",
+            )
+        )
+        cleaning_metrics["cleaning_area_assignment_count_today"] = (
+            area_assignment_count or 0
+        )
+
+        open_issue_count = await db.scalar(
+            select(func.count(CleaningActivity.id))
+            .join(
+                CleaningAreaAssignment,
+                CleaningAreaAssignment.id == CleaningActivity.area_assignment_id,
+            )
+            .where(
+                CleaningActivity.organization_id == ctx.organization_id,
+                CleaningActivity.activity_type == "issue",
+                CleaningActivity.status.in_(("open", "acknowledged")),
+                CleaningAreaAssignment.organization_id == ctx.organization_id,
+                CleaningAreaAssignment.office_id.in_(cleaning_office_ids),
+            )
+        )
+        cleaning_metrics["cleaning_open_issue_count"] = open_issue_count or 0
+
+        activity_counts = (
+            await db.execute(
+                select(
+                    CleaningActivity.activity_type,
+                    func.count(CleaningActivity.id),
+                )
+                .join(
+                    CleaningAreaAssignment,
+                    CleaningAreaAssignment.id == CleaningActivity.area_assignment_id,
+                )
+                .join(
+                    RosterAssignment,
+                    RosterAssignment.id == CleaningAreaAssignment.roster_assignment_id,
+                )
+                .where(
+                    CleaningActivity.organization_id == ctx.organization_id,
+                    CleaningActivity.created_at >= today_start,
+                    CleaningActivity.created_at < next_day_start,
+                    CleaningAreaAssignment.organization_id == ctx.organization_id,
+                    CleaningAreaAssignment.office_id.in_(cleaning_office_ids),
+                    RosterAssignment.organization_id == ctx.organization_id,
+                    RosterAssignment.duty_date == today,
+                )
+                .group_by(CleaningActivity.activity_type)
+            )
+        ).all()
+        for activity_type, count in activity_counts:
+            if activity_type == "checklist":
+                cleaning_metrics["cleaning_checklist_submission_count_today"] += count
+            elif activity_type == "inspection":
+                cleaning_metrics["cleaning_inspection_count_today"] += count
+
+    billing_reports: list[dict] = []
+    if office_ids:
+        billing_stmt = (
+            select(BillingRun)
+            .where(
+                BillingRun.organization_id == ctx.organization_id,
+                BillingRun.status == "approved",
+                or_(BillingRun.office_id.in_(office_ids), BillingRun.office_id.is_(None)),
+            )
+            .order_by(BillingRun.period_start.desc())
+            .limit(50)
+        )
+        for run in (await db.scalars(billing_stmt)).all():
+            report_rows = []
+            for row in run.rows or []:
+                try:
+                    row_office_id = UUID(str(row.get("office_id")))
+                except (TypeError, ValueError):
+                    continue
+                service_line = row.get("service_line") or run.service_line
+                if (
+                    row_office_id not in services_by_office
+                    or service_line not in services_by_office[row_office_id]
+                    or row_office_id not in office_by_id
+                ):
+                    continue
+                report_rows.append(
+                    {
+                        "office_id": row_office_id,
+                        "office_name": office_by_id[row_office_id].name,
+                        "service_line": service_line,
+                        "scheduled": row.get("scheduled", 0),
+                        "present": row.get("present", 0),
+                        "bko": row.get("bko", 0),
+                        "alpha": row.get("alpha", 0),
+                        "sick": row.get("sick", 0),
+                        "izin": row.get("izin", 0),
+                        "regular_hours": row.get("regular_hours", 0),
+                        "overtime_hours": row.get("overtime_hours", 0),
+                        "sla_pct": row.get("sla_pct", 0),
+                    }
+                )
+            if report_rows:
+                billing_reports.append(
+                    {
+                        "id": run.id,
+                        "period_start": run.period_start,
+                        "period_end": run.period_end,
+                        "rows": report_rows,
+                    }
+                )
+
+    now = datetime.now(UTC)
+    payload = {
+        "summary": {
+            "generated_at": now,
+            "site_count": len(offices),
+            "on_duty_count": len(on_duty),
+            "expected_count": sum(
+                1 for row in roster_rows if row["status"] in {"assigned", "checked_in"}
+            ),
+            "late_count": sum(1 for row in on_duty if row["late"]),
+            "incident_count": sum(
+                metric["security_incident_count_today"]
+                for metric in service_metrics_by_code.values()
+            ),
+        },
+        "services": services,
+        "service_metrics": [
+            service_metrics_by_code[code] for code in active_service_codes
+        ],
+        "sites": sites,
+        "on_duty": on_duty,
+        "roster": roster_rows,
+        "patrol_logs": patrol_logs,
+        "billing_reports": billing_reports,
+        "access": {
+            "scope": "client_contract" if ctx.is_client_viewer else "scoped",
+            "office_ids": [str(current_office_id) for current_office_id in office_ids],
+            "read_only": True,
+        },
+        "scope": {
+            "organization_id": str(ctx.organization_id),
+            "office_ids": [str(current_office_id) for current_office_id in office_ids],
+        },
+        "organization": (
+            {"id": str(client_company.id), "name": client_company.name}
+            if client_company
+            else {"id": str(organization.id), "name": organization.name}
+        ),
+    }
+    await log_audit(
+        db,
+        ctx,
+        action="client_portal.overview_read",
+        resource_type="client_portal",
+        resource_id=client_company.id if client_company else None,
+        organization_id=ctx.organization_id,
+        after={
+            "office_count": len(office_ids),
+            "service_count": len(active_service_codes),
+            "on_duty_count": len(on_duty),
+        },
+        request=request,
+    )
+    return payload

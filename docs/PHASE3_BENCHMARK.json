@@ -1,0 +1,68 @@
+{
+  "generated_at": "2026-11-26T08:36:15Z",
+  "environment": {
+    "platform": "macOS-27.2.1-arm64-arm-64bit",
+    "cpu_model": "Apple M1 Pro",
+    "logical_cpus": 8,
+    "python": "3.12.9",
+    "onnxruntime": "1.32.0",
+    "opencv": "4.14.0",
+    "numpy": "2.5.5",
+    "onnx_execution_provider": "CPUExecutionProvider",
+    "model_inference_threading": "single-threaded component benchmark"
+  },
+  "models": {
+    "detector": {
+      "name": "YuNet",
+      "version": "2023mar",
+      "path": "models/face_detection_yunet_2023mar.onnx",
+      "sha256": "8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4"
+    },
+    "recognizer": {
+      "name": "ArcFace-LResNet100E-IR-int8",
+      "version": "onnx-model-zoo-2023",
+      "path": "models/arcfaceresnet100-11-int8.onnx",
+      "sha256": "c625ca68a422418c48aa84f73341337e0a92b111f327909005d1eec07c95f936",
+      "embedding_dimension": 512
+    }
+  },
+  "inputs": {
+    "detection_image": "320x240 RGB random noise",
+    "aligned_face": "112x112 RGB random noise",
+    "template": "512-float32 vector"
+  },
+  "results": {
+    "face_detection_yunet": {
+      "iterations": 30,
+      "mean_ms": 3.189,
+      "median_ms": 3.226,
+      "p95_ms": 3.573,
+      "min_ms": 2.553,
+      "max_ms": 3.712,
+      "ops_per_second": 313.58
+    },
+    "face_embedding_arcface_int8": {
+      "iterations": 30,
+      "mean_ms": 32.801,
+      "median_ms": 32.465,
+      "p95_ms": 34.963,
+      "min_ms": 31.784,
+      "max_ms": 35.494,
+      "ops_per_second": 30.49
+    },
+    "aes_gcm_encrypt_decrypt": {
+      "iterations": 500,
+      "mean_ms": 0.017,
+      "median_ms": 0.017,
+      "p95_ms": 0.018,
+      "min_ms": 0.016,
+      "max_ms": 0.072,
+      "ops_per_second": 58524.67
+    }
+  },
+  "caveats": [
+    "Latency only; no accuracy, FAR, FRR, or PAD evaluation is performed.",
+    "Random images are used; real camera/input preprocessing may differ.",
+    "Results are specific to the reported CPU and process conditions."
+  ]
+}
