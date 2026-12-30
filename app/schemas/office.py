@@ -3,6 +3,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, Field, field_validator
 
+from app.core.timezones import DEFAULT_TIMEZONE
 from app.schemas.common import ORMModel, StatusUpdate
 
 
@@ -14,7 +15,7 @@ class OfficeBase(BaseModel):
     longitude: float = Field(ge=-180, le=180)
     geofence_radius: int = Field(default=100, ge=1, le=100_000)
     geofence_override_enabled: bool = False
-    timezone: str = Field(default="Asia/Jakarta", max_length=60)
+    timezone: str = Field(default=DEFAULT_TIMEZONE, max_length=60)
     weekly_scheduled_minutes_limit: int = Field(default=0, ge=0, le=10080)
 
     @field_validator("latitude", "longitude")

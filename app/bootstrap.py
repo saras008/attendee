@@ -3,6 +3,7 @@ from sqlalchemy import select
 from app.core.config import get_settings
 from app.core.database import AsyncSessionLocal
 from app.core.security import hash_password
+from app.core.timezones import DEFAULT_TIMEZONE
 from app.models.entities import Organization, User, Role, UserRole
 
 
@@ -26,7 +27,7 @@ async def bootstrap():
         org_result = await db.execute(select(Organization).limit(1))
         org = org_result.scalar_one_or_none()
         if not org:
-            org = Organization(name="Default Organization", code="DEFAULT", timezone="Asia/Jakarta")
+            org = Organization(name="Default Organization", code="DEFAULT", timezone=DEFAULT_TIMEZONE)
             db.add(org)
             await db.flush()
 

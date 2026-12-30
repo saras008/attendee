@@ -18,11 +18,10 @@ import { api, ApiError } from "@/lib/api/client";
 import { endpoints } from "@/lib/api/endpoints";
 import type { Office, Paginated } from "@/lib/api/types";
 import { cn, formatNumber } from "@/lib/utils";
+import { DEFAULT_TIMEZONE, timestampIn, zoneLabel } from "@/lib/timezone";
 
-const announcementTime = new Intl.DateTimeFormat("id-ID", {
-  dateStyle: "medium", timeStyle: "short", timeZone: "Asia/Jakarta",
-});
-const displayTime = (value: string) => `${announcementTime.format(new Date(value))} WIB`;
+const announcementTime = timestampIn(DEFAULT_TIMEZONE);
+const displayTime = (value: string) => `${announcementTime.format(new Date(value))} ${zoneLabel(DEFAULT_TIMEZONE)}`;
 const fieldStyle = "border-slate-200 bg-slate-50 shadow-none";
 
 type Announcement = {

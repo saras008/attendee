@@ -28,6 +28,7 @@ import { useSession } from "@/hooks/use-session";
 import { api } from "@/lib/api/client";
 import { endpoints } from "@/lib/api/endpoints";
 import { hasAnyRole } from "@/lib/auth/permissions";
+import { DEFAULT_TIMEZONE, localDateIn } from "@/lib/timezone";
 import type {
   GuardCheckpoint,
   PatrolRoute,
@@ -112,9 +113,7 @@ export default function PatrolRoutesPage() {
   const [assignmentDialogOpen, setAssignmentDialogOpen] = useState(false);
   const [assignmentForm, setAssignmentForm] = useState<AssignmentForm>(EMPTY_ASSIGNMENT);
   const [reviewAssignment, setReviewAssignment] = useState<PatrolRouteAssignment | null>(null);
-  const [assignmentDate, setAssignmentDate] = useState(() => new Intl.DateTimeFormat("sv-SE", {
-    timeZone: "Asia/Jakarta", dateStyle: "short",
-  }).format(new Date()));
+  const [assignmentDate, setAssignmentDate] = useState(() => localDateIn(DEFAULT_TIMEZONE));
   const [skipAssignment, setSkipAssignment] = useState<PatrolRouteAssignment | null>(null);
   const [skipForm, setSkipForm] = useState<SkipForm>(EMPTY_SKIP);
   const [formError, setFormError] = useState<string | null>(null);

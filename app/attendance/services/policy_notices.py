@@ -6,13 +6,13 @@ import ssl
 from datetime import datetime
 from email.message import EmailMessage
 from uuid import UUID
-from zoneinfo import ZoneInfo
 
 import httpx
 from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert
 
 from app.attendance.services.policy_portal import end_date
+from app.core.timezones import local_zone
 from app.attendance.services.policy_versions import candidate_versions
 from app.core.config import get_settings
 from app.core.database import AsyncSessionLocal
@@ -54,7 +54,7 @@ async def notify(db, row, action, people):
 
 async def reminders(db):
     for org in await db.scalars(select(Organization).where(Organization.status == "active")):
-        today = datetime.now(ZoneInfo(org.timezone)).date()
+        today = datetime.now(local_zone(org.timezone)).date()
         for row in await db.scalars(candidate_versions(org.id)):
             last = end_date(row)
             if row.status == "active" and last and (last - today).days in {30, 14, 7, 1}:

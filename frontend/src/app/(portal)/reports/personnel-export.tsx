@@ -14,6 +14,7 @@ import {
   DialogClose,
 } from "@/components/ui/dialog";
 import { api, apiDownload, saveBlob } from "@/lib/api/client";
+import { DEFAULT_TIMEZONE, localDateIn } from "@/lib/timezone";
 import { useReportScope } from "./shared";
 import type { RekapFilters } from "./rekap-view";
 
@@ -81,9 +82,7 @@ export function PersonnelExport({ filters }: { filters: RekapFilters }) {
 
 function ExportForm({ filters }: { filters: RekapFilters }) {
   const scope = useReportScope();
-  const today = new Intl.DateTimeFormat("sv-SE", {
-    timeZone: "Asia/Jakarta",
-  }).format(new Date());
+  const today = localDateIn(DEFAULT_TIMEZONE);
   const [mode, setMode] = useState<Period>("Bulanan");
   const [[from, to], setRange] = useState(() =>
     periodRange("Bulanan", today, today),

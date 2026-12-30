@@ -4,6 +4,8 @@ from uuid import UUID
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
+from app.core.timezones import DEFAULT_TIMEZONE
+
 ContractStatus = Literal["aktif", "perpanjangan", "tanpa_kontrak"]
 ServiceLine = Literal["security", "cleaning", "manpower"]
 
@@ -20,7 +22,7 @@ class SiteClientCreate(BaseModel):
     longitude: float = Field(ge=-180, le=180)
     geofence_radius: int = Field(default=100, ge=25, le=500)
     geofence_override_enabled: bool = False
-    timezone: str = Field(default="Asia/Jakarta", max_length=60)
+    timezone: str = Field(default=DEFAULT_TIMEZONE, max_length=60)
     weekly_scheduled_minutes_limit: int = Field(default=0, ge=0, le=10080)
     status: str = Field(default="active", pattern="^(active|inactive)$")
     pic_employee_id: UUID | None = None

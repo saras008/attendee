@@ -9,6 +9,7 @@ import { Input } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
 import { api } from "@/lib/api/client";
 import { endpoints } from "@/lib/api/endpoints";
+import { clockIn, DEFAULT_TIMEZONE, localDateIn } from "@/lib/timezone";
 import { CleaningSiteFilter } from "./site-filter";
 
 type Choice = { id: string; name: string };
@@ -25,7 +26,7 @@ const statuses = { ready: "Siap dibuat", pending: "Perlu penugasan", skip: "Penu
 const blankRule: Rule = { area_id: "", shift_id: "", weekday: 0, supervisor_id: null, start_offset_minutes: 0, duration_minutes: null };
 
 function currentMonday() {
-  const day = new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Jakarta", dateStyle: "short" }).format(new Date());
+  const day = localDateIn(DEFAULT_TIMEZONE);
   const utc = new Date(`${day}T00:00:00Z`);
   utc.setUTCDate(utc.getUTCDate() - (utc.getUTCDay() + 6) % 7);
   return utc.toISOString().slice(0, 10);
@@ -101,7 +102,7 @@ function PatternEditor({ office }: { office: string }) {
   if (config.isPending) return <p className="text-sm">Memuat area dan shift…</p>;
   if (!config.data) return <Alert variant="destructive">{config.error?.message}</Alert>;
   const options = config.data;
-  const time = new Intl.DateTimeFormat("id-ID", { timeZone: options.timezone ?? "Asia/Jakarta", hour: "2-digit", minute: "2-digit" });
+  const time = clockIn(options.timezone);
   return <div className="space-y-4">
     <div className="grid gap-3 sm:grid-cols-2">
       <label className="grid gap-1 text-sm">Pola tersimpan<Select value={pattern?.id ?? ""} disabled={busy} onChange={(event) => {

@@ -28,6 +28,7 @@ import { EmptyState } from "@/components/ui/feedback";
 import { Select } from "@/components/ui/select";
 import { useSession } from "@/hooks/use-session";
 import { api } from "@/lib/api/client";
+import { clockIn, dateLabel, DEFAULT_TIMEZONE, zoneLabel } from "@/lib/timezone";
 import { cn } from "@/lib/utils";
 
 type ServiceLine = "security" | "cleaning" | "manpower";
@@ -129,22 +130,16 @@ const toneStyles = {
   neutral: "bg-slate-100 text-slate-600",
 } as const;
 
+const portalClock = clockIn(DEFAULT_TIMEZONE);
+const portalZone = zoneLabel(DEFAULT_TIMEZONE);
+
 function formatTime(value: string | null) {
   if (!value) return "—";
-  return new Date(value).toLocaleTimeString("id-ID", {
-    timeZone: "Asia/Jakarta",
-    hour: "2-digit",
-    minute: "2-digit",
-  });
+  return portalClock.format(new Date(value));
 }
 
 function formatDate(value: string) {
-  return new Date(`${value}T00:00:00Z`).toLocaleDateString("id-ID", {
-    day: "2-digit",
-    month: "short",
-    year: "numeric",
-    timeZone: "Asia/Jakarta",
-  });
+  return dateLabel(value, { day: "2-digit", month: "short", year: "numeric" });
 }
 
 function ServiceBadge({ service, label }: { service: ServiceLine; label: string }) {
@@ -366,11 +361,7 @@ export default function ClientPortalPage() {
   }
 
   const summary = overview.summary;
-  const generatedAt = new Date(summary.generated_at).toLocaleTimeString("id-ID", {
-    timeZone: "Asia/Jakarta",
-    hour: "2-digit",
-    minute: "2-digit",
-  });
+  const generatedAt = portalClock.format(new Date(summary.generated_at));
   const cleaningPct = stats.cleaningAssigned > 0
     ? Math.min(100, Math.round((stats.cleaningDone / stats.cleaningAssigned) * 100))
     : 0;
@@ -382,7 +373,7 @@ export default function ClientPortalPage() {
       meta: [
         `Lokasi: ${row.site}`,
         `Petugas: ${row.person}`,
-        `Waktu: ${row.time} WIB`,
+        `Waktu: ${row.time} ${portalZone}`,
         `Status: ${row.status}`,
         ...(row.detail ? [row.detail] : []),
         ...(row.resolution ? [`Tindak lanjut: ${row.resolution}`] : []),
@@ -450,7 +441,7 @@ export default function ClientPortalPage() {
                 <p className="text-xs text-muted-foreground">{item.office_name}</p>
               </div>
               <div className="text-right text-xs text-muted-foreground">
-                <div>{formatTime(item.planned_start)}–{formatTime(item.planned_end)} WIB</div>
+                <div>{formatTime(item.planned_start)}–{formatTime(item.planned_end)} {portalZone}</div>
                 <div className="mt-1 capitalize">{item.status.replaceAll("_", " ")}</div>
               </div>
             </CardContent>
@@ -512,7 +503,7 @@ export default function ClientPortalPage() {
           <div className="flex items-center gap-2">
             <span className="inline-flex items-center gap-1.5 rounded-full bg-[#DCFCE7] px-2.5 py-1 font-mono text-xs tabular-nums text-[#166534]">
               <span aria-hidden="true" className="size-2 rounded-full bg-[#15803D]" />
-              Diperbarui {generatedAt} WIB
+              Diperbarui {generatedAt} {portalZone}
             </span>
             <Button size="sm" variant="outline" disabled={loading} onClick={() => void loadOverview()}>
               <RefreshCw className={cn("size-4", loading && "animate-spin")} /> Perbarui
@@ -601,7 +592,7 @@ export default function ClientPortalPage() {
                         </td>
                         <td className="px-3 py-3 text-xs">{serviceLabel.get(row.service) ?? row.service}</td>
                         <td className="px-3 py-3">{row.person}</td>
-                        <td className="px-3 py-3 font-mono text-xs tabular-nums text-slate-500">{row.time} WIB</td>
+                        <td className="px-3 py-3 font-mono text-xs tabular-nums text-slate-500">{row.time} {portalZone}</td>
                         <td className="px-3 py-3"><Badge className={toneStyles[row.tone]}>{row.status}</Badge></td>
                         <td className="px-3 py-3 text-right">
                           <Button variant="outline" size="sm" onClick={() => openProof(row)}>Detail</Button>

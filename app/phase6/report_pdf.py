@@ -3,11 +3,12 @@ from datetime import datetime
 from io import BytesIO
 from pathlib import Path
 from textwrap import wrap
-from zoneinfo import ZoneInfo
 
 from reportlab.lib.colors import HexColor
 from reportlab.lib.pagesizes import A4
 from reportlab.pdfgen.canvas import Canvas
+
+from app.core.timezones import DEFAULT_ZONE
 
 NAVY, TEAL, MUTED, PALE = "#142D46", "#087D76", "#516980", "#ECF4F6"
 
@@ -26,7 +27,7 @@ def render(data, number, history, payroll, org_id):
     published = events.get("publish")
     status = "DITERBITKAN" if published else "DRAF"
     date = lambda s: datetime.fromisoformat(s).strftime("%d/%m/%Y")
-    stamp = lambda s: datetime.fromisoformat(s).astimezone(ZoneInfo("Asia/Jakarta")).strftime("%d/%m/%Y %H.%M WIB")
+    stamp = lambda s: datetime.fromisoformat(s).astimezone(DEFAULT_ZONE).strftime("%d/%m/%Y %H.%M WIB")
     issued = stamp(published["at"]) if published else "Belum diterbitkan"
 
     def label(x, y, value, size=10, color=NAVY, bold=False, width=510):

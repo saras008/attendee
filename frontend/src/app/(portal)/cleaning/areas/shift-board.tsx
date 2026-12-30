@@ -19,7 +19,7 @@ import type { BoardFocus } from "./hr-oversight";
 import { AssignmentHistoryDialog } from "./assignment-history-dialog";
 import { InspectionDialog, inspectionLabels, type InspectionTask } from "./inspection-dialog";
 import { CleaningSiteFilter } from "./site-filter";
-import { formatWindow, localInput, SITE_TIMES } from "./site-time";
+import { DEFAULT_TIMEZONE, formatWindow, localInput, resolveTimeZone, SITE_TIMES } from "@/lib/timezone";
 
 interface Worker {
   id: string;
@@ -117,7 +117,7 @@ export function CleaningShiftBoard({ initialOffice, focus, canApprove, monitorin
   });
   const site = offices.data?.find((item) => item.id === office) ?? (!client.trim() ? offices.data?.[0] : undefined);
   const configuredTimezone = site?.timezone ?? "";
-  const day = date || todayAt(openedAt, configuredTimezone in SITE_TIMES ? configuredTimezone : "Asia/Jakarta");
+  const day = date || todayAt(openedAt, resolveTimeZone(configuredTimezone));
   const boardQuery = useQuery({
     queryKey: ["cleaning", "shift-board", site?.id, day],
     enabled: Boolean(site),
@@ -125,8 +125,8 @@ export function CleaningShiftBoard({ initialOffice, focus, canApprove, monitorin
     refetchInterval: 30_000,
   });
   const board = boardQuery.data;
-  const timezone = board?.timezone ?? "Asia/Jakarta";
-  const offset = SITE_TIMES[timezone]?.offset ?? "+07:00";
+  const timezone = resolveTimeZone(board?.timezone ?? DEFAULT_TIMEZONE);
+  const offset = SITE_TIMES[timezone]?.offset ?? SITE_TIMES[DEFAULT_TIMEZONE].offset;
   const shifts = new Map(board?.workers.map((worker) => [worker.shift_id, worker.shift_name]));
   for (const assignment of board?.assignments ?? []) {
     if (assignment.shift_id && !shifts.has(assignment.shift_id)) shifts.set(assignment.shift_id, "Shift roster");

@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.attendance.contracts import PolicySnapshot
 from app.core.config import get_settings
 from app.core.exceptions import ValidationError
+from app.core.timezones import DEFAULT_TIMEZONE
 from app.attendance.schemas import PolicyPreview, PolicyRules, VersionRules
 from app.attendance.services.policy_versions import (
     effective_layers, lock_organization, merge_rules, record_legacy,
@@ -251,7 +252,7 @@ async def ensure_default_policy(
         maximum_daily_work_minutes=720,
         allow_multiple_breaks=False,
         maximum_break_minutes=60,
-        timezone=organization.timezone or "Asia/Jakarta",
+        timezone=organization.timezone or DEFAULT_TIMEZONE,
         effective_from=today,
         effective_until=today + timedelta(days=365),
         status="active",

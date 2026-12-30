@@ -14,6 +14,19 @@ REPORTS_READ_ROLES = frozenset({SUPER_ADMIN, HR_ADMIN, OFFICE_ADMIN, SUPERVISOR,
 CLIENT_MONITORING_ROLES = frozenset({CLIENT_VIEWER, BUJP_ADMIN})
 REPORT_MODES = ("monitoring", "rekap", "tata-kelola")
 
+EDITION_HR_ROLES = frozenset({HR_ADMIN, SUPER_ADMIN})
+EDITION_SITE_ROLES = EDITION_HR_ROLES | frozenset({OFFICE_ADMIN})
+EDITION_FIELD_ROLES = EDITION_SITE_ROLES | frozenset({SUPERVISOR, KORLAP})
+EDITION_STEPS = {
+    "draft": {"validate": ("validated", EDITION_SITE_ROLES), "cancel": ("cancelled", EDITION_SITE_ROLES)},
+    "validated": {"submit": ("submitted", EDITION_SITE_ROLES), "return": ("draft", EDITION_SITE_ROLES)},
+    "submitted": {"review": ("reviewed", EDITION_FIELD_ROLES), "return": ("draft", EDITION_FIELD_ROLES)},
+    "reviewed": {"approve": ("approved", EDITION_HR_ROLES), "return": ("draft", EDITION_HR_ROLES)},
+    "approved": {"lock": ("locked", EDITION_HR_ROLES), "return": ("draft", EDITION_HR_ROLES)},
+    "locked": {"publish": ("published", EDITION_HR_ROLES), "reopen": ("archived", frozenset({SUPER_ADMIN}))},
+    "published": {"reopen": ("archived", frozenset({SUPER_ADMIN}))},
+}
+
 
 def can_read_rekap(ctx: TenantContext) -> bool:
     if ctx.is_client_viewer:

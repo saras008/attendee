@@ -10,6 +10,7 @@ import { Select } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { api } from "@/lib/api/client";
 import { endpoints } from "@/lib/api/endpoints";
+import { DEFAULT_TIMEZONE, timestampIn, zoneLabel } from "@/lib/timezone";
 import type { Paginated, UserItem } from "@/lib/api/types";
 
 const roles: Record<string, string> = {
@@ -28,7 +29,7 @@ const historyLabels: Record<string, string> = {
   "account.created": "Akun dibuat", "admin.user_created": "Akun dibuat",
   "account.role_added": "Peran ditambahkan", "account.role_removed": "Peran dicabut",
 };
-const formatter = new Intl.DateTimeFormat("id-ID", { dateStyle: "medium", timeStyle: "short", timeZone: "Asia/Jakarta" });
+const formatter = timestampIn(DEFAULT_TIMEZONE);
 
 export function grantLabel(grant: Grant) {
   const scope = grant.office_name ?? (grant.office_id ? "Lokasi tercatat"
@@ -112,7 +113,7 @@ export function AccountRoleDialog({ account, canEdit, superAdmin, multiOrg, onCl
         {history.error && <p role="alert">{history.error.message}</p>}
         {history.data?.items.length === 0 && <p>Belum ada riwayat perubahan tercatat.</p>}
         {history.data?.items.map((entry) => <details key={entry.id} className="rounded border p-2">
-          <summary className="cursor-pointer">{historyLabels[entry.action] ?? "Peran diubah"} · {entry.actor ?? "Pelaku tidak tercatat"} · {formatter.format(new Date(entry.created_at))} WIB</summary>
+          <summary className="cursor-pointer">{historyLabels[entry.action] ?? "Peran diubah"} · {entry.actor ?? "Pelaku tidak tercatat"} · {formatter.format(new Date(entry.created_at))} {zoneLabel(DEFAULT_TIMEZONE)}</summary>
           <p className="mt-2">Sebelum · {entry.before.map(grantLabel).join("; ") || "—"}</p>
           <p>Sesudah · {entry.after.map(grantLabel).join("; ") || "—"}</p>
           {entry.reason && <p>Alasan · {entry.reason}</p>}

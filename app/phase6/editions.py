@@ -17,26 +17,16 @@ from app.models.entities import (
     ClientCompany, ClientServiceContract as Contract, Office, Organization,
     ReportEdition as Edition, ReportOvertimeRequest as OT, RosterAssignment as R,
 )
-from app.permissions.context import (
-    AUDITOR, HR_ADMIN, OFFICE_ADMIN, SUPER_ADMIN, SUPERVISOR, KORLAP, TenantContext,
-)
+from app.permissions.context import AUDITOR, TenantContext
 from app.permissions.dependencies import get_tenant_context
 from app.phase6 import reports, report_modes
 from app.services.audit_service import log_audit
 
 router = APIRouter(prefix="/reports/editions")
-HR = {HR_ADMIN, SUPER_ADMIN}
-SITE = HR | {OFFICE_ADMIN}
-FIELD = SITE | {SUPERVISOR, KORLAP}
-STEPS = {
-    "draft": {"validate": ("validated", SITE), "cancel": ("cancelled", SITE)},
-    "validated": {"submit": ("submitted", SITE), "return": ("draft", SITE)},
-    "submitted": {"review": ("reviewed", FIELD), "return": ("draft", FIELD)},
-    "reviewed": {"approve": ("approved", HR), "return": ("draft", HR)},
-    "approved": {"lock": ("locked", HR), "return": ("draft", HR)},
-    "locked": {"publish": ("published", HR), "reopen": ("archived", {SUPER_ADMIN})},
-    "published": {"reopen": ("archived", {SUPER_ADMIN})},
-}
+HR = report_modes.EDITION_HR_ROLES
+SITE = report_modes.EDITION_SITE_ROLES
+FIELD = report_modes.EDITION_FIELD_ROLES
+STEPS = report_modes.EDITION_STEPS
 
 
 class Period(BaseModel):
@@ -86,18 +76,20 @@ def view(doc, ctx):
                 export=bool(doc.state != "cancelled" and ctx.roles & (SITE | {AUDITOR}) and report_modes.report_permissions(ctx)["reports.export"]))
 
 
-async def collect(db, ctx, office, start, end, payroll):
-    payload = await reports.attendance_report(db, ctx, date_from=start, date_to=end, group_by="day",
-        organization_id=office.organization_id, office_id=office.id, include_detail=True)
-    payload = jsonable_encoder(payload)
-    payload.pop("generated_at")
-    entries = payload["detail"]["entries"]
-    if not payroll:
-        for entry in entries:
-            entry.pop("payroll", None)
-    blockers, warnings = [], []
-    records = (A.office_id == office.id, A.organization_id == office.organization_id,
-               A.attendance_date.between(start, end), A.attendance_status.notin_(("rejected", "cancelled")))
+def _period_records(office, start, end):
+    return (A.office_id == office.id, A.organization_id == office.organization_id,
+            A.attendance_date.between(start, end), A.attendance_status.notin_(("rejected", "cancelled")))
+
+
+def _period_duties(office, start, end):
+    active = ("assigned", "checked_in", "checked_out", "completed", "missed")
+    return (R.office_id == office.id, R.organization_id == office.organization_id,
+            R.duty_date.between(start, end), R.status.in_(active))
+
+
+async def _collect_blockers(db, office, start, end, payload, entries, payroll):
+    blockers = []
+    records = _period_records(office, start, end)
     if await db.scalar(select(A.id).where(*records, A.actual_check_in.is_not(None), A.actual_check_out.is_(None))):
         blockers.append("Absen pulang belum lengkap")
     if await db.scalar(select(A.id).where(*records, or_(A.assignment_review_required,
@@ -112,9 +104,8 @@ async def collect(db, ctx, office, start, end, payroll):
         blockers.append("Dasar jadwal belum jelas")
     if any(e["code"] in ("M", "B") for e in entries):
         blockers.append("Masih ada penugasan yang belum dapat dinilai")
+    duties = _period_duties(office, start, end)
     active = ("assigned", "checked_in", "checked_out", "completed", "missed")
-    duties = (R.office_id == office.id, R.organization_id == office.organization_id,
-              R.duty_date.between(start, end), R.status.in_(active))
     other = R.__table__.alias()
     if await db.scalar(select(R.id).join(other, (other.c.employee_id == R.employee_id)
             & (other.c.organization_id == R.organization_id) & (other.c.id != R.id)
@@ -130,23 +121,46 @@ async def collect(db, ctx, office, start, end, payroll):
             select(B.metadata_json).join(R, R.bko_assignment_id == B.id)
             .where(*duties, B.office_id == office.id, B.status != "cancelled"))):
             blockers.append("BKO belum dikonfirmasi")
+    return blockers
+
+
+def _collect_warnings(payload):
+    warnings = []
     for key, message in (("attendance_rate", "Kehadiran di bawah 90%"),
                          ("punctuality_rate", "Ketepatan waktu di bawah 90%")):
         rate = payload["summary"].get(key)
         if rate is not None and rate < 90:
             warnings.append(message)
+    return warnings
+
+
+async def _active_client_services(db, office, start, end):
     clients = await db.execute(select(ClientCompany.name, Contract.service_line)
         .join(Contract, Contract.client_company_id == ClientCompany.id)
         .where(Contract.office_id == office.id, Contract.organization_id == office.organization_id,
                ClientCompany.organization_id == office.organization_id, Contract.status == "active",
                Contract.start_date <= end, or_(Contract.end_date.is_(None), Contract.end_date >= start))
         .distinct().order_by(ClientCompany.name, Contract.service_line))
+    return [f"{name} / {line}" for name, line in clients]
+
+
+async def collect(db, ctx, office, start, end, payroll):
+    payload = await reports.attendance_report(db, ctx, date_from=start, date_to=end, group_by="day",
+        organization_id=office.organization_id, office_id=office.id, include_detail=True)
+    payload = jsonable_encoder(payload)
+    payload.pop("generated_at")
+    entries = payload["detail"]["entries"]
+    if not payroll:
+        for entry in entries:
+            entry.pop("payroll", None)
+    blockers = await _collect_blockers(db, office, start, end, payload, entries, payroll)
+    warnings = _collect_warnings(payload)
+    clients = await _active_client_services(db, office, start, end)
     org = await db.get(Organization, office.organization_id)
     # Stabilize ordering when several workers have the same label.
     payload["detail"]["people"].sort(key=lambda p: p["id"])
     return dict(report=payload, organization=org.name, office=office.name,
-                clients=[f"{name} / {line}" for name, line in clients],
-                warnings=warnings, blockers=blockers)
+                clients=clients, warnings=warnings, blockers=blockers)
 
 
 @router.get("")

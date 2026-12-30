@@ -7,6 +7,8 @@ from typing import Literal
 from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from app.core.timezones import DEFAULT_TIMEZONE
+
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
@@ -79,7 +81,7 @@ class Settings(BaseSettings):
     attendance_max_gps_accuracy_meters: float = 50.0
     attendance_max_clock_skew_seconds: int = 300
     attendance_offline_window_minutes: int = 1440
-    attendance_default_timezone: str = "Asia/Jakarta"
+    attendance_default_timezone: str = DEFAULT_TIMEZONE
 
     # Phase 7 - device binding & attendance evidence (additive, feature-flagged)
     device_web_bff_key: str | None = Field(default=None, min_length=32, repr=False)

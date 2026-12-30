@@ -1,4 +1,3 @@
-from zoneinfo import ZoneInfo
 import json
 from collections import defaultdict
 from datetime import date, datetime, timedelta, timezone
@@ -13,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.attendance.repositories import can_read_all, get_record
 from app.attendance.services import approval_service
 from app.core.config import get_settings
+from app.core.timezones import local_now, local_today
 from app.core.exceptions import ConflictError, ForbiddenError, NotFoundError, ValidationError
 from app.core.security import hash_password
 from app.models.entities import (
@@ -1879,7 +1879,7 @@ async def report_payload(
         record_scope = and_(record_scope, AttendanceRecord.employee_id.in_(selected_people))
     if ctx.is_client_viewer:
         from app.client_portal.service import _client_contract_scope
-        today = datetime.now(ZoneInfo("Asia/Jakarta")).date()
+        today = local_today()
         company, scope = await _client_contract_scope(db, ctx, today=today)
         if office_id and office_id not in scope:
             raise ForbiddenError("Lokasi di luar kontrak")
@@ -2041,7 +2041,7 @@ async def report_payload(
     assignments = [] if include_detail and report_permissions(ctx)["reports.personal_detail"] else None
     coverage, _, _, _ = await roster_coverage(
         db, expected_employee_stmt, set((await db.scalars(locations)).all()),
-        date_from, date_to, datetime.now(ZoneInfo("Asia/Jakarta")), None, include_calendar=True, detail_rows=assignments,
+        date_from, date_to, local_now(), None, include_calendar=True, detail_rows=assignments,
     )
     summary["on_leave"] = sum(day["on_leave"] for day in coverage.values())
     summary["expected"] = sum(day["scheduled"] for day in coverage.values()) - summary["on_leave"]

@@ -4,6 +4,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, EmailStr, Field
 
+from app.core.timezones import DEFAULT_TIMEZONE
 from app.schemas.common import ORMModel
 
 ServiceType = Literal["security", "cleaning", "manpower"]
@@ -16,7 +17,7 @@ class OrganizationBase(BaseModel):
     email: EmailStr | None = None
     phone: str | None = Field(default=None, max_length=50)
     address: str | None = Field(default=None, max_length=2000)
-    timezone: str = Field(default="Asia/Jakarta", max_length=60)
+    timezone: str = Field(default=DEFAULT_TIMEZONE, max_length=60)
     service_type: ServiceType | None = None
 
 

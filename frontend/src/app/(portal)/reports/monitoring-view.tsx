@@ -38,6 +38,13 @@ import type {
   DashboardSummaryData,
   SummarySiteAttendance,
 } from "@/lib/api/types";
+import {
+  clockIn,
+  dateLabel,
+  DEFAULT_TIMEZONE,
+  timestampIn,
+  zoneLabel,
+} from "@/lib/timezone";
 import { cn } from "@/lib/utils";
 
 import { KpiGrid, TONE_CLASS, type Kpi, type Tone } from "./shared";
@@ -130,15 +137,13 @@ type ClientRow = {
   detail: string;
 };
 
+const clientClock = clockIn(DEFAULT_TIMEZONE);
+
 function formatTime(value: string | null): string {
   if (!value) return "—";
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return "—";
-  return date.toLocaleTimeString("id-ID", {
-    timeZone: "Asia/Jakarta",
-    hour: "2-digit",
-    minute: "2-digit",
-  });
+  return clientClock.format(date);
 }
 
 function toneForStatus(status: string, late = false): Tone {
@@ -176,7 +181,7 @@ function buildClientRows(overview: ClientOverview): ClientRow[] {
       status: item.late ? "Terlambat" : item.status,
       tone: toneForStatus(item.status, item.late),
       evidenceAvailable: item.evidence_available,
-      detail: `Absensi ${item.employee_name} di ${item.office_name}${item.check_in_at ? ` · ${formatTime(item.check_in_at)} WIB` : ""}.`,
+      detail: `Absensi ${item.employee_name} di ${item.office_name}${item.check_in_at ? ` · ${formatTime(item.check_in_at)} ${zoneLabel(DEFAULT_TIMEZONE)}` : ""}.`,
     });
   }
   for (const item of overview.roster) {
@@ -217,12 +222,7 @@ function buildClientRows(overview: ClientOverview): ClientRow[] {
 }
 
 const displayDay = (value: string) =>
-  new Date(value + "T12:00:00Z").toLocaleDateString("id-ID", {
-    day: "numeric",
-    month: "long",
-    year: "numeric",
-    timeZone: "UTC",
-  });
+  dateLabel(value, { day: "numeric", month: "long", year: "numeric" });
 const pct = (value?: number | null) =>
   value == null ? "—" : value.toLocaleString("id-ID") + "%";
 
@@ -538,9 +538,10 @@ function InternalMonitoring({ filters }: { filters: MonitoringFilters }) {
               onClick={() => void query.refetch()}
             >
               Muat ulang ·{" "}
-              {new Date(data.generated_at).toLocaleTimeString("id-ID", {
-                timeZone: data.snapshot_timezone,
-              })}
+              {timestampIn(data.snapshot_timezone, {
+                hour: "2-digit",
+                minute: "2-digit",
+              }).format(new Date(data.generated_at))}
             </Button>
           </div>
           <KpiGrid kpis={kpis} />
@@ -889,13 +890,12 @@ function SiteRoster({
           ) : null}
           {rows.map((row, i) => {
             const time = (value: string) =>
-              new Date(value).toLocaleString("id-ID", {
-                timeZone: row.timezone,
+              timestampIn(row.timezone, {
                 day: "numeric",
                 month: "short",
                 hour: "2-digit",
                 minute: "2-digit",
-              });
+              }).format(new Date(value));
             return (
               <div key={i} className="border-t pt-2">
                 <strong>{row.employee_name}</strong> ·{" "}
@@ -1004,9 +1004,10 @@ function ContractMonitoring({
         <>
           <Button variant="outline" onClick={() => void query.refetch()}>
             Muat ulang ·{" "}
-            {new Date(overview.summary.generated_at).toLocaleTimeString(
-              "id-ID",
-            )}
+            {timestampIn(DEFAULT_TIMEZONE, {
+              hour: "2-digit",
+              minute: "2-digit",
+            }).format(new Date(overview.summary.generated_at))}
           </Button>
           <KpiGrid kpis={kpis} label="Ringkasan KPI Monitoring Kontrak" />
           {allowDetails && (

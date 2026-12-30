@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import AsyncSessionLocal, get_db
 from app.core.exceptions import ConflictError, ForbiddenError, ValidationError
+from app.core.timezones import local_today
 from app.models.entities import ReportEdition as Edition, ReportFile as File, User
 from app.permissions.context import TenantContext
 from app.permissions.dependencies import get_tenant_context
@@ -61,7 +62,7 @@ async def enqueue(payload: Export, request: Request, ctx: TenantContext = Depend
     else:
         start, end = payload.date_from, payload.date_to
         if (not start or not end or end < start or (end-start).days >= 366
-                or end > datetime.now(reports.JAKARTA).date() or payload.kind == "pdf"):
+                or end > local_today() or payload.kind == "pdf"):
             raise ValidationError("Pilih dokumen untuk PDF atau periode ekspor hingga 366 hari")
     job = File(office_id=office.id, edition_id=payload.edition_id, requester=ctx.user.id,
                start=start, end=end, kind=payload.kind, state="queued", source_state=doc.state if doc else None)

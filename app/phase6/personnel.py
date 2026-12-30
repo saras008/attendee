@@ -1,5 +1,5 @@
 """Operational personnel reports reuse Rekap's assignment and attendance calculations."""
-from datetime import date, datetime
+from datetime import date
 from typing import Literal
 from uuid import UUID
 
@@ -7,8 +7,9 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 
 from app.core.exceptions import ForbiddenError, ValidationError
+from app.core.timezones import local_today
 from app.models.entities import Employee, EmployeeOffice, Office, Organization, Position
-from app.phase6 import reports, report_modes, services
+from app.phase6 import report_modes, services
 
 
 class Selection(BaseModel):
@@ -22,7 +23,7 @@ class Selection(BaseModel):
 
     def days(self):
         days = (self.date_to - self.date_from).days + 1
-        if not 1 <= days <= 366 or self.date_to > datetime.now(reports.JAKARTA).date():
+        if not 1 <= days <= 366 or self.date_to > local_today():
             raise ValidationError("Pilih 1–366 hari hingga hari ini")
         return days
 

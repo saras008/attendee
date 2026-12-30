@@ -2,7 +2,7 @@ from collections.abc import Iterator
 from datetime import date, datetime, timedelta, timezone
 from typing import Any
 from uuid import UUID
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+from zoneinfo import ZoneInfo
 
 from fastapi import Request
 from sqlalchemy import Select, func, select
@@ -11,6 +11,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import ConflictError, ForbiddenError, NotFoundError, ValidationError
+from app.core.timezones import local_zone
 from app.models.entities import (
     AttendanceRecord, CleaningArea, CleaningAreaAssignment, Employee, EmployeeDailyShift, EmployeeOffice, LeaveAbsence, Office,
     Position, RosterAssignment, RosterPost, Shift, ShiftExceptionRequest, ShiftScheduleWeek,
@@ -255,10 +256,7 @@ async def get_matrix(
         ))).all()
         shift_by_id.update({shift.id: shift for shift in historical})
 
-    try:
-        tz = ZoneInfo(office.timezone)
-    except (ZoneInfoNotFoundError, ValueError):
-        tz = ZoneInfo("Asia/Jakarta")
+    tz = local_zone(office.timezone)
     now = datetime.now(tz)
     scheduled = {
         (employee_id, day)

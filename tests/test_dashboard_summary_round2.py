@@ -234,4 +234,4 @@ def test_pending_leave_request_not_counted_and_historical_final_day(client, seed
     assert historical["final_day"]["filled"] == 0
     assert historical["final_day"]["shortfall"] == 1
     assert historical["site_attendance"][0]["status"] == "kekurangan"
-    assert historical["site_attendance"][0]["status_label"] == "Tidak terpenuhi"
+    assert historical["site_attendance"][0]["status_label"] == "Kekurangan personel"

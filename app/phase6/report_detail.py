@@ -1,9 +1,10 @@
 """Build the personal views only from the authorized attendance and roster queries."""
 from collections import defaultdict
 from datetime import timedelta
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from sqlalchemy import select
+
+from app.core.timezones import local_zone
 
 from app.models.entities import (
     AttendanceRecord as Record, Department, Employee, Office, Organization, Position, Shift, ReportOvertimeRequest as OT, User,
@@ -67,10 +68,7 @@ async def personal_views(db, stmt, assignments, start, end, filtered):
     def add(emp, office, day, begins, ends, shift, state, row):
         identity = identities[emp]
         place = places.get(office)
-        try:
-            zone = ZoneInfo(place.timezone if place and place.timezone else "Asia/Jakarta")
-        except (ValueError, ZoneInfoNotFoundError):
-            zone = ZoneInfo("Asia/Jakarta")
+        zone = local_zone(place.timezone if place else None)
         def stamp(value):
             return value.astimezone(zone).replace(tzinfo=None).isoformat(timespec="minutes") if value else None
 

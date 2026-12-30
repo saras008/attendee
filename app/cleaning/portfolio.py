@@ -1,12 +1,10 @@
 """Scoped site discovery and floor progress for Cleaning."""
 
-from datetime import datetime
-from zoneinfo import ZoneInfo
-
 from sqlalchemy import func, or_, select
 
 from app.cleaning import service
 from app.core.exceptions import ForbiddenError
+from app.core.timezones import local_today
 from app.models.entities import CleaningArea, ClientCompany, ClientServiceContract, CleaningAreaAssignment, Office, RosterAssignment
 from app.permissions.context import HR_ADMIN
 from app.repositories.base import paginate
@@ -23,7 +21,7 @@ async def sites(db, ctx, *, client, search, page, page_size):
             stmt = stmt.where(Office.id.in_(allowed))
     if search:
         stmt = stmt.where(or_(Office.name.icontains(search, autoescape=True), Office.code.icontains(search, autoescape=True)))
-    today = datetime.now(ZoneInfo("Asia/Jakarta")).date()
+    today = local_today()
     if client:
         stmt = stmt.where(select(ClientServiceContract.id).join(ClientCompany,
             ClientCompany.id == ClientServiceContract.client_company_id).where(

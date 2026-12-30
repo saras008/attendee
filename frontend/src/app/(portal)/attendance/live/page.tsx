@@ -2,155 +2,27 @@
 
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { AlertTriangle, CheckCircle2, ClipboardCheck, Clock, Search, UserCheck, Users } from "lucide-react";
-import Link from "next/link";
 import { Suspense, useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "next/navigation";
 
 import { PageHeader } from "@/components/shared/page-header";
 import { Pagination } from "@/components/shared/pagination";
 import { Button } from "@/components/ui/button";
-import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { EmptyState, LoadingBlock } from "@/components/ui/feedback";
 import { api } from "@/lib/api/client";
 import { endpoints } from "@/lib/api/endpoints";
 import type { AttendanceRecord, DashboardSummaryData, Office, Paginated } from "@/lib/api/types";
+import {
+  dateLabel, DEFAULT_TIMEZONE, formatTimeWithZone, localDateIn,
+  resolveTimeZone, timestampIn, zoneLabel,
+} from "@/lib/timezone";
 
-const JAKARTA = "Asia/Jakarta";
-const detailTime = new Intl.DateTimeFormat("id-ID", { dateStyle: "medium", timeStyle: "short", timeZone: JAKARTA });
-const number = new Intl.NumberFormat("id-ID");
+import { AttendanceDetailDialog } from "./attendance-detail-dialog";
+import { AttendanceTable } from "./attendance-table";
+import { KpiBlock } from "./kpi-block";
+import { kpiCard, number, SERVICE_LINE_LABELS, STATUS_OPTIONS, type AttendanceRow, type KpiCard } from "./model";
+
 const percent = new Intl.NumberFormat("id-ID", { style: "percent", maximumFractionDigits: 1 });
-const zoneLabel = (zone: string) => ({
-  "Asia/Jakarta": "WIB", "Asia/Makassar": "WITA", "Asia/Jayapura": "WIT",
-}[zone] ?? zone);
-const timestampIn = (zone: string) => new Intl.DateTimeFormat("id-ID", {
-  dateStyle: "medium", timeStyle: "short", timeZone: zone,
-});
-const dateLabel = (day: string) => new Intl.DateTimeFormat("id-ID", {
-  day: "numeric", month: "short", year: "numeric", timeZone: "UTC",
-}).format(new Date(`${day}T12:00:00Z`));
-
-function duration(minutes?: number | null) {
-  if (minutes == null) return "—";
-  if (minutes < 60) return `${minutes} menit`;
-  const remainder = minutes % 60;
-  return `${Math.floor(minutes / 60)} jam${remainder ? ` ${remainder} menit` : ""}`;
-}
-
-const STATUS_OPTIONS: Array<{ value: string; label: string }> = [
-  { value: "", label: "Semua Status" },
-  { value: "present", label: "Hadir" },
-  { value: "late", label: "Terlambat" },
-  { value: "absent", label: "Tidak hadir" },
-  { value: "pending_review", label: "Perlu tinjauan" },
-  { value: "rejected", label: "Ditolak" },
-  { value: "confirmed", label: "Hadir tercatat" },
-];
-
-const STATUS_STYLES: Record<string, { label: string; className: string }> = {
-  present: { label: "Hadir", className: "bg-emerald-100 text-emerald-800" },
-  late: { label: "Terlambat", className: "bg-amber-100 text-amber-800" },
-  absent: { label: "Tidak hadir", className: "bg-red-100 text-red-700" },
-  pending_review: { label: "Perlu tinjauan", className: "bg-sky-100 text-sky-800" },
-  rejected: { label: "Ditolak", className: "bg-slate-200 text-slate-700" },
-  corrected: { label: "Dikoreksi", className: "bg-violet-100 text-violet-800" },
-  cancelled: { label: "Dibatalkan", className: "bg-slate-100 text-slate-600" },
-};
-
-const VERIFICATION_STYLES: Record<string, { label: string; className: string }> = {
-  terverifikasi: { label: "Terverifikasi", className: "bg-emerald-100 text-emerald-800" },
-  perlu_tinjauan: { label: "Perlu tinjauan", className: "bg-sky-100 text-sky-800" },
-  ditolak: { label: "Ditolak", className: "bg-red-100 text-red-700" },
-  bukti_tidak_lengkap: { label: "Bukti tidak lengkap", className: "bg-amber-100 text-amber-800" },
-};
-
-const REASON_LABELS: Record<string, string> = {
-  outside_geofence: "Absen di luar radius site",
-  poor_gps_accuracy: "Akurasi GPS terlalu rendah",
-  invalid_gps_evidence: "Bukti lokasi tidak valid",
-  no_schedule_assignment: "Tidak ada penugasan karyawan di site",
-  schedule_mismatch: "Jadwal tidak sesuai penugasan",
-  failed_face_verification: "Verifikasi wajah gagal",
-  failed_liveness: "Liveness gagal",
-  uncalibrated_biometric_threshold: "Ambang biometrik belum terkalibrasi",
-  approved_leave: "Sedang cuti tersetujui",
-  rest_day: "Hari istirahat",
-};
-
-const SERVICE_LINE_LABELS: Record<string, string> = {
-  security: "Security",
-  cleaning: "Cleaning",
-  manpower: "Manpower",
-};
-
-type KpiCard = { label: string; value: number | string | undefined; detail: string; icon: typeof Clock; iconClass: string };
-
-function kpiCard(label: string, value: number | string | undefined, detail: string, icon: typeof Clock, iconClass: string): KpiCard {
-  return { label, value, detail, icon, iconClass };
-}
-
-function KpiBlock({ cards, title, description }: { cards: KpiCard[]; title: string; description?: string }) {
-  return (
-    <section aria-label={title} className="space-y-2">
-      <div className="flex flex-wrap items-baseline justify-between gap-2">
-        <h2 className="text-lg font-semibold text-slate-900">{title}</h2>
-        {description && <p className="text-xs text-slate-500">{description}</p>}
-      </div>
-      <div className="grid grid-cols-1 items-stretch gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        {cards.map((card) => {
-          const Icon = card.icon;
-          return (
-            <article key={card.label} className="flex h-full items-start gap-3 rounded-md border border-slate-200 bg-white p-5 shadow-sm">
-              <div className={`flex size-10 shrink-0 items-center justify-center rounded-full ${card.iconClass}`}>
-                <Icon className="size-5" aria-hidden="true" />
-              </div>
-              <div className="flex min-w-0 flex-col gap-0.5">
-                <span className="text-sm text-slate-500">{card.label}</span>
-                <span className="text-3xl font-bold tabular-nums text-slate-900">
-                  {card.value == null ? "—" : typeof card.value === "number" ? number.format(card.value) : card.value}
-                </span>
-                <span className="text-xs text-slate-600">{card.detail}</span>
-              </div>
-            </article>
-          );
-        })}
-      </div>
-    </section>
-  );
-}
-
-function jakartaDate(date: Date): string {
-  return new Intl.DateTimeFormat("en-CA", {
-    timeZone: JAKARTA,
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  }).format(date);
-}
-
-function formatJakartaTime(value: string | number | Date): string {
-  const time = new Intl.DateTimeFormat("en-GB", {
-    timeZone: JAKARTA,
-    hour: "2-digit",
-    minute: "2-digit",
-    hour12: false,
-  }).format(new Date(value));
-  return `${time} WIB`;
-}
-
-function initials(name: string | null): string {
-  if (!name) return "?";
-  return name
-    .split(" ")
-    .filter(Boolean)
-    .slice(0, 2)
-    .map((part) => part[0]?.toUpperCase())
-    .join("");
-}
-
-function verificationStyle(value?: string | null): { label: string; className: string } {
-  if (!value) return { label: "—", className: "text-slate-400" };
-  return VERIFICATION_STYLES[value] ?? { label: value, className: "bg-slate-100 text-slate-700" };
-}
 
 export default function AttendanceLivePage() {
   return <Suspense fallback={<p className="text-sm text-muted-foreground">Memuat kehadiran…</p>}><AttendanceFilters /></Suspense>;
@@ -165,7 +37,7 @@ function AttendanceLive({ params }: { params: URLSearchParams }) {
   const date = params.get("date") ?? "";
   const initialDate = /^\d{4}-\d{2}-\d{2}$/.test(date) &&
     !Number.isNaN(Date.parse(date)) && new Date(date).toISOString().slice(0, 10) === date
-    ? date : jakartaDate(new Date());
+    ? date : localDateIn(DEFAULT_TIMEZONE);
   const [selectedDate, setSelectedDate] = useState(initialDate);
   const today = selectedDate || initialDate;
   const organizationId = params.get("organization_id") ?? "";
@@ -244,44 +116,23 @@ function AttendanceLive({ params }: { params: URLSearchParams }) {
     [officesQuery.data],
   );
 
-  const rows = (recordsQuery.data?.items ?? []).map((record) => ({
+  const rows: AttendanceRow[] = (recordsQuery.data?.items ?? []).map((record) => ({
     record,
     site: record.office_name ?? officeNames.get(record.office_id) ?? "—",
     shift: record.shift_name ?? "—",
   }));
-
-  const attempts = useQuery({
-    queryKey: ["attendance-attempts", detail?.id],
-    enabled: Boolean(detail),
-    queryFn: () => api.get<AttendanceRecord[]>(`${endpoints.attendance.records}/${detail!.id}/attempts`),
-  });
-
-  const locationAudit = useQuery({
-    queryKey: ["attendance-location-audit", detail?.id],
-    enabled: Boolean(detail),
-    queryFn: () => api.get<{
-      attempts: NonNullable<AttendanceRecord["location_review"]>[];
-      decisions: { id: string; decision: string; comments: string | null; approval_level: string; approver_name?: string | null; created_at: string }[];
-    }>(`${endpoints.attendance.records}/${detail!.id}/location-audit`),
-  });
 
   const summary = summaryQuery.data;
   const kpis = summary?.kpis;
   const running = summary?.running_shift;
   const finalDay = summary?.final_day;
   const isHistorical = Boolean(summary?.is_historical);
-  const zone = summary?.snapshot_timezone ?? JAKARTA;
+  const zone = resolveTimeZone(summary?.snapshot_timezone ?? DEFAULT_TIMEZONE);
   const zoneText = zoneLabel(zone);
   const freshnessFormatter = timestampIn(zone);
-  const snapshotLabel = dateLabel(summary?.snapshot_date ?? today);
-  const updatedAt = recordsQuery.dataUpdatedAt ? formatJakartaTime(recordsQuery.dataUpdatedAt) : null;
-  const headerDate = new Intl.DateTimeFormat("id-ID", {
-    timeZone: JAKARTA,
-    weekday: "long",
-    day: "2-digit",
-    month: "short",
-    year: "numeric",
-  }).format(new Date(`${today}T12:00:00+07:00`));
+  const snapshotLabel = dateLabel(summary?.snapshot_date ?? today, { day: "numeric", month: "short", year: "numeric" });
+  const updatedAt = recordsQuery.dataUpdatedAt ? formatTimeWithZone(recordsQuery.dataUpdatedAt, DEFAULT_TIMEZONE) : null;
+  const headerDate = dateLabel(today, { weekday: "long", day: "2-digit", month: "short", year: "numeric" });
 
   const primaryKpis: KpiCard[] = [
     kpiCard(
@@ -350,7 +201,9 @@ function AttendanceLive({ params }: { params: URLSearchParams }) {
             description={`Satu-satunya sumber KPI: Ringkasan (${zoneText})`}
             cards={primaryKpis}
           />
-          <KpiBlock title="Angka pendukung shift berjalan" cards={supportingKpis} />
+          <div className="hidden sm:block">
+            <KpiBlock title="Angka pendukung shift berjalan" cards={supportingKpis} />
+          </div>
         </>
       )}
       {isHistorical && finalDay && (
@@ -489,204 +342,12 @@ function AttendanceLive({ params }: { params: URLSearchParams }) {
         ) : rows.length === 0 ? (
           <EmptyState title="Belum ada catatan absensi" description="Tidak ada catatan absensi yang cocok untuk tanggal bertugas ini." />
         ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full min-w-[1000px] text-left text-sm">
-              <thead>
-                <tr className="border-b border-slate-200 text-slate-500">
-                  <th scope="col" className="px-4 py-3 font-semibold">Karyawan</th>
-                  <th scope="col" className="px-4 py-3 font-semibold">Site / Lokasi</th>
-                  <th scope="col" className="px-4 py-3 font-semibold">Shift</th>
-                  <th scope="col" className="px-4 py-3 font-semibold">Jam Masuk</th>
-                  <th scope="col" className="px-4 py-3 font-semibold">Jam Pulang</th>
-                  <th scope="col" className="px-4 py-3 font-semibold">Durasi Kerja</th>
-                  <th scope="col" className="px-4 py-3 font-semibold">Verifikasi</th>
-                  <th scope="col" className="px-4 py-3 font-semibold">Status</th>
-                  <th scope="col" className="px-4 py-3 font-semibold">Rincian</th>
-                </tr>
-              </thead>
-              <tbody>
-                {rows.map(({ record, site, shift }) => {
-                  const status = STATUS_STYLES[record.attendance_status] ?? {
-                    label: record.attendance_status,
-                    className: "bg-slate-100 text-slate-700",
-                  };
-                  const verification = verificationStyle(record.verification_status);
-                  const needsReview = record.attendance_status === "pending_review" || record.approval_status === "pending";
-                  const excluded = ["rejected", "cancelled"].includes(record.attendance_status);
-                  const hasCheckout = Boolean(record.actual_check_out && record.actual_check_in);
-                  const completed = hasCheckout && !excluded;
-                  const active = !excluded && Boolean(record.actual_check_in) && !record.actual_check_out;
-                  return (
-                    <tr key={record.id} className="border-b border-slate-100 hover:bg-slate-50">
-                      <td className="px-4 py-3">
-                        <div className="flex items-center gap-3">
-                          <span className="flex size-9 items-center justify-center rounded-full bg-slate-100 text-xs font-semibold text-slate-700">
-                            {initials(record.employee_name)}
-                          </span>
-                          <div className="min-w-0">
-                            <p className="truncate font-medium text-slate-900">{record.employee_name ?? "—"}</p>
-                            <p className="truncate text-xs text-slate-500">{record.employee_number ?? "—"}</p>
-                          </div>
-                        </div>
-                      </td>
-                      <td className="px-4 py-3 text-slate-700">{site}</td>
-                      <td className="px-4 py-3">
-                        {shift === "—" ? (
-                          <span className="text-slate-400">—</span>
-                        ) : (
-                          <span className="inline-flex rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-medium text-slate-700">
-                            {shift}
-                          </span>
-                        )}
-                      </td>
-                      <td className="px-4 py-3 font-mono tabular-nums text-slate-800">
-                        {record.actual_check_in ? formatJakartaTime(record.actual_check_in) : "—"}
-                        {record.attendance_status === "late" && record.late_minutes > 0 ? (
-                          <span className="ml-1 text-amber-700">(+{record.late_minutes}m)</span>
-                        ) : null}
-                      </td>
-                      <td className="whitespace-nowrap px-4 py-3 font-mono tabular-nums text-slate-800">
-                        {record.actual_check_out ? formatJakartaTime(record.actual_check_out) : "—"}
-                        {record.scheduled_check_out && (
-                          <p className="font-sans text-xs text-slate-500">Jadwal {formatJakartaTime(record.scheduled_check_out)}</p>
-                        )}
-                        {completed && record.early_departure_minutes > 0 && (
-                          <p className="font-sans text-xs font-medium text-amber-800">
-                            Pulang lebih awal {duration(record.early_departure_minutes)}
-                          </p>
-                        )}
-                      </td>
-                      <td className="whitespace-nowrap px-4 py-3 tabular-nums text-slate-800">
-                        {completed ? duration(record.actual_work_minutes) : !excluded && record.actual_check_in && !hasCheckout ? "Berlangsung" : "—"}
-                        {completed && record.target_work_minutes != null && (
-                          <span className="text-slate-500"> / {duration(record.target_work_minutes)}</span>
-                        )}
-                        {completed && (record.work_shortfall_minutes ?? 0) > 0 && (
-                          <p className="text-xs font-medium text-amber-800">Kurang {duration(record.work_shortfall_minutes)}</p>
-                        )}
-                      </td>
-                      <td className="px-4 py-3">
-                        <span className={`inline-flex rounded-full px-2.5 py-0.5 text-xs font-medium ${verification.className}`}>
-                          {verification.label}
-                        </span>
-                      </td>
-                      <td className="px-4 py-3">
-                        <span className={`inline-flex rounded-full px-2.5 py-0.5 text-xs font-medium ${status.className}`}>
-                          {status.label}
-                        </span>
-                        {completed && (
-                          <p className="mt-1 text-xs text-slate-600">Sudah pulang</p>
-                        )}
-                        {active && (
-                          <p className="mt-1 text-xs text-slate-600">Sedang bekerja</p>
-                        )}
-                        {needsReview ? (
-                          <p className="mt-1 max-w-[220px] text-xs text-sky-800">
-                            {record.exception_codes?.length
-                              ? record.exception_codes
-                                  .map((code) => REASON_LABELS[code] ?? code)
-                                  .join(" · ")
-                              : "Bukti perlu diperiksa tim HR"}
-                          </p>
-                        ) : null}
-                      </td>
-                      <td className="px-4 py-3">
-                        <Button size="sm" variant="outline" onClick={() => setDetail(record)}>Detail</Button>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
+          <AttendanceTable rows={rows} onDetail={setDetail} />
         )}
 
         <Pagination result={recordsQuery.data} page={page} onPageChange={setPage} />
       </section>
-      <Dialog open={detail !== null} onOpenChange={(open) => { if (!open) setDetail(null); }}>
-        {detail && (
-          <DialogContent className="max-h-[85vh] overflow-y-auto">
-            <DialogHeader>
-              <DialogTitle>Detail catatan absensi</DialogTitle>
-              <DialogDescription>{detail.employee_name ?? "Karyawan"} · {detail.attendance_date ?? "—"}</DialogDescription>
-            </DialogHeader>
-            <dl className="grid grid-cols-[1fr_auto] gap-x-4 gap-y-2 text-sm">
-              <div className="contents"><dt>Status</dt><dd>{STATUS_STYLES[detail.attendance_status]?.label ?? detail.attendance_status}</dd></div>
-              <div className="contents"><dt>Verifikasi</dt><dd>{verificationStyle(detail.verification_status).label}</dd></div>
-              {[
-                ["Jadwal masuk", detail.scheduled_check_in],
-                ["Jadwal pulang", detail.scheduled_check_out],
-                ["Masuk aktual", detail.actual_check_in],
-                ["Pulang aktual", detail.actual_check_out],
-              ].map(([label, time]) => (
-                <div key={label} className="contents"><dt>{label}</dt><dd>{time ? detailTime.format(new Date(time)) : "—"}</dd></div>
-              ))}
-            </dl>
-            <dl className="mt-3 grid grid-cols-[1fr_auto] gap-x-4 gap-y-2 text-sm">
-              {[
-                ["Toleransi jam pulang", detail.applied_grace_minutes],
-                ["Istirahat yang diperhitungkan", detail.applied_break_minutes],
-                ["Target kerja", detail.target_work_minutes],
-                ["Durasi kerja bersih", detail.actual_check_out && !["rejected", "cancelled"].includes(detail.attendance_status) ? detail.actual_work_minutes : null],
-                ["Pulang lebih awal", detail.actual_check_out && detail.attendance_status !== "rejected" ? detail.early_departure_minutes : null],
-                ["Kurang durasi", detail.work_shortfall_minutes],
-              ].map(([label, minutes]) => (
-                <div key={label} className="contents"><dt>{label}</dt><dd>{duration(minutes as number | null | undefined)}</dd></div>
-              ))}
-            </dl>
-            {detail.location_review && <section className="space-y-1 rounded border p-3 text-sm">
-              <h3 className="font-semibold">Percobaan lokasi terakhir</h3>
-              <p>{detail.location_review.event_type === "check_out" ? "Absen pulang" : "Absen masuk"}
-                {" · "}{detailTime.format(new Date(detail.location_review.attempted_at))}</p>
-              <p>{detail.office_name ?? officeNames.get(detail.office_id)}{detail.shift_name && ` · ${detail.shift_name}`}</p>
-              <p>Jarak {detail.location_review.distance_meters != null ? `${Math.round(detail.location_review.distance_meters)} m` : "—"}
-                {" · "}Radius {detail.location_review.allowed_radius_meters ?? "—"} m
-                {" · "}Akurasi GPS {detail.location_review.gps_accuracy_meters ?? "—"} m</p>
-              {detail.location_review.employee_reason && <p>Alasan staf · {detail.location_review.employee_reason}</p>}
-              {detail.location_review.decision === "rejected" && <p>Percobaan lokasi ditolak.</p>}
-            </section>}
-            {detail.latest_review_decision && <p className="text-sm">
-              Keputusan terakhir · {detail.latest_review_decision === "approved" ? "Disetujui" : "Ditolak"}
-              {detail.latest_review_comments && ` · ${detail.latest_review_comments}`}
-            </p>}
-            {(detail.approval_status === "pending" || detail.attendance_status === "pending_review") && <section className="rounded border border-slate-200 bg-slate-50 p-3 text-sm">
-              <p>Catatan ini hanya dipantau di sini; persetujuan dan koreksi dicatat pada alur terpisah yang berwenang.</p>
-              <Link className="mt-2 inline-flex font-medium text-blue-700 hover:underline" href="/leave">Buka alur persetujuan</Link>
-            </section>}
-            {(locationAudit.data?.attempts.length || locationAudit.data?.decisions.length) ? <details className="rounded border p-2 text-sm">
-              <summary className="cursor-pointer font-medium">Riwayat pengecualian dan review</summary>
-              <ul className="mt-2 space-y-2">
-                {locationAudit.data.attempts.map((item, index) => <li key={`${item.attempted_at}-${index}`}>
-                  {detailTime.format(new Date(item.attempted_at))} · {item.event_type === "check_out" ? "Pulang" : "Masuk"}
-                  {item.policy_action && ` · Kebijakan ${item.policy_action === "reject" ? "Tolak langsung" : "Ajukan review"}`}
-                  {item.decision && ` · ${item.decision === "approved" ? "Disetujui" : "Ditolak"}`}
-                  {item.employee_reason && ` · ${item.employee_reason}`}
-                </li>)}
-                {locationAudit.data.decisions.map((item) => <li key={item.id}>
-                  {detailTime.format(new Date(item.created_at))} · {item.decision === "approved" ? "Disetujui" : "Ditolak"}
-                  {item.approver_name && ` · ${item.approver_name}`}
-                  {item.comments && ` · ${item.comments}`}
-                </li>)}
-              </ul>
-            </details> : null}
-            {locationAudit.isError && <p className="text-sm text-muted-foreground">Riwayat pengecualian gagal dimuat.</p>}
-            <section className="space-y-2">
-              <h3 className="text-sm font-semibold">Percobaan ditolak</h3>
-              {attempts.isPending ? <p className="text-sm">Memuat riwayat…</p> :
-                attempts.isError ? <p className="text-sm">Riwayat gagal dimuat.</p> :
-                attempts.data?.length ? (
-                  <ul className="max-h-40 space-y-2 overflow-y-auto text-sm">
-                    {attempts.data.map((record) => (
-                      <li key={record.id}>{detailTime.format(new Date(record.occurred_at))}
-                        {record.exception_codes?.length ? ` · ${record.exception_codes.map((code) => REASON_LABELS[code] ?? code).join(", ")}` : ""}
-                      </li>
-                    ))}
-                  </ul>
-                ) : <p className="text-sm text-slate-500">Tidak ada percobaan ditolak lainnya.</p>}
-            </section>
-          </DialogContent>
-        )}
-      </Dialog>
+      <AttendanceDetailDialog detail={detail} onClose={() => setDetail(null)} officeNames={officeNames} />
     </div>
   );
 }

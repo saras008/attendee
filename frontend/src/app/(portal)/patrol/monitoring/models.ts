@@ -1,4 +1,5 @@
 import type { PatrolRouteAssignment } from "@/lib/api/types";
+import { resolveTimeZone, timestampIn } from "@/lib/timezone";
 
 export const flags = {
   vacant: "Belum ditugaskan", late: "Terlambat mulai", skipped: "Checkpoint terlewat",
@@ -26,11 +27,6 @@ export type Scan = {
 export function siteTime(value: string | null, timeZone: string) {
   if (!value) return "—";
   const date = new Date(value);
-  const options = { dateStyle: "medium", timeStyle: "short" } as const;
-  try {
-    return new Intl.DateTimeFormat("id-ID", { ...options, timeZone }).format(date);
-  } catch (error) {
-    if (!(error instanceof RangeError)) throw error;
-    return new Intl.DateTimeFormat("id-ID", { ...options, timeZone: "Asia/Jakarta" }).format(date);
-  }
+  if (Number.isNaN(date.getTime())) return "—";
+  return timestampIn(resolveTimeZone(timeZone)).format(date);
 }

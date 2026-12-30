@@ -18,6 +18,7 @@ import { api } from "@/lib/api/client";
 import { endpoints } from "@/lib/api/endpoints";
 import { cn } from "@/lib/utils";
 import { hasAnyRole } from "@/lib/auth/permissions";
+import { DEFAULT_TIMEZONE, localDateIn, zoneLabel } from "@/lib/timezone";
 import type { Paginated } from "@/lib/api/types";
 import { RoundDetail, IncidentDetail } from "./details";
 import { PatrolSummary } from "./summary";
@@ -46,7 +47,7 @@ export default function PatrolMonitoringPage() {
   const { session } = useSession();
   const canAct = hasAnyRole(session?.permissions, ["super_admin", "hr_admin", "office_admin", "bujp_admin", "squad_leader", "korlap"]);
   const canExport = hasAnyRole(session?.permissions, ["super_admin", "hr_admin", "bujp_admin", "korlap"]);
-  const [day, setDay] = useState(() => new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Jakarta", dateStyle: "short" }).format(new Date()));
+  const [day, setDay] = useState(() => localDateIn(DEFAULT_TIMEZONE));
   const [office, setOffice] = useState("");
   const [shift, setShift] = useState("");
   const [finding, setFinding] = useState("");
@@ -104,7 +105,7 @@ export default function PatrolMonitoringPage() {
       actions={canAct && <>
         {(busy || refreshed > 0) && <p aria-live="polite" className="flex items-center gap-1.5 rounded-full bg-slate-100 px-2.5 py-1 text-xs text-slate-600">
           <Clock3 aria-hidden="true" className="size-3.5 text-emerald-700" />
-          {busy ? "Memperbarui…" : `Terakhir diperbarui ${siteTime(new Date(refreshed).toISOString(), "Asia/Jakarta")} WIB`}
+          {busy ? "Memperbarui…" : `Terakhir diperbarui ${siteTime(new Date(refreshed).toISOString(), DEFAULT_TIMEZONE)} ${zoneLabel(DEFAULT_TIMEZONE)}`}
         </p>}
         <Button variant="outline" disabled={!day || busy} onClick={() => { void board.refetch(); void scans.refetch(); void incidents.refetch(); }}>
           <RefreshCw aria-hidden="true" className={cn("size-4", busy && "animate-spin")} /> Perbarui

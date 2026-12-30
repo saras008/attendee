@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import { useSession } from "@/hooks/use-session";
 import { api } from "@/lib/api/client";
 import type { PersonalReport, ReportEntry } from "@/lib/api/types";
+import { timestampIn } from "@/lib/timezone";
 import { useReportScope } from "./shared";
 
 const table =
@@ -228,13 +229,7 @@ function Confirm({ item }: { item: Bko }) {
   );
 }
 const stamp = (v: string | null, zone: string) =>
-  v
-    ? new Date(v).toLocaleString("id-ID", {
-        dateStyle: "short",
-        timeStyle: "short",
-        timeZone: zone || "Asia/Jakarta",
-      })
-    : "—";
+  v ? timestampIn(zone, { dateStyle: "short" }).format(new Date(v)) : "—";
 export function Operations({
   params,
   bko,

@@ -1,6 +1,5 @@
 """Roster-based service reports. Count duties once, even with multiple scans."""
 from collections import defaultdict
-from datetime import datetime
 from uuid import UUID
 
 from sqlalchemy import and_, or_, select
@@ -8,13 +7,14 @@ from sqlalchemy.orm import aliased
 
 from app.cleaning.inspection_state import latest_decision
 from app.core.exceptions import ForbiddenError
+from app.core.timezones import local_today
 from app.models.entities import (
     AttendanceRecord as A, BkoAssignment as B, CleaningActivity, CleaningAreaAssignment as Area,
     ClientServiceContract as Contract, Employee, Office, PatrolRouteAssignment as Route,
     PatrolScan, RosterAssignment as R, SosEvent,
 )
 from app.permissions.context import HR_ADMIN, AUDITOR
-from app.phase6 import services, reports, report_modes
+from app.phase6 import services, report_modes
 
 
 async def operations(db, ctx, start, end, organization_id, office_id):
@@ -33,7 +33,7 @@ async def operations(db, ctx, start, end, organization_id, office_id):
                 Contract.status == "active"]
     if ctx.is_client_viewer:
         from app.client_portal.service import _client_contract_scope
-        today = datetime.now(reports.JAKARTA).date()
+        today = local_today()
         company, scope = await _client_contract_scope(db, ctx, today=today)
         if office_id and office_id not in scope:
             raise ForbiddenError("Lokasi di luar kontrak")

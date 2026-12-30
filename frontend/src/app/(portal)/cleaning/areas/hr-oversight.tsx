@@ -10,6 +10,7 @@ import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { api } from "@/lib/api/client";
 import { endpoints } from "@/lib/api/endpoints";
+import { DEFAULT_TIMEZONE, localDateIn } from "@/lib/timezone";
 
 interface Issue {
   kind: keyof typeof labels;
@@ -55,7 +56,7 @@ export function HrOversight({ openBoard, openStandards }: { openBoard: (focus: B
   const [client, setClient] = useState("");
   const [office, setOffice] = useState("");
   const [page, setPage] = useState(1);
-  const [day, setDay] = useState(() => new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Jakarta", dateStyle: "short" }).format(new Date()));
+  const [day, setDay] = useState(() => localDateIn(DEFAULT_TIMEZONE));
   const cache = useQueryClient();
   const summary = useQuery({
     queryKey: ["cleaning", "oversight", day, client.trim(), office, page],

@@ -5,6 +5,7 @@ import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/compone
 import { Alert } from "@/components/ui/feedback";
 import { api } from "@/lib/api/client";
 import { endpoints } from "@/lib/api/endpoints";
+import { timestampIn } from "@/lib/timezone";
 
 type Event = {
   id: string; at: string; action: string; actor?: string; reason?: string; decision?: string;
@@ -43,7 +44,7 @@ export function AssignmentHistoryDialog({ id, close }: { id: string; close: () =
         {!data.events.length && <p className="text-sm text-muted-foreground">Belum ada aktivitas yang tercatat.</p>}
         <ol className="space-y-3">{data.events.map((event) => <li key={event.id} className="border-b pb-2 text-sm">
           <p className="font-medium">{actions[event.action] ?? event.action}{event.decision && ` · ${decisions[event.decision] ?? event.decision}`}</p>
-          <p className="text-muted-foreground">{event.actor ?? "Sistem"} · {new Date(event.at).toLocaleString("id-ID", { timeZone: data.timezone ?? "Asia/Jakarta" })}</p>
+          <p className="text-muted-foreground">{event.actor ?? "Sistem"} · {timestampIn(data.timezone).format(new Date(event.at))}</p>
           {!!event.before?.length && <p>Petugas sebelumnya · {event.before.join(", ")}</p>}
           {!!event.after?.length && <p>Petugas sesudahnya · {event.after.join(", ")}</p>}
           {!!event.items?.length && <p>{event.items.map((code) => data.checklist_items.find((item) => item.code === code)?.label ?? code).join(", ")}</p>}

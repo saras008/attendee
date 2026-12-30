@@ -1,7 +1,6 @@
-from datetime import date, datetime
+from datetime import date
 import re
 from uuid import UUID, uuid4
-from zoneinfo import ZoneInfo
 
 from fastapi import Request
 from sqlalchemy import distinct, func, false, or_, select
@@ -9,6 +8,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import ConflictError, ForbiddenError, ValidationError
+from app.core.timezones import local_date, local_now
 from app.models.entities import (
     AttendanceRecord,
     ClientCompany,
@@ -27,7 +27,6 @@ SITE_MANAGER_ROLES = {SUPER_ADMIN, HR_ADMIN, OFFICE_ADMIN}
 SITE_READ_ROLES = SITE_MANAGER_ROLES | {AUDITOR}
 PRESENT_STATUSES = ("present", "late")
 EXPIRY_WINDOW_DAYS = 30
-FALLBACK_TIMEZONE = "Asia/Jakarta"
 
 
 def _require_reader(ctx: TenantContext) -> None:
@@ -53,11 +52,7 @@ def _scoped_offices_stmt(ctx: TenantContext):
 
 
 def _local_today(timezone: str) -> date:
-    try:
-        zone = ZoneInfo(timezone)
-    except (KeyError, ValueError):
-        zone = ZoneInfo(FALLBACK_TIMEZONE)
-    return datetime.now(zone).date()
+    return local_date(local_now(timezone), timezone)
 
 
 def _generate_code(prefix: str, name: str) -> str:

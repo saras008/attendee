@@ -3,7 +3,6 @@ from datetime import date, datetime, timedelta, timezone
 from uuid import UUID
 from collections import defaultdict
 from functools import lru_cache
-from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel, Field
 from sqlalchemy import or_, select
@@ -13,6 +12,7 @@ from app.attendance.services.policy_versions import (
     candidate_versions, effective_layers, lock_organization, merge_rules, select_layers, validate_scope,
 )
 from app.core.exceptions import ConflictError, ForbiddenError, NotFoundError, ValidationError
+from app.core.timezones import local_zone
 from app.models.entities import AttendancePolicyVersion as Version
 from app.models.entities import Employee, EmployeeOffice, Office, Organization, Position, RosterAssignment, Shift
 from app.permissions.context import SUPERVISOR
@@ -62,7 +62,7 @@ def state(row, today):
 async def catalog(db, ctx, org_id):
     manager = access(ctx, org_id)
     org = await db.get(Organization, org_id)
-    today = datetime.now(ZoneInfo(org.timezone)).date()
+    today = datetime.now(local_zone(org.timezone)).date()
     sites = select(Office).where(Office.organization_id == org_id, Office.deleted_at.is_(None))
     rows = select(Version).where(Version.organization_id == org_id)
     if not manager:
@@ -238,8 +238,8 @@ async def assignments(db, ctx, org_id, office_id, day):
         Office.id == office_id, RosterAssignment.duty_date == day
     ).order_by(Employee.full_name, RosterAssignment.planned_start))
     return [dict(id=d.id, employee_id=e.id, name=e.full_name, position_id=e.position_id,
-                 start=d.planned_start.astimezone(ZoneInfo(o.timezone)).strftime("%Y-%m-%dT%H:%M"),
-                 end=d.planned_end.astimezone(ZoneInfo(o.timezone)).strftime("%Y-%m-%dT%H:%M"))
+                 start=d.planned_start.astimezone(local_zone(o.timezone)).strftime("%Y-%m-%dT%H:%M"),
+                 end=d.planned_end.astimezone(local_zone(o.timezone)).strftime("%Y-%m-%dT%H:%M"))
             for d, e, o in rows]
 
 
@@ -257,7 +257,7 @@ async def simulate(db, ctx, org_id, payload: Simulation):
         raise NotFoundError("Tidak ada kebijakan pada tanggal ini.")
     result = merge_rules(layers, office)
     rules = result["rules"]
-    tz = ZoneInfo(office.timezone)
+    tz = local_zone(office.timezone)
     point = payload.local_time.replace(tzinfo=tz)
     start, end = duty.planned_start.astimezone(tz), duty.planned_end.astimezone(tz)
     earliest = start - timedelta(minutes=rules["allowed_early_checkin_minutes"])

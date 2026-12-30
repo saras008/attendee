@@ -1,3 +1,4 @@
+from app.core.timezones import DEFAULT_TIMEZONE
 from app.schemas.account import RoleGrant, validate_strong_password
 from datetime import date, datetime
 from typing import Any, Literal
@@ -219,7 +220,7 @@ class SummarySiteAttendance(SummaryAttendance, SummarySite):
     scheduled_today: int
     latitude: float | None = None
     longitude: float | None = None
-    timezone: str = "Asia/Jakarta"
+    timezone: str = DEFAULT_TIMEZONE
     local_date: date | None = None
     status: Literal["terpenuhi", "perlu_perhatian", "kekurangan", "tanpa_shift_aktif"] = "tanpa_shift_aktif"
     status_label: str = "Tanpa shift aktif"
@@ -236,7 +237,7 @@ class SummaryRosterRow(BaseModel):
     starts_at: datetime
     ends_at: datetime
     status: str
-    timezone: str = "Asia/Jakarta"
+    timezone: str = DEFAULT_TIMEZONE
 
 
 class SummaryLeaveItem(BaseModel):
@@ -307,7 +308,7 @@ class SummaryAlert(BaseModel):
 class DashboardSummaryResponse(BaseModel):
     generated_at: datetime
     snapshot_date: date
-    snapshot_timezone: str = "Asia/Jakarta"
+    snapshot_timezone: str = DEFAULT_TIMEZONE
     period_start: date | None = None
     previous_start: date | None = None
     active_employees: int = 0

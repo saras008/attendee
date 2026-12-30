@@ -11,7 +11,7 @@ export const metricTones = {
   orange: "bg-[#B45309] text-white",
 } as const;
 
-export function MetricCard({ icon: Icon, label, value, detail, tone, href, linkLabel, stacked = false, valueNote }: {
+export function MetricCard({ icon: Icon, label, value, detail, tone, href, linkLabel, stacked = false, valueNote, className }: {
   icon: LucideIcon;
   label: string;
   value: string;
@@ -21,6 +21,7 @@ export function MetricCard({ icon: Icon, label, value, detail, tone, href, linkL
   linkLabel?: string;
   stacked?: boolean;
   valueNote?: ReactNode;
+  className?: string;
 }) {
   const content = stacked ? (
     <CardContent className="space-y-3 p-4">
@@ -53,7 +54,7 @@ export function MetricCard({ icon: Icon, label, value, detail, tone, href, linkL
     </CardContent>
   );
   return (
-    <Card className="h-full border-slate-200 bg-white shadow-sm">
+    <Card className={cn("h-full border-slate-200 bg-white shadow-sm", className)}>
       {href ? (
         <Link href={href} aria-label={linkLabel} className="block h-full rounded-lg hover:bg-slate-50 focus-visible:outline-2 focus-visible:outline-blue-700">
           {content}

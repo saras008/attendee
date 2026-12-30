@@ -3,6 +3,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from app.core.timezones import DEFAULT_TIMEZONE
 from app.schemas.common import ORMModel
 
 CODE_PATTERN = r"^[A-Z0-9_-]+$"
@@ -23,7 +24,7 @@ class WorkScheduleCreate(BaseModel):
     name: str = Field(min_length=1, max_length=150)
     code: str = Field(min_length=1, max_length=50, pattern=CODE_PATTERN)
     schedule_type: str = Field(pattern=SCHEDULE_TYPE_PATTERN)
-    timezone: str = Field(default="Asia/Jakarta", min_length=1, max_length=60)
+    timezone: str = Field(default=DEFAULT_TIMEZONE, min_length=1, max_length=60)
     effective_from: date
     effective_until: date
     required_minutes: int = Field(default=480, ge=1, le=1440)

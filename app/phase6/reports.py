@@ -1,14 +1,14 @@
 import csv
 import io
-from datetime import date, datetime
+from datetime import date
 from typing import Any
 from uuid import UUID
-from zoneinfo import ZoneInfo
 
 from app.core.exceptions import ValidationError
+from app.core.timezones import DEFAULT_ZONE, local_today
 from app.phase6 import services
 
-JAKARTA = ZoneInfo("Asia/Jakarta")
+JAKARTA = DEFAULT_ZONE
 MAX_REPORT_RANGE_DAYS = 92
 CSV_METRIC_COLUMNS = [
     "total",
@@ -28,7 +28,7 @@ CSV_METRIC_COLUMNS = [
 
 
 def resolve_date_range(date_from: date | None, date_to: date | None) -> tuple[date, date]:
-    today = datetime.now(JAKARTA).date()
+    today = local_today()
     end = date_to or today
     start = date_from or end.replace(day=1)
     if end > today:

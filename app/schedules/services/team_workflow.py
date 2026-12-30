@@ -1,12 +1,13 @@
 from datetime import datetime, timedelta, timezone
 from uuid import UUID
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+from zoneinfo import ZoneInfo
 
 from fastapi import Request
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import ConflictError, ForbiddenError, NotFoundError, ValidationError
+from app.core.timezones import local_zone
 from app.models.entities import (
     AttendanceRecord, CleaningActivity, CleaningArea, CleaningAreaAssignment, Employee,
     Office, RosterAssignment, RosterPost, Shift, ShiftExceptionRequest, ShiftScheduleWeek,
@@ -90,10 +91,7 @@ async def decide_exception(db, ctx, office_id, exception_id, decision: ShiftExce
 
 
 def _timezone(office: Office) -> ZoneInfo:
-    try:
-        return ZoneInfo(office.timezone)
-    except (ZoneInfoNotFoundError, ValueError):
-        return ZoneInfo("Asia/Jakarta")
+    return local_zone(office.timezone)
 
 
 async def today_team(db, ctx, office_id):

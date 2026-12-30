@@ -20,6 +20,7 @@ import { useToast } from "@/components/ui/toast";
 import { api, ApiError } from "@/lib/api/client";
 import { endpoints } from "@/lib/api/endpoints";
 import { formatNumber } from "@/lib/utils";
+import { DEFAULT_TIMEZONE, localDateIn, timestampIn, zoneLabel } from "@/lib/timezone";
 import type { Office, ShiftMatrixResponse, ShiftMatrixRow, ShiftMatrixShift } from "@/lib/api/types";
 
 const DAYS = ["Sen", "Sel", "Rab", "Kam", "Jum", "Sab", "Min"];
@@ -38,8 +39,7 @@ function addDays(isoDate: string, days: number): string {
 }
 
 function currentWeek() {
-  const today = new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Jakarta", dateStyle: "short" })
-    .format(new Date());
+  const today = localDateIn(DEFAULT_TIMEZONE);
   const weekday = new Date(`${today}T00:00:00Z`).getUTCDay();
   return addDays(today, -((weekday + 6) % 7));
 }
@@ -261,9 +261,7 @@ export default function SchedulesPage() {
         <>
           {data.published_at && (
             <p className="text-sm text-slate-600">
-              Terakhir terbit {new Intl.DateTimeFormat("id-ID", {
-                timeZone: "Asia/Jakarta", dateStyle: "medium", timeStyle: "short",
-              }).format(new Date(data.published_at))} WIB.
+              Terakhir terbit {timestampIn(DEFAULT_TIMEZONE).format(new Date(data.published_at))} {zoneLabel(DEFAULT_TIMEZONE)}.
               {!published && " Karyawan masih melihat versi terbit selama revisi disusun."}
             </p>
           )}

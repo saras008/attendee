@@ -42,7 +42,7 @@ import type {
 
 import { HrOversight, type BoardFocus } from "./hr-oversight";
 import { CleaningShiftBoard } from "./shift-board";
-import { formatWindow, localInput, SITE_TIMES } from "./site-time";
+import { formatWindow, localInput, resolveTimeZone, SITE_TIMES } from "@/lib/timezone";
 
 const tableFrame = "overflow-x-auto rounded-lg border border-slate-200";
 const tableHead = "border-b border-slate-200 bg-slate-100 text-xs font-semibold uppercase tracking-wide text-slate-600 [&>th]:px-4 [&>th]:py-3";
@@ -159,7 +159,7 @@ export default function CleaningAreasPage() {
   const assignmentOfficeId = selectedArea?.office_id ?? "";
   const officeTimezone = (id: string) => {
     const timezone = officesQuery.data?.items.find((office) => office.id === id)?.timezone;
-    return timezone && timezone in SITE_TIMES ? timezone : "Asia/Jakarta";
+    return resolveTimeZone(timezone);
   };
   const assignmentTimezone = officeTimezone(assignmentOfficeId);
   const siteTime = SITE_TIMES[assignmentTimezone];

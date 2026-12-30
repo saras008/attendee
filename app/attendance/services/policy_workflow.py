@@ -4,7 +4,6 @@ import json
 from datetime import datetime, timedelta, timezone
 from typing import Literal
 from uuid import UUID
-from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel, Field
 from sqlalchemy import select
@@ -13,6 +12,7 @@ from app.attendance.schemas import PolicyDraft
 from app.attendance.services.policy_portal import end_date, impact, state
 from app.attendance.services.policy_versions import candidate_versions, lock_organization
 from app.core.config import get_settings
+from app.core.timezones import local_zone
 from app.core.exceptions import ConflictError, ForbiddenError, NotFoundError, ValidationError
 from app.models.entities import AttendancePolicyVersion as Version
 from app.models.entities import AttendancePolicy, Organization
@@ -68,7 +68,7 @@ async def audit(db, ctx, row, action, before, request, impact_data=None):
 async def decide(db, ctx, version_id, command, request):
     row = await load(db, ctx, version_id, write=True)
     org = await db.get(Organization, ctx.organization_id)
-    today = datetime.now(ZoneInfo(org.timezone)).date()
+    today = datetime.now(local_zone(org.timezone)).date()
     actor = str(ctx.user.id)
     before = snapshot(row)
     flow = dict(row.workflow or {})

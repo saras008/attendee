@@ -1,6 +1,4 @@
-from datetime import datetime
 from uuid import UUID
-from zoneinfo import ZoneInfo
 
 from fastapi import Request
 from sqlalchemy import func, or_, select
@@ -8,6 +6,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import ConflictError, ForbiddenError, NotFoundError, ValidationError
+from app.core.timezones import local_today
 from app.models.entities import (
     AttendanceRecord, BkoAssignment, CleaningWeekPattern, EmployeeDailyShift,
     EmployeeShiftAssignment, Office, PatrolRouteAssignment, PatrolWeeklyPattern,
@@ -81,7 +80,7 @@ def _status_filter(status: str | None) -> set[str] | None:
 
 
 async def assigned_employee_count_for_shift(db: AsyncSession, shift_id: UUID) -> int:
-    today = datetime.now(ZoneInfo("Asia/Jakarta")).date()
+    today = local_today()
     total = await db.scalar(
         select(func.count(func.distinct(EmployeeShiftAssignment.employee_id))).where(
             EmployeeShiftAssignment.shift_id == shift_id,
@@ -285,7 +284,7 @@ async def list_items(
     stmt = stmt.order_by(column.desc() if sort_dir == "desc" else column.asc())
     items, total = await base.paginate(db, stmt, page, page_size)
     if items:
-        today = datetime.now(ZoneInfo("Asia/Jakarta")).date()
+        today = local_today()
         count_stmt = (
             select(EmployeeShiftAssignment.shift_id, func.count(func.distinct(EmployeeShiftAssignment.employee_id)))
             .where(

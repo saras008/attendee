@@ -17,8 +17,9 @@ from reportlab.lib.pagesizes import A4
 from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
 from reportlab.platypus import SimpleDocTemplate, LongTable, TableStyle, Paragraph, Spacer, Image
 
+from app.core.timezones import DEFAULT_ZONE
 from app.phase6.report_detail import LEGEND
-from app.phase6.reports import safe_label, JAKARTA
+from app.phase6.reports import safe_label
 
 IDENTITY = ["Organisasi", "NIK", "Nama", "Jabatan"]
 TOTALS = ["Wajib", "Hadir", "Terlambat", "Izin", "Sakit", "Cuti", "Alpa", "Kehadiran (%)"]
@@ -125,7 +126,7 @@ def pdf(p, period, signatures):
     if signatures:
         story.append(Paragraph("Personel ________________________ &nbsp; &nbsp; Pemeriksa ________________________",
                                ParagraphStyle("signature", spaceBefore=52, fontSize=10)))
-    stamp = datetime.now(JAKARTA).strftime("%d/%m/%Y %H:%M WIB")
+    stamp = datetime.now(DEFAULT_ZONE).strftime("%d/%m/%Y %H:%M WIB")
 
     def footer(canvas, doc):
         canvas.setFont("Helvetica", 8)

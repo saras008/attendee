@@ -4,6 +4,7 @@ from uuid import UUID
 
 from pydantic import AwareDatetime, BaseModel, Field, computed_field, field_validator, model_validator, StringConstraints
 
+from app.core.timezones import DEFAULT_TIMEZONE
 from app.schemas.common import ORMModel
 
 EVENT_TYPES = Literal["check_in", "check_out"]
@@ -440,7 +441,7 @@ class PolicyRules(BaseModel):
     maximum_daily_work_minutes: int = Field(default=720, ge=1, le=1440)
     allow_multiple_breaks: bool = False
     maximum_break_minutes: int = Field(default=60, ge=0, le=1440)
-    timezone: str = Field(default="Asia/Jakarta", min_length=1, max_length=60)
+    timezone: str = Field(default=DEFAULT_TIMEZONE, min_length=1, max_length=60)
 
 
 class VersionRules(PolicyRules, extra="forbid"):

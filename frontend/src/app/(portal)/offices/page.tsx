@@ -37,6 +37,7 @@ import { useSession } from "@/hooks/use-session";
 import { api } from "@/lib/api/client";
 import { endpoints } from "@/lib/api/endpoints";
 import type { Employee, Paginated } from "@/lib/api/types";
+import { DEFAULT_TIMEZONE } from "@/lib/timezone";
 import { cn } from "@/lib/utils";
 
 type ContractStatus = "aktif" | "perpanjangan" | "tanpa_kontrak";
@@ -149,7 +150,7 @@ const EMPTY_FORM: FormValues = {
   longitude: "",
   geofence: "100",
   geofenceOverrideEnabled: false,
-  timezone: "Asia/Jakarta",
+  timezone: DEFAULT_TIMEZONE,
   weeklyScheduledMinutesLimit: "0",
   status: "active",
   picEmployeeId: "",

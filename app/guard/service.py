@@ -18,6 +18,7 @@ from app.schedules.services.team_workflow import _timezone
 from app.schedules.services.shift_matrix_service import _week_query, _window
 
 from app.core.exceptions import ConflictError, ForbiddenError, NotFoundError, ValidationError
+from app.core.timezones import DEFAULT_TIMEZONE
 from app.models.entities import (
     AttendanceRecord,
     AuditLog,
@@ -394,7 +395,7 @@ async def list_scans(
     include_evidence: bool = True,
 ):
     known_timezone = select(literal_column("pg_timezone_names.name")).select_from(text("pg_timezone_names"))
-    site_timezone = case((Office.timezone.in_(known_timezone), Office.timezone), else_="Asia/Jakarta")
+    site_timezone = case((Office.timezone.in_(known_timezone), Office.timezone), else_=DEFAULT_TIMEZONE)
     local_day = func.date(func.timezone(site_timezone, PatrolScan.scanned_at))
     duty_day = func.coalesce(PatrolRouteAssignment.duty_date, local_day)
     stmt = (

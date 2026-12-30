@@ -4,9 +4,9 @@ import json
 import re
 from datetime import date, datetime, timezone
 from uuid import UUID, uuid5
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from app.core.exceptions import ValidationError
+from app.core.timezones import local_zone
 
 CATEGORIES = frozenset({"attendance", "patrol", "cleaning", "issue"})
 _SERVER_OBJECT_NAMESPACE = UUID("adbf5392-1d34-4efa-883d-0236c9a7ed72")
@@ -35,13 +35,9 @@ def server_photo_key(
 
 
 def site_date(captured_at: datetime, timezone_name: str | None) -> date:
-    try:
-        zone = ZoneInfo(timezone_name or "Asia/Jakarta")
-    except ZoneInfoNotFoundError:
-        zone = ZoneInfo("Asia/Jakarta")
     if captured_at.tzinfo is None:
         captured_at = captured_at.replace(tzinfo=timezone.utc)
-    return captured_at.astimezone(zone).date()
+    return captured_at.astimezone(local_zone(timezone_name)).date()
 
 
 def is_versioned_photo_key(key: str) -> bool:

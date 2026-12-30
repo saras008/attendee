@@ -8,6 +8,8 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import ExcludeConstraint, UUID
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
+from app.core.timezones import DEFAULT_TIMEZONE
+
 
 def utcnow():
     return datetime.now(timezone.utc)
@@ -33,7 +35,7 @@ class Organization(Base):
     email: Mapped[str | None] = mapped_column(String(255))
     phone: Mapped[str | None] = mapped_column(String(50))
     address: Mapped[str | None] = mapped_column(Text)
-    timezone: Mapped[str] = mapped_column(String(60), default="Asia/Jakarta", nullable=False)
+    timezone: Mapped[str] = mapped_column(String(60), default=DEFAULT_TIMEZONE, nullable=False)
     status: Mapped[str] = mapped_column(String(20), default="active", nullable=False)
     service_type: Mapped[str | None] = mapped_column(String(20), nullable=True)
     selfie_retention_days: Mapped[int | None] = mapped_column(Integer, nullable=True)
@@ -71,7 +73,7 @@ class Office(Base):
     geofence_override_enabled: Mapped[bool] = mapped_column(
         Boolean, default=False, nullable=False, server_default="false"
     )
-    timezone: Mapped[str] = mapped_column(String(60), default="Asia/Jakarta", nullable=False)
+    timezone: Mapped[str] = mapped_column(String(60), default=DEFAULT_TIMEZONE, nullable=False)
     cleaning_priority_hr_review: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
     scheduling_policy: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict, server_default=text("'{}'"))
     weekly_scheduled_minutes_limit: Mapped[int] = mapped_column(
@@ -641,7 +643,7 @@ class WorkSchedule(Base):
     name: Mapped[str] = mapped_column(String(150), nullable=False)
     code: Mapped[str] = mapped_column(String(50), nullable=False)
     schedule_type: Mapped[str] = mapped_column(String(20), nullable=False)
-    timezone: Mapped[str] = mapped_column(String(60), default="Asia/Jakarta", nullable=False)
+    timezone: Mapped[str] = mapped_column(String(60), default=DEFAULT_TIMEZONE, nullable=False)
     effective_from: Mapped[date] = mapped_column(Date, nullable=False)
     effective_until: Mapped[date] = mapped_column(Date, nullable=False)
     required_minutes: Mapped[int] = mapped_column(
@@ -1000,7 +1002,7 @@ class AttendancePolicy(Base):
     maximum_break_minutes: Mapped[int] = mapped_column(
         Integer, default=60, nullable=False, server_default="60"
     )
-    timezone: Mapped[str] = mapped_column(String(60), default="Asia/Jakarta", nullable=False)
+    timezone: Mapped[str] = mapped_column(String(60), default=DEFAULT_TIMEZONE, nullable=False)
     effective_from: Mapped[date] = mapped_column(Date, nullable=False)
     effective_until: Mapped[date] = mapped_column(Date, nullable=False)
     status: Mapped[str] = mapped_column(String(20), default="active", nullable=False)

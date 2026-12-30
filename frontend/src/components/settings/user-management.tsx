@@ -25,6 +25,7 @@ import { BulkAccountDialog } from "@/components/employees/bulk-account-dialog";
 import { DeviceManagement } from "./device-management";
 import { AccountRoleDialog, grantLabel } from "./account-role-dialog";
 import { cn, formatNumber } from "@/lib/utils";
+import { DEFAULT_TIMEZONE, timestampIn, zoneLabel } from "@/lib/timezone";
 
 const serviceOptions = { security: "Security", cleaning: "Cleaning", manpower: "Manpower" };
 const deviceOptions = { true: "Terikat", false: "Belum terikat" };
@@ -32,7 +33,7 @@ const scopeOptions = { single_site: "Satu lokasi", multiple_sites: "Beberapa lok
 const loginOptions = { unrecorded: "Belum ada login tercatat", 30: "Tidak login ≥ 30 hari", 60: "Tidak login ≥ 60 hari", 90: "Tidak login ≥ 90 hari" };
 const emptyFilters = { service_line: "", device_bound: "", access_scope: "", office_id: "", work_office_id: "", last_login: "", organization_id: "" };
 type FilterName = keyof typeof emptyFilters;
-const loginFormatter = new Intl.DateTimeFormat("id-ID", { dateStyle: "medium", timeStyle: "short", timeZone: "Asia/Jakarta" });
+const loginFormatter = timestampIn(DEFAULT_TIMEZONE);
 
 type RoleOption = { value: string; label: string; backendRole: string; needsOffice: boolean };
 
@@ -416,7 +417,7 @@ export function UserManagement() {
                             {user.device_bound != null && <p className="mt-1 text-xs text-muted-foreground">{user.device_bound ? "Perangkat terikat" : "Perangkat belum terikat"}</p>}
                           </td>
                           <td className="px-4 py-3 text-xs tabular-nums">
-                            {user.last_login_at ? `${loginFormatter.format(new Date(user.last_login_at))} WIB` : "Belum tercatat"}
+                            {user.last_login_at ? `${loginFormatter.format(new Date(user.last_login_at))} ${zoneLabel(DEFAULT_TIMEZONE)}` : "Belum tercatat"}
                           </td>
                           <td className="px-4 py-3">
                             <div className="flex flex-wrap justify-end gap-1">

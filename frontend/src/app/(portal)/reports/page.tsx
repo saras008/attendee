@@ -20,6 +20,7 @@ import type {
   ReportMode,
 } from "@/lib/api/types";
 import { cn } from "@/lib/utils";
+import { DEFAULT_TIMEZONE, localDateIn } from "@/lib/timezone";
 
 import { MonitoringView } from "./monitoring-view";
 import { RekapView, type GroupBy } from "./rekap-view";
@@ -104,11 +105,7 @@ function ReportsRouter() {
   }
 
   function preset(value: string) {
-    const today = new Date(
-      new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Jakarta" }).format(
-        new Date(),
-      ) + "T00:00:00Z",
-    );
+    const today = new Date(localDateIn(DEFAULT_TIMEZONE) + "T00:00:00Z");
     const shift = (n: number) =>
       new Date(today.getTime() + n * 86400000).toISOString().slice(0, 10);
     const monday = -((today.getUTCDay() + 6) % 7);
