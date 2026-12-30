@@ -1,8 +1,9 @@
 "use client";
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Plus } from "lucide-react";
-import { type FormEvent, useState } from "react";
+import { Pencil, Plus } from "lucide-react";
+import { useRouter, useSearchParams } from "next/navigation";
+import { type FormEvent, Suspense, useState } from "react";
 
 import { PageHeader } from "@/components/shared/page-header";
 import { Badge } from "@/components/ui/badge";
@@ -21,6 +22,7 @@ import { Input } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useToast } from "@/components/ui/toast";
+import { useDebouncedValue } from "@/hooks/use-debounced-value";
 import { useSession } from "@/hooks/use-session";
 import { api } from "@/lib/api/client";
 import { endpoints } from "@/lib/api/endpoints";
@@ -28,24 +30,66 @@ import type { Department, Organization, Paginated, Position } from "@/lib/api/ty
 
 type Kind = "departments" | "positions";
 type Item = Department | Position;
-
+type StatusFilter = "" | "active" | "inactive";
 type FormValues = { code: string; name: string; description: string };
+type DialogState = { mode: "create" } | { mode: "edit"; item: Item } | null;
+
 const EMPTY_FORM: FormValues = { code: "", name: "", description: "" };
+const PAGE_SIZE = 20;
+const CODE_PATTERN = /^[A-Z0-9_-]+$/;
+
+const LABELS: Record<Kind, string> = { departments: "Divisi", positions: "Jabatan" };
 
 export default function StructurePage() {
+  return (
+    <Suspense fallback={<LoadingBlock label="Memuat data..." />}>
+      <StructureRouter />
+    </Suspense>
+  );
+}
+
+function StructureRouter() {
+  const searchParams = useSearchParams();
+  const kind: Kind = searchParams.get("tab") === "positions" ? "positions" : "departments";
+  const [organizationId, setOrganizationId] = useState("");
+  return (
+    <StructureContent
+      key={kind}
+      kind={kind}
+      organizationId={organizationId}
+      onOrganizationChange={setOrganizationId}
+    />
+  );
+}
+
+function StructureContent({
+  kind,
+  organizationId,
+  onOrganizationChange,
+}: {
+  kind: Kind;
+  organizationId: string;
+  onOrganizationChange: (value: string) => void;
+}) {
+  const router = useRouter();
   const { session, can } = useSession();
   const { toast } = useToast();
   const queryClient = useQueryClient();
-  const [kind, setKind] = useState<Kind>("departments");
-  const [organizationId, setOrganizationId] = useState("");
-  const [dialogOpen, setDialogOpen] = useState(false);
+
+  const [search, setSearch] = useState("");
+  const debouncedSearch = useDebouncedValue(search);
+  const [status, setStatus] = useState<StatusFilter>("");
+  const [page, setPage] = useState(1);
+  const [dialog, setDialog] = useState<DialogState>(null);
   const [form, setForm] = useState<FormValues>(EMPTY_FORM);
   const [formError, setFormError] = useState<string | null>(null);
 
   const isSuperAdmin = Boolean(session?.permissions.is_super_admin);
   const defaultOrgId = session?.permissions.organization_id ?? "";
   const effectiveOrgId = isSuperAdmin ? organizationId : defaultOrgId;
+  const canRead = can(kind === "departments" ? "departments.read" : "positions.read");
   const canWrite = can(kind === "departments" ? "departments.write" : "positions.write");
+  const label = LABELS[kind];
 
   const organizationsQuery = useQuery({
     queryKey: ["organizations", "structure-options"],
@@ -56,33 +100,74 @@ export default function StructurePage() {
   });
 
   const itemsQuery = useQuery({
-    queryKey: ["structure", kind, effectiveOrgId],
+    queryKey: ["structure", kind, effectiveOrgId, debouncedSearch, status, page],
     queryFn: () => api.get<Paginated<Item>>(endpoints[kind].list, {
-      params: { page: 1, page_size: 100, organization_id: effectiveOrgId || undefined },
+      params: {
+        page,
+        page_size: PAGE_SIZE,
+        organization_id: effectiveOrgId || undefined,
+        search: debouncedSearch.trim() || undefined,
+        status: status || undefined,
+      },
     }),
-    enabled: Boolean(effectiveOrgId) && can("departments.read"),
+    enabled: Boolean(effectiveOrgId) && canRead,
   });
 
-  const createMutation = useMutation({
-    mutationFn: () => api.post<Item>(endpoints[kind].create, {
-      code: form.code.trim().toUpperCase(),
-      name: form.name.trim(),
-      description: form.description.trim() || undefined,
-    }, { params: { organization_id: effectiveOrgId } }),
+  const saveMutation = useMutation({
+    mutationFn: () => {
+      const payload = {
+        code: form.code.trim().toUpperCase(),
+        name: form.name.trim(),
+        description: dialog?.mode === "edit"
+          ? form.description.trim() || null
+          : form.description.trim() || undefined,
+      };
+      if (dialog?.mode === "edit") {
+        return api.patch<Item>(endpoints[kind].detail(dialog.item.id), payload);
+      }
+      return api.post<Item>(endpoints[kind].create, payload, {
+        params: { organization_id: effectiveOrgId },
+      });
+    },
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ["structure"] });
-      setDialogOpen(false);
+      setDialog(null);
       setForm(EMPTY_FORM);
       setFormError(null);
-      toast({ title: kind === "departments" ? "Divisi tersimpan" : "Jabatan tersimpan", variant: "success" });
+      toast({ title: `${label} tersimpan`, variant: "success" });
     },
     onError: (error) => setFormError((error as Error).message),
+  });
+
+  const statusMutation = useMutation({
+    mutationFn: (item: Item) => api.patch<Item>(endpoints[kind].status(item.id), {
+      status: item.status === "active" ? "inactive" : "active",
+    }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ["structure"] });
+      toast({ title: "Status diperbarui", variant: "success" });
+    },
+    onError: (error) => toast({
+      title: "Status gagal diperbarui",
+      description: (error as Error).message,
+      variant: "error",
+    }),
   });
 
   function openCreate() {
     setForm(EMPTY_FORM);
     setFormError(null);
-    setDialogOpen(true);
+    setDialog({ mode: "create" });
+  }
+
+  function openEdit(item: Item) {
+    setForm({
+      code: item.code,
+      name: item.name,
+      description: item.description ?? "",
+    });
+    setFormError(null);
+    setDialog({ mode: "edit", item });
   }
 
   function submit(event: FormEvent<HTMLFormElement>) {
@@ -91,40 +176,97 @@ export default function StructurePage() {
       setFormError("Organisasi, kode, dan nama wajib diisi.");
       return;
     }
-    createMutation.mutate();
+    const normalizedCode = form.code.trim().toUpperCase();
+    if (!CODE_PATTERN.test(normalizedCode) || normalizedCode.length > 50) {
+      setFormError("Kode hanya boleh berisi huruf A-Z, angka, tanda hubung, atau garis bawah (maksimal 50 karakter).");
+      return;
+    }
+    if (form.name.trim().length > 150 || form.description.trim().length > 2000) {
+      setFormError("Nama maksimal 150 karakter dan deskripsi maksimal 2000 karakter.");
+      return;
+    }
+    saveMutation.mutate();
+  }
+
+  function switchTab(next: string) {
+    const target: Kind = next === "positions" ? "positions" : "departments";
+    router.replace(`/structure?tab=${target}`, { scroll: false });
   }
 
   function renderList() {
+    if (isSuperAdmin && !effectiveOrgId) {
+      return <EmptyState title="Pilih organisasi terlebih dahulu" description="Pilih organisasi di atas untuk melihat atau membuat data master." />;
+    }
+    if (!canRead) {
+      return <EmptyState title="Akses tidak tersedia" description="Anda tidak memiliki izin untuk melihat data master ini." />;
+    }
     if (itemsQuery.isPending) return <LoadingBlock label="Memuat data..." />;
-    if (itemsQuery.isError) return <EmptyState kind="error" title="Data gagal dimuat" />;
+    if (itemsQuery.isError) {
+      return (
+        <EmptyState
+          kind="error"
+          title="Data gagal dimuat"
+          action={
+            <Button size="sm" variant="outline" onClick={() => void itemsQuery.refetch()}>
+              Coba lagi
+            </Button>
+          }
+        />
+      );
+    }
     const items = itemsQuery.data?.items ?? [];
     if (!items.length) {
       return (
         <EmptyState
-          title={kind === "departments" ? "Belum ada divisi" : "Belum ada jabatan"}
+          title={search || status ? `${label} tidak ditemukan` : `Belum ada ${label.toLowerCase()}`}
           description="Buat data master terlebih dahulu sebelum memilihnya di profil karyawan."
-          action={canWrite ? <Button size="sm" onClick={openCreate}>Buat</Button> : undefined}
+          action={canWrite && !search && !status ? <Button size="sm" onClick={openCreate}>Buat</Button> : undefined}
         />
       );
     }
+    const data = itemsQuery.data;
     return (
-      <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
-        {items.map((item) => (
-          <Card key={item.id} className="border-slate-200 shadow-sm">
-            <CardContent className="flex flex-col gap-2 p-5">
-              <div className="flex items-start justify-between gap-3">
-                <div className="min-w-0">
-                  <p className="truncate font-semibold text-slate-900">{item.name}</p>
-                  <p className="font-mono text-xs text-slate-500">{item.code}</p>
+      <div className="flex flex-col gap-4">
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
+          {items.map((item) => (
+            <Card key={item.id} className="border-slate-200 shadow-sm">
+              <CardContent className="flex flex-col gap-2 p-5">
+                <div className="flex items-start justify-between gap-3">
+                  <div className="min-w-0">
+                    <p className="truncate font-semibold text-slate-900">{item.name}</p>
+                    <p className="font-mono text-xs text-slate-500">{item.code}</p>
+                  </div>
+                  <Badge variant={item.status === "active" ? "success" : "secondary"}>
+                    {item.status === "active" ? "Aktif" : "Nonaktif"}
+                  </Badge>
                 </div>
-                <Badge variant={item.status === "active" ? "success" : "secondary"}>
-                  {item.status === "active" ? "Aktif" : item.status}
-                </Badge>
-              </div>
-              {item.description ? <p className="text-sm text-slate-600">{item.description}</p> : null}
-            </CardContent>
-          </Card>
-        ))}
+                {item.description ? <p className="text-sm text-slate-600">{item.description}</p> : null}
+                {canWrite ? (
+                  <div className="mt-1 flex flex-wrap gap-2">
+                    <Button variant="outline" size="sm" onClick={() => openEdit(item)}>
+                      <Pencil aria-hidden="true" /> Edit
+                    </Button>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      disabled={statusMutation.isPending}
+                      onClick={() => statusMutation.mutate(item)}
+                    >
+                      {item.status === "active" ? "Nonaktifkan" : "Aktifkan"}
+                    </Button>
+                  </div>
+                ) : null}
+              </CardContent>
+            </Card>
+          ))}
+        </div>
+        {data && data.total > 0 ? (
+          <div className="flex flex-wrap items-center gap-2 text-sm">
+            <Button variant="outline" size="sm" disabled={page <= 1} onClick={() => setPage(page - 1)}>Sebelumnya</Button>
+            Halaman {data.page} dari {Math.max(1, data.pages)} · {data.total} {label.toLowerCase()}
+            <Button variant="outline" size="sm" disabled={page >= data.pages} onClick={() => setPage(page + 1)}>Berikutnya</Button>
+          </div>
+        ) : null}
       </div>
     );
   }
@@ -137,7 +279,7 @@ export default function StructurePage() {
         actions={canWrite ? (
           <Button onClick={openCreate}>
             <Plus aria-hidden="true" />
-            {kind === "departments" ? "Buat Divisi" : "Buat Jabatan"}
+            Buat {label}
           </Button>
         ) : null}
       />
@@ -149,7 +291,7 @@ export default function StructurePage() {
               Organisasi
               <Select
                 value={organizationId}
-                onChange={(event) => setOrganizationId(event.target.value)}
+                onChange={(event) => { onOrganizationChange(event.target.value); setPage(1); }}
                 aria-label="Pilih organisasi struktur"
               >
                 <option value="">Pilih organisasi</option>
@@ -162,7 +304,33 @@ export default function StructurePage() {
         </Card>
       ) : null}
 
-      <Tabs value={kind} onValueChange={(value) => setKind(value as Kind)}>
+      {canRead ? (
+        <div className="flex flex-wrap items-end gap-3">
+          <label className="flex min-w-56 flex-1 flex-col gap-1 text-sm font-medium">
+            Cari {label.toLowerCase()}
+            <Input
+              value={search}
+              onChange={(event) => { setSearch(event.target.value); setPage(1); }}
+              placeholder="Cari nama atau kode"
+              aria-label={`Cari ${label.toLowerCase()}`}
+            />
+          </label>
+          <label className="flex flex-col gap-1 text-sm font-medium">
+            Status
+            <Select
+              value={status}
+              onChange={(event) => { setStatus(event.target.value as StatusFilter); setPage(1); }}
+              aria-label="Filter status"
+            >
+              <option value="">Semua status</option>
+              <option value="active">Aktif</option>
+              <option value="inactive">Nonaktif</option>
+            </Select>
+          </label>
+        </div>
+      ) : null}
+
+      <Tabs value={kind} onValueChange={switchTab}>
         <TabsList>
           <TabsTrigger value="departments">Divisi</TabsTrigger>
           <TabsTrigger value="positions">Jabatan</TabsTrigger>
@@ -171,12 +339,14 @@ export default function StructurePage() {
         <TabsContent value="positions">{renderList()}</TabsContent>
       </Tabs>
 
-      <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
+      <Dialog open={Boolean(dialog)} onOpenChange={(open) => { if (!open) setDialog(null); }}>
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>{kind === "departments" ? "Buat Divisi" : "Buat Jabatan"}</DialogTitle>
+            <DialogTitle>{dialog?.mode === "edit" ? `Edit ${label}` : `Buat ${label}`}</DialogTitle>
             <DialogDescription>
-              Data master disimpan ke organisasi yang dipilih dan langsung tersedia di form karyawan.
+              {dialog?.mode === "edit"
+                ? "Perubahan data master langsung berlaku pada pilihan profil karyawan."
+                : "Data master disimpan ke organisasi yang dipilih dan langsung tersedia di form karyawan."}
             </DialogDescription>
           </DialogHeader>
           <form onSubmit={submit} className="flex flex-col gap-4">
@@ -194,9 +364,9 @@ export default function StructurePage() {
             </label>
             {formError ? <p role="alert" className="text-sm text-destructive">{formError}</p> : null}
             <DialogFooter>
-              <Button type="button" variant="outline" onClick={() => setDialogOpen(false)}>Batal</Button>
-              <Button type="submit" disabled={createMutation.isPending}>
-                {createMutation.isPending ? "Menyimpan..." : "Simpan"}
+              <Button type="button" variant="outline" onClick={() => setDialog(null)}>Batal</Button>
+              <Button type="submit" disabled={saveMutation.isPending}>
+                {saveMutation.isPending ? "Menyimpan..." : "Simpan"}
               </Button>
             </DialogFooter>
           </form>

@@ -2,7 +2,7 @@ from datetime import date, datetime
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, Field, computed_field, field_validator, model_validator, StringConstraints
+from pydantic import AwareDatetime, BaseModel, Field, computed_field, field_validator, model_validator, StringConstraints
 
 from app.schemas.common import ORMModel
 
@@ -17,7 +17,29 @@ class AttendanceSessionCreate(BaseModel):
     office_id: UUID | None = None
 
 
+class SessionPolicy(BaseModel):
+    name: str
+    office: str
+    workday: date
+    assignment_id: UUID | None
+    start: datetime | None
+    end: datetime | None
+    timezone: str
+    radius_meters: int | None
+    grace_minutes: int
+    biometric_required: bool
+    allow_offline: bool
+    offline_minutes: int
+    needs_time_reason: bool
+    earliest_entry: datetime | None
+    latest_entry: datetime | None
+    latest_exit: datetime | None
+
+
 class AttendanceSessionResponse(ORMModel):
+    policy: SessionPolicy | None = None
+    requires_selfie: bool = False
+    requires_gps_capture: bool = False
     id: UUID
     employee_id: UUID
     office_id: UUID
@@ -66,6 +88,10 @@ class EvidenceBase(BaseModel):
     latitude: float = Field(ge=-90, le=90)
     longitude: float = Field(ge=-180, le=180)
     gps_accuracy_meters: float = Field(gt=0, le=10_000)
+    selfie_frame: str | None = Field(default=None, min_length=1, max_length=2800000)
+    gps_captured_at: AwareDatetime | None = None
+    is_mock_location: bool | None = None
+    time_exception_reason: OutsideGeofenceReason | None = None
     device_timestamp: datetime
     idempotency_key: str = IDEMPOTENCY
     biometric_evidence: BiometricEvidence | None = None
@@ -132,6 +158,8 @@ class AttendanceLocationReview(BaseModel):
 
 
 class AttendanceRecordResponse(ORMModel):
+    roster_assignment_id: UUID | None = None
+    assignment_review_required: bool = False
     id: UUID
     organization_id: UUID
     employee_id: UUID
@@ -176,6 +204,21 @@ class AttendanceRecordResponse(ORMModel):
         ):
             return None
         return max(0, self.target_work_minutes - self.actual_work_minutes)
+
+    @computed_field
+    @property
+    def verification_status(self) -> Literal["terverifikasi", "perlu_tinjauan", "ditolak", "bukti_tidak_lengkap"]:
+        if self.status == "rejected" or self.latest_review_decision == "rejected":
+            return "ditolak"
+        if (
+            self.approval_status == "pending"
+            or self.status == "pending_review"
+            or self.latest_review_decision == "review"
+        ):
+            return "perlu_tinjauan"
+        if "missing_check_in" in self.exception_codes or "missing_check_out" in self.exception_codes:
+            return "bukti_tidak_lengkap"
+        return "terverifikasi"
 
 
 class AttendanceEventResponse(ORMModel):
@@ -222,6 +265,10 @@ class SyncItem(BaseModel):
     latitude: float = Field(ge=-90, le=90)
     longitude: float = Field(ge=-180, le=180)
     gps_accuracy_meters: float = Field(gt=0, le=10_000)
+    selfie_frame: str | None = Field(default=None, min_length=1, max_length=2800000)
+    gps_captured_at: AwareDatetime | None = None
+    is_mock_location: bool | None = None
+    time_exception_reason: OutsideGeofenceReason | None = None
     device_timestamp: datetime
     outside_geofence_reason: OutsideGeofenceReason | None = None
     biometric_evidence: BiometricEvidence | None = None
@@ -376,10 +423,7 @@ class AttendanceOverviewResponse(BaseModel):
     offices: list[AttendanceOverviewGroup] = Field(default_factory=list)
 
 
-class AttendancePolicyBase(BaseModel):
-    name: str = Field(min_length=1, max_length=150)
-    code: str = Field(min_length=1, max_length=50, pattern=r"^[A-Za-z0-9_-]+$")
-    office_id: UUID | None = None
+class PolicyRules(BaseModel):
     geofence_required: bool = True
     outside_geofence_action: Literal["review", "reject"] = "review"
     biometric_required: bool = True
@@ -397,6 +441,50 @@ class AttendancePolicyBase(BaseModel):
     allow_multiple_breaks: bool = False
     maximum_break_minutes: int = Field(default=60, ge=0, le=1440)
     timezone: str = Field(default="Asia/Jakarta", min_length=1, max_length=60)
+
+
+class VersionRules(PolicyRules, extra="forbid"):
+    outside_geofence_action: Literal["review", "reject"] = "reject"
+    allowed_early_checkin_minutes: int = Field(default=60, ge=0, le=1440)
+    max_gps_accuracy_meters: int = Field(default=50, ge=1)
+    max_gps_age_seconds: int = Field(default=30, ge=1)
+    detect_mock_location: bool = True
+    early_checkout_grace_minutes: int = Field(default=0, ge=0, le=1440)
+    allowed_late_checkout_minutes: int = Field(default=120, ge=0, le=1440)
+    offline_window_minutes: int = Field(default=1440, ge=1, le=1440)
+
+
+class PolicyDraft(BaseModel, extra="forbid"):
+    description: str | None = Field(default=None, max_length=1000)
+    code: str = Field(min_length=1, max_length=50, pattern=r"^[A-Za-z0-9_-]+$")
+    name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=150)]
+    reason: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
+    office_id: UUID | None = None
+    position_id: UUID | None = None
+    effective_from: date
+    effective_until: date | None = None
+    rules: VersionRules = Field(default_factory=VersionRules)
+
+    @model_validator(mode="after")
+    def validate_scope(self):
+        if self.position_id and not self.office_id:
+            raise ValueError("Position requires an office")
+        if self.effective_until and (not self.office_id or self.effective_until < self.effective_from):
+            raise ValueError("Invalid end date for policy scope")
+        return self
+
+
+class PolicyPreview(BaseModel, extra="forbid"):
+    on_date: date
+    office_id: UUID
+    position_id: UUID | None = None
+    draft_ids: list[UUID] = Field(default_factory=list, max_length=3)
+
+
+class AttendancePolicyBase(PolicyRules):
+    name: str = Field(min_length=1, max_length=150)
+    code: str = Field(min_length=1, max_length=50, pattern=r"^[A-Za-z0-9_-]+$")
+    office_id: UUID | None = None
     effective_from: date
     effective_until: date
     status: Literal["active", "inactive", "archived"] = "active"

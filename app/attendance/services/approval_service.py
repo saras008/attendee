@@ -73,6 +73,13 @@ async def review_record(
     server_now = now or utcnow()
     record = await get_record(db, ctx, record_id, for_update=True)
     await _assert_reviewer_access(db, ctx, record)
+    rules = record.policy_snapshot or {}
+    if rules.get("policy_versions"):
+        level = _approval_level(ctx)
+        if rules.get("require_hr_approval") and level != "hr_admin":
+            raise ForbiddenError("HR approval required")
+        if rules.get("require_supervisor_approval") and level not in {"hr_admin", "supervisor"}:
+            raise ForbiddenError("Supervisor approval required")
     if record.approval_status != "pending" and record.attendance_status != "pending_review":
         raise ConflictError("Absensi ini tidak sedang menunggu review.")
     comments = comments.strip() if comments else None
@@ -244,6 +251,8 @@ async def review_correction(
     before = dict(item.before_snapshot)
     after: dict = {}
     if approve:
+        from app.phase6.periods import require_open
+        await require_open(db, record.office_id, record.attendance_date)
         for field, value in item.requested_change.items():
             if field in {"actual_check_in", "actual_check_out"} and isinstance(value, str):
                 value = datetime.fromisoformat(value.replace("Z", "+00:00"))

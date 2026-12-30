@@ -100,14 +100,17 @@ async def _plan(db, office, version):
     ))).all())
     current = {item["code"]: item for item in await templates._snapshot(db, office)}
     available_floors = {area.code for area in areas.values() if area.is_floor and area.status == "active"}
+    conflicts = templates.area_conflicts(version.items, list(areas.values()))
     plan = []
     for raw in version.items:
         item = _configuration(raw)
         code, parent = item["code"], item["parent_code"]
         existing = areas.get(code)
         status, reason = "review", "Penyesuaian lokal perlu ditinjau."
-        if parent and parent not in available_floors:
-            reason = "Lantai induk tidak tersedia."
+        if code in conflicts:
+            reason = conflicts[code]
+        elif parent and parent not in available_floors:
+            reason = "Lantai tidak tersedia."
         elif existing is None:
             status, reason = "add", None
             if item["is_floor"]:

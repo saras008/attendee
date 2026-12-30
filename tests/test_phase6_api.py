@@ -258,9 +258,8 @@ def test_phase6_dashboard_permissions_reports_and_evidence(client, seed):
     assert roles.status_code == 200, roles.text
     assert any(role["name"] == "super_admin" for role in roles.json())
 
-    # Modul yang tidak dipasang tetap harus 404; attendance dan roster sudah aktif.
+    # Modul yang tidak dipasang tetap harus 404; attendance, roster, dan rekap laporan sudah aktif.
     for path in (
-        "/api/v1/reports/attendance",
         "/api/v1/attendance/approvals/history",
         f"/api/v1/attendance/records/{record_id}/evidence",
         "/api/v1/admin/schedules",

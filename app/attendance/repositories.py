@@ -11,6 +11,7 @@ from app.models.entities import (
     AttendanceException,
     AttendanceRecord,
     AttendanceSession,
+    BkoAssignment,
     Employee,
     EmployeeOffice,
     Office,
@@ -37,27 +38,50 @@ async def primary_office_id(db: AsyncSession, employee_id: UUID) -> UUID:
 
 
 async def require_accessible_office(
-    db: AsyncSession, ctx: TenantContext, employee_id: UUID, office_id: UUID | None
+    db: AsyncSession, ctx: TenantContext, employee_id: UUID, office_id: UUID | None, *, duty_id=None
 ) -> UUID:
     office_ids = await employee_office_ids(db, employee_id)
     selected = office_id or await primary_office_id(db, employee_id)
     if selected not in office_ids:
-        raise ForbiddenError("Office is not assigned to this employee")
+        # A temporary assignment grants access only for this attendance operation.
+        if not duty_id or not await db.scalar(select(RosterAssignment.id).join(
+            BkoAssignment, BkoAssignment.id == RosterAssignment.bko_assignment_id
+        ).where(
+            BkoAssignment.organization_id == ctx.organization_id,
+            BkoAssignment.office_id == selected,
+            BkoAssignment.post_id == RosterAssignment.post_id,
+            BkoAssignment.replacement_employee_id == employee_id,
+            BkoAssignment.status == "active",
+            RosterAssignment.id == duty_id,
+            RosterAssignment.organization_id == ctx.organization_id,
+            RosterAssignment.employee_id == employee_id,
+            RosterAssignment.office_id == selected,
+            RosterAssignment.source == "bko",
+            RosterAssignment.status.in_(("assigned", "checked_in")),
+        )):
+            raise ForbiddenError("Office is not assigned to this employee")
     office = await db.get(Office, selected)
-    if office is None or office.organization_id != ctx.organization_id:
+    if office is None or office.deleted_at or office.organization_id != ctx.organization_id:
         raise ForbiddenError("Office is not accessible")
     if office.status != "active":
         raise ConflictError("Office is inactive")
     return selected
 
 
-async def resolve_check_in_office(db, ctx, employee_id, workday, now, requested_office=None):
+async def resolve_check_in_assignment(
+    db, ctx, employee_id, workday, now, requested_office=None, *, for_update=False
+):
+    if for_update:
+        await db.execute(select(Employee.id).where(
+            Employee.id == employee_id, Employee.organization_id == ctx.organization_id
+        ).with_for_update())
     shifts = (await db.execute(select(
         RosterAssignment.office_id, RosterAssignment.planned_start, RosterAssignment.planned_end,
     ).where(
         RosterAssignment.organization_id == ctx.organization_id,
         RosterAssignment.employee_id == employee_id,
-        RosterAssignment.duty_date == workday,
+        or_(RosterAssignment.duty_date == workday,
+            (RosterAssignment.planned_start <= now + timedelta(hours=2)) & (RosterAssignment.planned_end > now)),
         RosterAssignment.status.in_(("assigned", "checked_in")),
     ))).all()
     office_ids = {site for site, start, end in shifts if start <= now < end}
@@ -72,7 +96,10 @@ async def resolve_check_in_office(db, ctx, employee_id, workday, now, requested_
         requested_office = await primary_office_id(db, employee_id)
     if office_ids and requested_office not in office_ids:
         raise ConflictError("Gunakan lokasi penugasan shift yang berlaku.")
-    return await require_accessible_office(db, ctx, employee_id, requested_office)
+    selected = requested_office or await primary_office_id(db, employee_id)
+    duty = await resolve_duty(db, ctx.organization_id, employee_id, selected, now, for_update=for_update)
+    await require_accessible_office(db, ctx, employee_id, selected, duty_id=duty.id if duty else None)
+    return selected, duty
 
 
 async def get_attendance_session(
@@ -113,14 +140,33 @@ async def get_event_by_client_id(
     )
 
 
+async def resolve_duty(db, org_id, employee_id, office_id, attempted_at, *, for_update=False):
+    stmt = select(RosterAssignment).where(
+        RosterAssignment.organization_id == org_id,
+        RosterAssignment.employee_id == employee_id,
+        RosterAssignment.office_id == office_id,
+        RosterAssignment.status.in_(("assigned", "checked_in", "checked_out", "completed")),
+        RosterAssignment.planned_start <= attempted_at + timedelta(hours=2),
+        RosterAssignment.planned_end > attempted_at,
+    ).order_by(RosterAssignment.planned_start)
+    candidates = list(await db.scalars(stmt.with_for_update() if for_update else stmt))
+    active = [r for r in candidates if r.planned_start <= attempted_at]
+    matches = active or candidates
+    if len(matches) > 1:
+        raise ConflictError("Penugasan ambigu. Minta pengawas memeriksa jadwal.")
+    return matches[0] if matches else None
+
+
 async def get_record_for_workday(
-    db: AsyncSession, organization_id: UUID, employee_id: UUID, workday: date
+    db: AsyncSession, organization_id: UUID, employee_id: UUID, workday: date, assignment_id: UUID | None = None
 ) -> AttendanceRecord | None:
     return await db.scalar(
         select(AttendanceRecord).where(
             AttendanceRecord.organization_id == organization_id,
             AttendanceRecord.employee_id == employee_id,
             AttendanceRecord.attendance_date == workday,
+            or_(AttendanceRecord.roster_assignment_id.is_(None),
+                AttendanceRecord.roster_assignment_id == assignment_id) if assignment_id else True,
             AttendanceRecord.attendance_status != "rejected",
         )
     )
@@ -150,7 +196,8 @@ async def get_open_record(
     if on_date is not None:
         stmt = stmt.where(
             AttendanceRecord.attendance_date >= on_date - timedelta(days=max_lookback_days),
-            AttendanceRecord.attendance_date <= on_date,
+            # A night duty can start tomorrow in site time or admit an early check-in.
+            AttendanceRecord.attendance_date <= on_date + timedelta(days=1),
         )
     if for_update:
         stmt = stmt.with_for_update()
@@ -311,7 +358,7 @@ async def list_records(
     if primary_only:
         rank = func.row_number().over(
             partition_by=(
-                AttendanceRecord.employee_id, AttendanceRecord.attendance_date,
+                AttendanceRecord.employee_id, AttendanceRecord.attendance_date, AttendanceRecord.roster_assignment_id,
                 case((AttendanceRecord.attendance_date.is_(None), AttendanceRecord.id)),
             ),
             order_by=(

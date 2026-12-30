@@ -10,7 +10,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.attendance.contracts import PolicySnapshot
 from app.core.config import get_settings
 from app.core.exceptions import ValidationError
-from app.models.entities import AttendancePolicy, Office, Organization
+from app.attendance.schemas import PolicyPreview, PolicyRules, VersionRules
+from app.attendance.services.policy_versions import (
+    effective_layers, lock_organization, merge_rules, record_legacy,
+)
+from app.models.entities import AttendancePolicy, AttendancePolicyVersion, Office, Organization
 
 DEFAULT_MAX_GPS_ACCURACY_METERS = 50
 DEFAULT_MAX_CLOCK_SKEW_SECONDS = 300
@@ -43,6 +47,31 @@ def _setting_bool(name: str, default: bool = False) -> bool:
     if isinstance(value, str):
         return value.strip().lower() in {"1", "true", "yes", "on"}
     return bool(value)
+
+
+async def employee_policy(db, *, employee, office_id, on_date, now):
+    """Adapt published layers for callers using the original policy response schema."""
+    org = employee.organization_id
+    if office_id:
+        scope = PolicyPreview(office_id=office_id, position_id=employee.position_id, on_date=on_date)
+        layers = await effective_layers(db, org, scope)
+    else:
+        layers = list(await db.scalars(select(AttendancePolicyVersion).where(
+            AttendancePolicyVersion.organization_id == org, AttendancePolicyVersion.office_id.is_(None),
+            AttendancePolicyVersion.status == "active", AttendancePolicyVersion.approval_status == "approved",
+            AttendancePolicyVersion.legacy.is_(False), AttendancePolicyVersion.effective_from <= on_date,
+            AttendancePolicyVersion.effective_until.is_(None) | (AttendancePolicyVersion.effective_until >= on_date)
+        )))
+    if not any(not layer.legacy for layer in layers):
+        return await resolve_policy(db, organization_id=org, office_id=office_id, on_date=on_date, now=now)
+    site = await db.scalar(select(Office).where(Office.id == office_id, Office.organization_id == org))
+    values = PolicyRules.model_validate(merge_rules(layers, site)["rules"]).model_dump()
+    selected = layers[-1]
+    return AttendancePolicy(id=selected.id, organization_id=org, office_id=selected.office_id,
+                            code=selected.code, name=selected.name, status="active",
+                            effective_from=max(v.effective_from for v in layers),
+                            effective_until=min(v.effective_until or date.max for v in layers),
+                            created_at=selected.created_at, **values)
 
 
 async def resolve_policy(
@@ -155,7 +184,16 @@ async def ensure_default_policy(
     can always start an attendance session, even before HR configures a
     site-specific policy. An existing active policy always wins.
     """
+    await lock_organization(db, organization_id)
     today = date.today()
+    if await db.scalar(select(AttendancePolicyVersion.id).where(
+        AttendancePolicyVersion.organization_id == organization_id,
+        AttendancePolicyVersion.office_id.is_(None), AttendancePolicyVersion.status == "active",
+        AttendancePolicyVersion.approval_status == "approved", AttendancePolicyVersion.legacy.is_(False),
+        AttendancePolicyVersion.effective_from <= today,
+        AttendancePolicyVersion.effective_until.is_(None) | (AttendancePolicyVersion.effective_until >= today)
+    ).limit(1)):
+        return None
     existing = await db.scalar(
         select(AttendancePolicy)
         .where(
@@ -184,7 +222,10 @@ async def ensure_default_policy(
         select(AttendancePolicy.id).where(
             AttendancePolicy.organization_id == organization_id,
             AttendancePolicy.code == code,
-        )
+        ).union_all(select(AttendancePolicyVersion.id).where(
+            AttendancePolicyVersion.organization_id == organization_id,
+            AttendancePolicyVersion.code == code,
+        )).limit(1)
     ):
         code = f"{base_code}-{suffix}"[:50]
         suffix += 1
@@ -217,6 +258,7 @@ async def ensure_default_policy(
     )
     db.add(policy)
     await db.flush()
+    await record_legacy(db, policy, "Legacy bootstrap")
     return policy
 
 
@@ -228,3 +270,43 @@ def snapshot_policy(policy: AttendancePolicy, office: Office | None) -> PolicySn
         office_id=policy.office_id,
         values=policy_values(policy, office),
     )
+
+
+async def decision_policy(db, employee, office, workday, now, *, record=None, duty=None):
+    """Resolve from trusted employee and duty data, or reuse the original check-in."""
+    org_id = employee.organization_id
+    if not office or office.organization_id != org_id or office.deleted_at or office.status != "active":
+        raise ValidationError("Invalid attendance office")
+    if record and (record.organization_id, record.employee_id, record.office_id) != (
+        org_id, employee.id, office.id
+    ):
+        raise ValidationError("Invalid attendance record scope")
+    saved = record.policy_snapshot if record else None
+    if saved and saved.get("policy_versions"):
+        return PolicySnapshot(UUID(saved["policy_id"]), org_id, office.id, dict(saved))
+
+    scope = PolicyPreview(office_id=office.id, position_id=employee.position_id, on_date=workday)
+    layers = await effective_layers(db, org_id, scope)
+    if not any(not layer.legacy for layer in layers):
+        legacy = await resolve_policy(
+            db, organization_id=org_id, office_id=office.id, on_date=workday, now=now
+        )
+        return snapshot_policy(legacy, office)
+
+    merged = merge_rules(layers, office)
+    rules = VersionRules.model_validate(merged["rules"]).model_dump()
+    if rules["biometric_required"] and not _setting_bool("biometric_enabled"):
+        raise ValidationError("Verifikasi wajah wajib tetapi layanan belum aktif.", code="biometric_unavailable")
+    rules["offline_window_minutes"] = min(
+        rules["offline_window_minutes"], _setting_int("attendance_offline_window_minutes", 1440)
+    )
+    selected = layers[-1]
+    rules.update(
+        policy_id=str(selected.id), organization_id=str(org_id), office_id=str(office.id),
+        code=selected.code, name=selected.name, timezone=office.timezone,
+        position_id=str(employee.position_id) if employee.position_id else None,
+        policy_versions=[str(layer.id) for layer in layers], rule_sources=merged["sources"],
+        workday=workday.isoformat(), assignment_id=str(duty.id) if duty else None,
+        max_clock_skew_seconds=_setting_int("attendance_max_clock_skew_seconds", 300),
+    )
+    return PolicySnapshot(selected.id, org_id, office.id, rules)

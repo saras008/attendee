@@ -2,120 +2,191 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-
 import { ToastProvider } from "@/components/ui/toast";
-import type { PermissionsPayload } from "@/lib/api/types";
+import { api } from "@/lib/api/client";
+import Page from "./page";
+import Editor from "./editor/page";
+import { root } from "./policy";
 
-const apiGet = vi.fn();
-const apiPost = vi.fn();
-const apiPatch = vi.fn();
-
-vi.mock("@/lib/api/client", () => ({
-  api: {
-    get: (...args: unknown[]) => apiGet(...args),
-    post: (...args: unknown[]) => apiPost(...args),
-    patch: (...args: unknown[]) => apiPatch(...args),
-  },
+vi.mock("next/navigation", () => ({
+  useSearchParams: () => new URLSearchParams(),
+  useRouter: () => ({ push: vi.fn() }),
 }));
-
+vi.mock("@/lib/api/client", () => ({ api: { get: vi.fn(), post: vi.fn(), delete: vi.fn() } }));
 vi.mock("@/hooks/use-session", () => ({
-  useSession: () => ({
-    session: {
-      permissions: {
-        is_super_admin: false,
-        organization_id: "org-1",
-        roles: ["hr_admin"],
-        permissions: { "employees.write": true },
-      } as unknown as PermissionsPayload,
-    },
-  }),
+  useSession: () => ({ session: { permissions: { organization_id: "org", roles: ["hr_admin"] } } }),
 }));
 
-import AttendancePoliciesPage from "./page";
-
-const policy = {
-  id: "p-1",
-  organization_id: "org-1",
-  office_id: null,
-  name: "Kebijakan Default",
-  code: "DEFAULT",
+const defaults = {
   geofence_required: true,
-  biometric_required: false,
-  liveness_required: false,
   geofence_radius_meters: 100,
-  allowed_early_checkin_minutes: 120,
-  allowed_late_checkin_minutes: 120,
+  biometric_required: true,
+  liveness_required: true,
   grace_period_minutes: 10,
-  allow_offline_submission: true,
-  require_hr_approval: false,
-  require_supervisor_approval: false,
-  overtime_enabled: false,
-  overtime_minimum_minutes: 30,
-  maximum_daily_work_minutes: 720,
-  allow_multiple_breaks: false,
-  maximum_break_minutes: 60,
-  timezone: "Asia/Jakarta",
-  effective_from: "2026-12-08",
-  effective_until: "2027-12-08",
-  status: "active",
 };
-
-function renderPage() {
+const item = {
+  id: "base",
+  series_id: "a",
+  code: "BASE",
+  name: "Kebijakan dasar",
+  version: 1,
+  state: "active",
+  rules: defaults,
+  effective_from: "2026-01-01",
+  created_at: "2026-01-01",
+  last_day: null,
+  approval_status: "approved",
+};
+const catalog = {
+  today: "2026-01-02",
+  manage: true,
+  offices: [{ id: "s", name: "Lokasi A" }],
+  positions: [],
+  defaults,
+  items: [
+    item,
+    {
+      ...item,
+      id: "other",
+      series_id: "b",
+      office_id: "s",
+      name: "Patroli",
+      code: "PAT",
+      state: "draft",
+      approval_status: "not_submitted",
+    },
+  ],
+};
+const effective = {
+  rules: defaults,
+  sources: { geofence_radius_meters: { scope: "organization", code: "BASE", version: 1 } },
+};
+function view(component = <Page />) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  return render(
+  render(
     <QueryClientProvider client={client}>
-      <ToastProvider>
-        <AttendancePoliciesPage />
-      </ToastProvider>
+      <ToastProvider>{component}</ToastProvider>
     </QueryClientProvider>,
   );
+  return userEvent.setup();
 }
 
-describe("AttendancePoliciesPage", () => {
+describe("Kebijakan Absensi", () => {
   beforeEach(() => {
-    apiGet.mockReset();
-    apiPost.mockReset();
-    apiPatch.mockReset();
-    apiGet.mockImplementation((path: string) => {
-      if (path === "offices") {
-        return Promise.resolve({
-          items: [{ id: "office-1", name: "GRM HQ" }], total: 1, page: 1, page_size: 100, pages: 1,
-        });
-      }
-      if (path === "admin/attendance-policies") {
-        return Promise.resolve({ items: [policy], total: 1, page: 1, page_size: 100, pages: 1 });
-      }
-      return Promise.resolve([]);
-    });
-    apiPost.mockResolvedValue(policy);
-    apiPatch.mockResolvedValue(policy);
-  });
-
-  it("shows policies loaded from the backend", async () => {
-    renderPage();
-    expect(await screen.findByText("Kebijakan Default")).toBeInTheDocument();
-    expect(apiGet).toHaveBeenCalledWith(
-      "admin/attendance-policies",
-      expect.objectContaining({ params: expect.objectContaining({ page: 1, page_size: 100 }) }),
+    vi.resetAllMocks();
+    vi.mocked(api.get).mockResolvedValue(catalog);
+    vi.mocked(api.post).mockImplementation(async (path) =>
+      path.endsWith("impact")
+        ? {
+            before: effective,
+            after: effective,
+            parent: effective,
+            risks: [],
+            conflicts: [],
+            offices: ["Lokasi A"],
+            employees: 2,
+            shifts: 4,
+          }
+        : item,
     );
   });
-
-  it("creates an organization-wide policy", async () => {
-    const user = userEvent.setup();
-    renderPage();
-    await screen.findByText("Kebijakan Default");
-
-    await user.click(screen.getByRole("button", { name: /Buat Kebijakan/i }));
-    await user.type(screen.getByLabelText("Kode"), "BARU");
-    await user.type(screen.getByLabelText("Nama"), "Kebijakan Baru");
-    await user.click(screen.getByRole("button", { name: "Simpan Kebijakan" }));
-
+  it("requires confirmation and sends the reviewed revision for independent approval", async () => {
+    vi.mocked(api.get).mockImplementation(async (path) =>
+      path.endsWith("/review")
+        ? {
+            before: effective,
+            after: effective,
+            risks: ["Radius diperbesar"],
+            conflicts: ["PAT"],
+            offices: ["Lokasi A"],
+            employees: 2,
+            shifts: 4,
+            review_id: "revision",
+          }
+        : catalog,
+    );
+    const user = view();
+    await user.click(await screen.findByRole("button", { name: "Aksi PAT v1" }));
+    await user.click(await screen.findByText("Tinjau penerbitan"));
+    const submit = await screen.findByRole("button", { name: "Ajukan persetujuan" });
+    expect(submit).toBeDisabled();
+    await user.click(screen.getByLabelText(/Saya sudah meninjau/));
+    expect(submit).toBeDisabled();
+    await user.click(screen.getByLabelText(/Akhiri versi sebelumnya/));
+    await user.click(submit);
     await waitFor(() =>
-      expect(apiPost).toHaveBeenCalledWith(
-        "admin/attendance-policies",
-        expect.objectContaining({ code: "BARU", office_id: null, geofence_required: true }),
-        expect.objectContaining({ params: { organization_id: "org-1" } }),
+      expect(api.post).toHaveBeenCalledWith(
+        root + "/versions/other/decision",
+        expect.objectContaining({ action: "submit", review_id: "revision", replace: true }),
       ),
+    );
+  });
+  it("filters the current list and opens the separate editor", async () => {
+    const user = view();
+    await screen.findByText("Kebijakan dasar");
+    expect(screen.getByRole("link", { name: "Buat Kebijakan" })).toHaveAttribute(
+      "href",
+      "/attendance-policies/editor",
+    );
+    await user.click(screen.getByRole("button", { name: /Aktif/ }));
+    expect(screen.queryByText("Patroli")).not.toBeInTheDocument();
+    await user.click(screen.getByText("Atur ulang"));
+    await user.type(screen.getByLabelText("Cari kebijakan"), "pat");
+    expect(screen.getByText("Patroli")).toBeVisible();
+    expect(screen.queryByText("Kebijakan dasar")).not.toBeInTheDocument();
+  });
+  it("saves inherited rules as omissions and preserves explicit zero", async () => {
+    const user = view(<Editor />);
+    await user.type(await screen.findByLabelText("Kode"), "site");
+    await user.type(screen.getByLabelText("Nama"), "Site");
+    await user.type(screen.getByLabelText("Alasan perubahan"), "Uji lokasi");
+    await user.selectOptions(screen.getByLabelText("Cakupan"), "office");
+    await user.selectOptions(screen.getByLabelText("Lokasi kerja"), "s");
+    await user.click(screen.getByText("Lanjut"));
+    expect(await screen.findByText(/Organisasi · BASE/)).toBeVisible();
+    await user.click(screen.getByRole("button", { name: /Waktu & shift/ }));
+    await user.selectOptions(screen.getByLabelText("Sumber Toleransi keterlambatan"), "custom");
+    const input = screen.getByLabelText("Toleransi keterlambatan");
+    await user.clear(input);
+    await user.type(input, "0");
+    await user.click(screen.getByRole("button", { name: /Tinjau kebijakan/ }));
+    await screen.findByText("Shift mendatang");
+    await user.click(screen.getAllByRole("button", { name: "Simpan Draf" })[0]);
+    await waitFor(() =>
+      expect(api.post).toHaveBeenCalledWith(
+        root + "/drafts",
+        expect.objectContaining({ code: "SITE", office_id: "s", rules: { grace_period_minutes: 0 } }),
+      ),
+    );
+  });
+  it("shows a read-only simulation for supervisors", async () => {
+    vi.mocked(api.get)
+      .mockResolvedValueOnce({ ...catalog, manage: false, items: [item] })
+      .mockResolvedValue([
+        {
+          id: "shift",
+          employee_id: "emp",
+          name: "Petugas",
+          start: "2026-01-02T08:00",
+          end: "2026-01-02T16:00",
+        },
+      ]);
+    vi.mocked(api.post).mockResolvedValue({
+      ...effective,
+      verdict: "Sesuai",
+      reasons: [],
+      windows: ["08:00", "10:00", "18:00"],
+      timezone: "Asia/Jakarta",
+    });
+    const user = view();
+    await user.click(await screen.findByText("Simulasi"));
+    expect(screen.queryByText("Buat Kebijakan")).not.toBeInTheDocument();
+    expect(screen.queryByText("Riwayat Perubahan")).not.toBeInTheDocument();
+    await user.click(await screen.findByText("Jalankan simulasi"));
+    expect(await screen.findByText("Sesuai")).toBeVisible();
+    expect(api.post).toHaveBeenCalledWith(
+      root + "/simulate",
+      expect.objectContaining({ assignment_id: "shift", distance: 0 }),
     );
   });
 });

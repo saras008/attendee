@@ -84,7 +84,7 @@ async def validate_geofence(
             "Office is not authorized for this employee", code="unauthorized_office"
         )
 
-    if office_row["geofence_override_enabled"]:
+    if office_row["geofence_override_enabled"] and not policy.get("policy_versions"):
         allowed_radius = int(office_row["geofence_radius"])
     else:
         configured = policy.get("geofence_radius_meters")

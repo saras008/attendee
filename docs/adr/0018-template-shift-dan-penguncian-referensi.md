@@ -1,0 +1,32 @@
+# Template shift dan penguncian referensi
+
+Status: Diterima, 28 Desember 2026.
+
+## Context
+
+Entitas `Shift` yang sudah ada dipakai ulang oleh jadwal mingguan, matrix shift, rotation, roster, BKO, patroli, cleaning, target staffing, dan penugasan shift langsung. Tab lama **Template Shift** memperlakukan `Shift` seperti data master yang bebas diubah dan dihapus, padahal data operasional merujuk `shift_id` dan mengandalkan jam, kode, istirahat, serta toleransi yang konsisten. Perubahan atau penghapusan setelah ada referensi dapat mengubah arti data historis dan jadwal yang sudah berjalan.
+
+Keputusan ini menetapkan `Shift` sebagai **Template shift** yang dimiliki satu **Organisasi** dan dipakai ulang lintas **Lokasi operasional** serta layanan, tanpa membuat entitas, tabel, relasi, atau field baru. **Shift terjadwal** tetap merupakan penugasan aktual.
+
+## Decision
+
+1. **Sumber data dan API.** Template shift tetap memakai `Shift` dan path `/api/v1/admin/shifts` beserta `GET`/`POST` daftar-buat dan `GET`/`PATCH /{shift_id}`. `GET /{shift_id}` mengembalikan template beserta ringkasan referensi operasional. Field `assigned_employee_count` dipertahankan untuk kompatibilitas API, tetapi tidak ditampilkan sebagai metrik karyawan karena tidak sama dengan pemakaian template.
+2. **Akses dan lingkup organisasi.** Pembacaan daftar dan rincian dibatasi server-side untuk peran `super_admin`, `hr_admin`, `office_admin`, `supervisor`, `auditor`, `squad_leader`, `bujp_admin`, dan `korlap`; `employee` dan `client_viewer` ditolak. Penulisan hanya `super_admin` dan `hr_admin`, sedangkan peran lain hanya baca tanpa kontrol aksi. Pengguna dengan lebih dari satu organisasi berwenang memilih satu organisasi; daftar selalu dibatasi pada organisasi terpilih yang disimpan di query `organization_id`. Pengguna satu organisasi hanya melihat nama organisasinya.
+3. **Siklus hidup.** Template baru wajib dimulai sebagai `active`. Perpindahan yang diizinkan adalah `active` ↔ `inactive`, dan `active` maupun `inactive` dapat menjadi `archived`. `archived` bersifat terminal, tidak dapat diaktifkan kembali, dan disembunyikan dari filter bawaan `Aktif & Nonaktif`. Tidak ada penghapusan permanen. Backend menegakkan seluruh perpindahan.
+4. **Penguncian referensi.** Jika template dirujuk data operasional apa pun (catatan absensi, matrix/jadwal termasuk draf sel, rotasi, roster, BKO, target staffing, pola cleaning, patroli/rute/pola, atau penugasan shift langsung), perubahan `code`, jam, `crosses_midnight`, durasi istirahat, dan toleransi ditolak backend dengan `409`. Hanya `name` dan `status` yang boleh berubah. Respons detail memuat ringkasan jenis dan jumlah referensi; panel ubah menampilkan peringatan dan mengunci field yang terkait.
+5. **Daftar dan filter.** Daftar mendukung pencarian server-side pada kode/nama, filter status (`active,inactive` bawaan saat parameter tidak diisi, `all`, atau daftar dipisahkan koma), pengurutan `code`/`name`/`start_time`, dan paginasi 10/25/50/100. Tampilan desktop berupa tabel dengan kolom kode, nama, jam, durasi kerja, istirahat, toleransi, status, dan aksi (kolom aksi hanya untuk peran tulis); ponsel memakai kartu ringkas dengan penanda melewati tengah malam atau **Shift 24 jam**. Waktu ditampilkan sebagai rentang jam tanpa label zona waktu tetap karena jam mengikuti zona waktu lokasi operasional.
+6. **Form dan interaksi.** Buat dan Duplikat memakai dialog; Ubah memakai panel samping yang menjadi layar penuh di ponsel. Duplikat menyalin nama, jam, penanda tengah malam, istirahat, dan pengaturan toleransi, mengosongkan kode, memaksa status `active`, lalu membuka dialog buat tanpa akhiran kode otomatis. Pengguna diberi konfirmasi sebelum menutup formulir kotor atau meninggalkan halaman. Arsip memerlukan konfirmasi bahwa riwayat tetap tersimpan.
+7. **Toleransi dan validasi.** Form menawarkan pilihan eksplisit **Ikuti kebijakan absensi** (`inherit_grace: true`, sembunyikan menit) atau **Toleransi khusus** (`inherit_grace: false`, tampilkan menit). Kode wajib dinormalisasi ke huruf besar dengan pola `A-Z0-9_-`, maksimal 50 karakter, dan unik per organisasi; nama wajib. Jam mulai sama dengan jam selesai valid sebagai **Shift 24 jam** dengan penanda yang jelas. Istirahat harus lebih pendek dari rentang shift (minimal satu menit kerja) dan toleransi khusus tidak boleh melebihi rentang shift. Validasi yang sama ditegakkan backend dan ditampilkan di dekat field.
+8. **Pesan kesalahan.** Kesalahan backend yang dikenal dipetakan ke pesan Indonesia yang jelas (kode duplikat, template terkunci karena referensi, transisi arsip terlarang, validasi, terlarang, tidak ditemukan), dengan pesan umum sebagai cadangan.
+
+## Considered Options
+
+- Membuat entitas/tabel `ShiftTemplate` baru — ditolak karena seluruh modul operasional sudah merujuk `Shift`; migrasi data dan duplikasi domain tidak sepadan dengan manfaatnya.
+- Menambah field staffing, pos/area, layanan, atau pola mingguan ke template — ditolak karena kebutuhan itu sudah dimiliki jadwal, matrix, target staffing, dan pola operasional; menambahkannya akan mencampur template dengan penugasan.
+- Mengizinkan perubahan penuh dengan riwayat versi template — ditolak pada tahap ini karena data operasional menyimpan `shift_id` biasa dan belum memiliki mekanisme versioning; penguncian referensi mencegah perubahan arti data historis.
+- Menghapus permanen template tak terpakai — ditolak; arsip terminal mempertahankan jejak audit dan mencegah referensi yatim.
+- Menampilkan jumlah karyawan pada kartu/daftar — ditolak karena angka penugasan aktif mudah disalahartikan sebagai pemakaian template; API tetap menyediakan field untuk kompatibilitas.
+
+## Consequences
+
+Backend menjadi penjaga akhir untuk peran baca/tulis, lingkup organisasi, transisi status, validasi waktu, dan penguncian referensi. Tampilan `/shift-templates` dibangun ulang dengan pemilih organisasi, filter/pencarian/pengurutan/paginasi server-side, tabel desktop dan kartu ponsel, dialog buat/duplikat, panel samping ubah, konfirmasi arsip, serta penanganan formulir kotor. Tidak ada migrasi skema. Pengujian difokuskan pada `tests/test_shifts_api.py`, `frontend/src/app/(portal)/shift-templates/page.test.tsx`, dan `frontend/src/lib/auth/permissions.test.ts`. Istilah **Template shift** dicatat di [GLOSSARY.md](../../GLOSSARY.md); status fitur dicatat di [web-dashboard.md](../web-dashboard.md) dan [multi-model-vibe-coding-context.md](../multi-model-vibe-coding-context.md).

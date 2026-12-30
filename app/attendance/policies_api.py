@@ -1,3 +1,4 @@
+from datetime import date
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, Request
@@ -8,8 +9,11 @@ from app.attendance.schemas import (
     AttendancePolicyCreate,
     AttendancePolicyResponse,
     AttendancePolicyUpdate,
+    PolicyDraft,
+    PolicyPreview,
 )
-from app.attendance.services import admin_service
+from app.attendance.services import admin_service, policy_versions, policy_workflow as workflow
+from app.attendance.services import policy_portal as portal
 from app.core.database import get_db
 from app.permissions.context import TenantContext
 from app.permissions.dependencies import get_tenant_context
@@ -75,3 +79,111 @@ async def update_policy(
     policy = await admin_service.update_policy(db, ctx, policy_id, payload, request=request)
     await db.commit()
     return AttendancePolicyResponse.model_validate(policy)
+
+
+@router.post("/drafts", status_code=201)
+async def create_draft(
+    payload: PolicyDraft,
+    request: Request,
+    organization_id: UUID | None = None,
+    ctx: TenantContext = Depends(get_tenant_context),
+    db: AsyncSession = Depends(get_db),
+):
+    org_id = admin_service._target_organization_id(ctx, organization_id)
+    result = await policy_versions.create_draft(db, ctx, org_id, payload, request)
+    await db.commit()
+    return result
+
+
+@router.get("/versions")
+async def version_history(
+    code: str = Query(min_length=1, max_length=50),
+    organization_id: UUID | None = None,
+    ctx: TenantContext = Depends(get_tenant_context),
+    db: AsyncSession = Depends(get_db),
+):
+    org_id = admin_service._target_organization_id(ctx, organization_id)
+    return await policy_versions.history(db, ctx, org_id, code)
+
+
+@router.post("/preview")
+async def preview_policy(
+    payload: PolicyPreview,
+    organization_id: UUID | None = None,
+    ctx: TenantContext = Depends(get_tenant_context),
+    db: AsyncSession = Depends(get_db),
+):
+    org_id = admin_service._target_organization_id(ctx, organization_id)
+    return await policy_versions.preview(db, ctx, org_id, payload)
+
+
+@router.get("/catalog")
+async def policy_catalog(ctx: TenantContext = Depends(get_tenant_context), db: AsyncSession = Depends(get_db)):
+    return await portal.catalog(db, ctx, ctx.organization_id)
+
+
+@router.post("/impact")
+async def policy_impact(payload: PolicyDraft, ctx: TenantContext = Depends(get_tenant_context),
+                        db: AsyncSession = Depends(get_db)):
+    return await portal.impact(db, ctx, ctx.organization_id, payload)
+
+
+@router.delete("/drafts/{draft_id}", status_code=204)
+async def delete_draft(draft_id: UUID, request: Request, ctx: TenantContext = Depends(get_tenant_context),
+                       db: AsyncSession = Depends(get_db)):
+    await portal.discard(db, ctx, ctx.organization_id, draft_id, request)
+    await db.commit()
+
+
+@router.get("/assignments")
+async def policy_assignments(office_id: UUID, day: date, ctx: TenantContext = Depends(get_tenant_context),
+                             db: AsyncSession = Depends(get_db)):
+    return await portal.assignments(db, ctx, ctx.organization_id, office_id, day)
+
+
+@router.post("/simulate")
+async def simulate_assignment(payload: portal.Simulation, ctx: TenantContext = Depends(get_tenant_context),
+                              db: AsyncSession = Depends(get_db)):
+    return await portal.simulate(db, ctx, ctx.organization_id, payload)
+
+
+@router.get("/versions/{version_id}/review")
+async def review_version(version_id: UUID, ctx: TenantContext = Depends(get_tenant_context),
+                         db: AsyncSession = Depends(get_db)):
+    row = await workflow.load(db, ctx, version_id)
+    result, _ = await workflow.review(db, ctx, row)
+    return result
+
+
+@router.post("/versions/{version_id}/decision")
+async def decide_version(version_id: UUID, payload: workflow.Decision, request: Request,
+                         ctx: TenantContext = Depends(get_tenant_context), db: AsyncSession = Depends(get_db)):
+    result = await workflow.decide(db, ctx, version_id, payload, request)
+    await db.commit()
+    return result
+
+
+@router.get("/notices")
+async def policy_inbox(ctx: TenantContext = Depends(get_tenant_context), db: AsyncSession = Depends(get_db)):
+    from sqlalchemy import select
+    from app.models.entities import PolicyNotice
+
+    rows = await db.scalars(select(PolicyNotice).where(
+        PolicyNotice.organization_id == ctx.organization_id, PolicyNotice.user_id == ctx.user.id
+    ).order_by(PolicyNotice.created_at.desc()).limit(50))
+    return [dict(id=n.id, message=n.message, created_at=n.created_at) for n in rows]
+
+
+@router.get("/export")
+async def export_policies(request: Request, kind: str = Query(pattern="^(pdf|list|comparison|audit)$"),
+                          version_id: UUID | None = None, previous_id: UUID | None = None,
+                          organization_id: UUID | None = None,
+                          ctx: TenantContext = Depends(get_tenant_context), db: AsyncSession = Depends(get_db)):
+    from app.attendance.services.policy_exports import export
+    from app.core.exceptions import ForbiddenError
+
+    if organization_id and organization_id != ctx.organization_id:
+        raise ForbiddenError("Pilih organisasi sesi aktif.")
+    result = await export(db, ctx, kind, version_id, previous_id, request)
+    await db.commit()
+    return result

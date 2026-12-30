@@ -26,6 +26,7 @@ export interface InspectionTask {
   id: string;
   employee_name: string;
   checklist_activity_id: string | null;
+  inspection_required?: boolean;
   inspection_status: keyof typeof inspectionLabels;
   inspection_notes: string | null;
   rework_item_codes: string[];
@@ -51,7 +52,8 @@ export function InspectionDialog({ task, area, canApprove, close }: {
       actor_name: string | null; payload: { photo_phase?: string } }[]>(`${endpoints.cleaning.areaAssignments}/${task.id}/activities`),
   });
   const hrApproval = task.inspection_status === "awaiting_hr";
-  const canDecide = Boolean(task.checklist_activity_id) && (task.inspection_status === "pending" || (hrApproval && canApprove));
+  const automatic = task.inspection_status === "pending" && !task.inspection_required;
+  const canDecide = !automatic && Boolean(task.checklist_activity_id) && (task.inspection_status === "pending" || (hrApproval && canApprove));
   const save = useMutation({
     mutationFn: () => api.post<{ payload?: { decision?: string } }>(endpoints.cleaning.inspections, {
       area_assignment_id: task.id, checklist_activity_id: task.checklist_activity_id, decision,
@@ -70,8 +72,8 @@ export function InspectionDialog({ task, area, canApprove, close }: {
   return (
     <Dialog open onOpenChange={(open) => { if (!open && !save.isPending) close(); }}>
       <DialogContent className="max-h-[85vh] overflow-y-auto">
-        <DialogTitle>Inspeksi {area}</DialogTitle>
-        <DialogDescription>{task.employee_name} · {inspectionLabels[task.inspection_status]}</DialogDescription>
+        <DialogTitle>{automatic ? "Hasil" : "Inspeksi"} {area}</DialogTitle>
+        <DialogDescription>{task.employee_name} · {automatic ? "Selesai" : inspectionLabels[task.inspection_status]}</DialogDescription>
         {task.submitted_note && <p className="text-sm">Catatan petugas · {task.submitted_note}</p>}
         {task.inspection_notes && <p className="text-sm">Catatan inspeksi · {task.inspection_notes}</p>}
         {evidence.isError && <Alert variant="destructive">Bukti foto gagal dimuat.</Alert>}

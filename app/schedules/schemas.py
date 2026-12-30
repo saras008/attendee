@@ -1,7 +1,7 @@
 from datetime import date, datetime, time
 from uuid import UUID
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from app.schemas.common import ORMModel
 
@@ -59,25 +59,41 @@ class WorkScheduleUpdate(BaseModel):
 
 
 class ShiftCreate(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+
     name: str = Field(min_length=1, max_length=150)
     code: str = Field(min_length=1, max_length=50, pattern=CODE_PATTERN)
     start_time: time
     end_time: time
     crosses_midnight: bool = False
     break_duration_minutes: int = Field(default=0, ge=0, le=1440)
+    inherit_grace: bool = True
     grace_period_minutes: int = Field(default=0, ge=0, le=1440)
     status: str = Field(default="active", pattern=STATUS_PATTERN)
 
+    @field_validator("code", mode="before")
+    @classmethod
+    def normalize_code(cls, value):
+        return value.upper() if isinstance(value, str) else value
+
 
 class ShiftUpdate(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+
     name: str | None = Field(default=None, min_length=1, max_length=150)
     code: str | None = Field(default=None, min_length=1, max_length=50, pattern=CODE_PATTERN)
     start_time: time | None = None
     end_time: time | None = None
     crosses_midnight: bool | None = None
     break_duration_minutes: int | None = Field(default=None, ge=0, le=1440)
+    inherit_grace: bool | None = None
     grace_period_minutes: int | None = Field(default=None, ge=0, le=1440)
     status: str | None = Field(default=None, pattern=STATUS_PATTERN)
+
+    @field_validator("code", mode="before")
+    @classmethod
+    def normalize_code(cls, value):
+        return value.upper() if isinstance(value, str) else value
 
 
 class ShiftRotationCreate(BaseModel):
@@ -175,6 +191,7 @@ class ShiftResponse(ORMModel):
     end_time: time
     crosses_midnight: bool
     break_duration_minutes: int
+    inherit_grace: bool
     grace_period_minutes: int
     status: str
     created_at: datetime
@@ -183,6 +200,15 @@ class ShiftResponse(ORMModel):
 
 class ShiftListItemResponse(ShiftResponse):
     assigned_employee_count: int = 0
+
+
+class ShiftReferenceSummary(BaseModel):
+    type: str
+    count: int
+
+
+class ShiftDetailResponse(ShiftListItemResponse):
+    references: list[ShiftReferenceSummary] = Field(default_factory=list)
 
 
 class ShiftRotationItemResponse(ORMModel):

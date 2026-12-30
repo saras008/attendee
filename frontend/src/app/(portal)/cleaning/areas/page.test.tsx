@@ -6,6 +6,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ToastProvider } from "@/components/ui/toast";
 import type { PermissionsPayload } from "@/lib/api/types";
 
+let role = "office_admin";
 const apiGet = vi.fn();
 const apiPost = vi.fn();
 const apiPatch = vi.fn();
@@ -23,7 +24,7 @@ vi.mock("@/hooks/use-session", () => ({
     session: {
       user: { id: "u1", full_name: "Admin" },
       permissions: {
-        roles: ["office_admin"],
+        roles: [role],
         permissions: { "employees.read": true },
       } as unknown as PermissionsPayload,
     },
@@ -58,6 +59,7 @@ function renderPage() {
 
 describe("Cleaning Areas page", () => {
   beforeEach(() => {
+    role = "office_admin";
     apiGet.mockReset();
     apiPost.mockReset();
     apiPatch.mockReset();
@@ -74,10 +76,49 @@ describe("Cleaning Areas page", () => {
 
   it("renders the area directory and create action", async () => {
     renderPage();
-    expect(screen.getByRole("heading", { name: "Kebersihan — Area" })).toBeInTheDocument();
-    expect(await screen.findByRole("button", { name: /Buat Area/i })).toBeInTheDocument();
-    expect(screen.getByRole("tab", { name: "Area & Checklist" })).toBeInTheDocument();
-    expect(screen.getByRole("tab", { name: "Penugasan Area" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Kebersihan" })).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: /Tambah Area/i })).toBeInTheDocument();
+    expect(screen.getAllByRole("tab")).toHaveLength(3);
+    expect(screen.getByRole("tab", { name: "Monitoring" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Standar & Versi" })).toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: "Area" })).toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: "Penugasan" })).toBeInTheDocument();
+  });
+
+  it("duplicates area settings and checklist with a new code and floor", async () => {
+    const user = userEvent.setup();
+    const source = {
+      id: "a1", office_id: "o1", code: "WC", name: "Toilet", floor_label: "Lantai 1",
+      status: "active", checklist_version: 2, inspection_required: true, instruction: "Cek sabun",
+      checklist_items: [{ code: "A", label: "Pel", required: true }],
+    };
+    apiGet.mockImplementation(async (path: string) => {
+      if (path === "offices") return { items: [{ id: "o1", name: "Pusat" }] };
+      return path === "cleaning/areas" ? [source] : [];
+    });
+    renderPage();
+    await user.click(await screen.findByRole("button", { name: "Aksi Toilet" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Duplikat Area" }));
+    const floor = screen.getByLabelText("Lantai (opsional)");
+    await user.clear(floor);
+    await user.type(floor, "Lantai 2");
+    await user.click(screen.getByRole("button", { name: "Simpan Area" }));
+    await waitFor(() => expect(apiPost).toHaveBeenCalledWith("cleaning/areas", expect.objectContaining({
+      name: source.name, code: expect.not.stringMatching(/^WC$/), floor_label: "Lantai 2",
+      checklist_items: source.checklist_items, inspection_required: true, instruction: source.instruction,
+    })));
+    expect(apiPatch).not.toHaveBeenCalled();
+  });
+
+  it("requires a checklist before creating an area", async () => {
+    const user = userEvent.setup();
+    renderPage();
+    await user.click(screen.getByRole("button", { name: "Tambah Area" }));
+    await user.selectOptions(screen.getByLabelText("Lokasi area"), "o1");
+    await user.type(screen.getByLabelText("Nama area"), "Lobi");
+    await user.click(screen.getByRole("button", { name: "Simpan Area" }));
+    expect(screen.getByText("Tambahkan minimal satu tugas checklist.")).toBeInTheDocument();
+    expect(apiPost).not.toHaveBeenCalled();
   });
 
   it("previews a saved weekly pattern before applying it to a published roster", async () => {
@@ -100,7 +141,8 @@ describe("Cleaning Areas page", () => {
       }],
     }));
     renderPage();
-    await user.click(screen.getByRole("tab", { name: "Pola Mingguan" }));
+    await user.click(screen.getByRole("tab", { name: "Penugasan" }));
+    await user.click(screen.getByRole("button", { name: "Pola Mingguan" }));
     await user.click(screen.getByRole("combobox", { name: "Pilih site klien" }));
     await user.click(await screen.findByRole("button", { name: /Kantor Pusat/ }));
     await user.selectOptions(await screen.findByLabelText("Pola tersimpan"), "p1");
@@ -118,11 +160,9 @@ describe("Cleaning Areas page", () => {
 
     await user.click(screen.getByRole("combobox", { name: "Pilih site klien" }));
     await user.click(await screen.findByRole("button", { name: /Kantor Pusat/ }));
-    await user.click(await screen.findByRole("button", { name: /Buat Area/i }));
-    await user.selectOptions(screen.getByLabelText("Site area"), "o1");
-    await user.type(screen.getByLabelText("Kode area"), "LOBBY-1");
+    await user.click(await screen.findByRole("button", { name: /Tambah Area/i }));
+    await user.selectOptions(screen.getByLabelText("Lokasi area"), "o1");
     await user.type(screen.getByLabelText("Nama area"), "Lobby Utama");
-    await user.type(screen.getByLabelText("Kode checklist 1"), "LANTAI");
     await user.type(screen.getByLabelText("Label checklist 1"), "Lantai bersih");
     await user.click(screen.getByRole("button", { name: "Simpan Area" }));
 
@@ -130,15 +170,16 @@ describe("Cleaning Areas page", () => {
       expect(apiPost).toHaveBeenCalledWith(
         "cleaning/areas",
         expect.objectContaining({
-          code: "LOBBY-1",
+          code: expect.any(String),
           name: "Lobby Utama",
-          checklist_items: [{ code: "LANTAI", label: "Lantai bersih", required: true }],
+          checklist_items: [{ code: expect.any(String), label: "Lantai bersih", required: true }],
         }),
       );
     });
   });
 
   it("offers active cleaning roster assignments with employee names", async () => {
+    role = "korlap";
     const user = userEvent.setup();
     apiGet.mockImplementation((path: string) => {
       if (path === "offices") return Promise.resolve({ items: [{ id: "o1", name: "Kantor Pusat" }] });
@@ -147,7 +188,7 @@ describe("Cleaning Areas page", () => {
       }
       if (path === "cleaning/areas") {
         return Promise.resolve([{
-          id: "area-1", code: "LOBBY", name: "Lobby", office_id: "o1", checklist_items: [],
+          id: "area-1", status: "active", code: "LOBBY", name: "Lobby", office_id: "o1", checklist_items: [],
         }]);
       }
       if (path === "cleaning/area-assignments") return Promise.resolve([]);
@@ -167,7 +208,7 @@ describe("Cleaning Areas page", () => {
     });
 
     renderPage();
-    await user.click(screen.getByRole("tab", { name: "Penugasan Area" }));
+    await user.click(screen.getByRole("tab", { name: "Penugasan" }));
     await user.click(await screen.findByRole("button", { name: /Hubungkan ke Shift/i }));
 
     const option = await screen.findByRole("option", { name: /Budi Cleaning/ });
@@ -207,7 +248,14 @@ describe("Cleaning Areas page", () => {
       return Promise.resolve([]);
     });
     renderPage();
-    await user.click(screen.getByRole("tab", { name: "Shift Ini" }));
+    await user.click(screen.getByRole("tab", { name: "Penugasan" }));
+    await screen.findByRole("button", { name: /^Tugaskan$/ });
+    const date = screen.getByLabelText("Tanggal tugas") as HTMLInputElement;
+    const previous = new Date(date.value);
+    previous.setUTCDate(previous.getUTCDate() - 7);
+    await user.click(screen.getByRole("button", { name: "Salin dari minggu lalu" }));
+    expect(screen.getByDisplayValue(previous.toISOString().slice(0, 10))).toBeInTheDocument();
+    await user.keyboard("{Escape}");
     await user.click(await screen.findByRole("button", { name: /^Tugaskan$/ }));
     await user.selectOptions(screen.getByLabelText("Petugas"), "w1");
     expect(screen.getByLabelText("Mulai (WITA)")).toHaveValue("2026-12-13T07:00");
@@ -219,6 +267,37 @@ describe("Cleaning Areas page", () => {
     })));
   });
 
+
+  it("adds a coworker to the original assignment and keeps automatic completion out of the review queue", async () => {
+    const user = userEvent.setup();
+    const shift = { shift_id: "s1", shift_name: "Pagi", planned_start: "2026-12-13T07:00:00+07:00",
+      planned_end: "2026-12-13T15:00:00+07:00" };
+    apiGet.mockImplementation(async (path: string) => {
+      if (path === "shift-matrix/offices") return [{ id: "o1", name: "Pusat", timezone: "Asia/Jakarta" }];
+      if (path === "offices") return { items: [] };
+      if (path === "cleaning/shift-board") return {
+        timezone: "Asia/Jakarta", published: true, areas: [{ id: "a1", name: "Lobi" }],
+        workers: [{ ...shift, id: "w1", name: "Rina" }, { ...shift, id: "w2", name: "Dedi" }],
+        assignments: [{ ...shift, id: "task", area_id: "a1", employee_id: "w1", employee_name: "Rina",
+          work_status: "completed", inspection_required: false, inspection_status: "pending",
+          completed_required: 1, required: 1, sequence: 0, members: [] }],
+      };
+      return [];
+    });
+    renderPage();
+    await user.click(screen.getByRole("tab", { name: "Monitoring" }));
+    expect(await screen.findByText("Selesai")).toBeInTheDocument();
+    expect(screen.getByRole("button", {name: "Perlu diperiksa · 0"})).toBeInTheDocument();
+    await user.click(screen.getByRole("tab", { name: "Penugasan" }));
+    await user.click(await screen.findByRole("button", { name: "Ubah tugas Rina" }));
+    await user.click(screen.getByRole("checkbox", { name: "Dedi" }));
+    await user.type(screen.getByLabelText("Alasan"), "Bantu Rina");
+    await user.click(screen.getByRole("button", { name: "Simpan perubahan" }));
+    await waitFor(() => expect(apiPatch).toHaveBeenCalledWith("cleaning/shift-board/assignments/task/members", {
+      lead_employee_id: "w1", expected_employee_ids: ["w1"], coworker_ids: ["w2"], reason: "Bantu Rina",
+    }));
+    expect(apiPost).not.toHaveBeenCalled();
+  });
 
   it("publishes a new checklist version with the edited item order", async () => {
     const user = userEvent.setup();
@@ -235,7 +314,8 @@ describe("Cleaning Areas page", () => {
     });
     apiPatch.mockResolvedValue({ id: "a1", checklist_version: 4 });
     renderPage();
-    await user.click(await screen.findByRole("button", { name: "Edit checklist" }));
+    await user.click(await screen.findByRole("button", { name: "Lobby" }));
+    await user.click(await screen.findByRole("button", { name: "Edit Area" }));
     await user.click(screen.getByRole("button", { name: "Naikkan langkah 2" }));
     await user.click(screen.getByRole("button", { name: "Terbitkan checklist" }));
     await waitFor(() => expect(apiPatch).toHaveBeenCalledWith("cleaning/areas/a1", expect.objectContaining({
@@ -263,7 +343,7 @@ describe("Cleaning Areas page", () => {
         assignments: [{
           id: "assignment-1", area_id: "a1", employee_id: "w1", employee_name: "Petugas Cleaning", shift_id: "s1",
           planned_start: "2026-12-13T07:00:00+07:00", planned_end: "2026-12-13T15:00:00+07:00",
-          work_status: "completed", inspection_status: "pending", checklist_activity_id: "checklist-1",
+          work_status: "completed", inspection_required: true, inspection_status: "pending", checklist_activity_id: "checklist-1",
           completed_required: 1, required: 1, sequence: 0,
           checklist_items: [{ code: "GLASS", label: "Kaca bersih", required: true }],
           completed_item_codes: ["GLASS"], rework_item_codes: [], submitted_note: "Area siap diperiksa",
@@ -272,7 +352,9 @@ describe("Cleaning Areas page", () => {
       return Promise.resolve([]);
     });
     renderPage();
-    await user.click(screen.getByRole("tab", { name: "Shift Ini" }));
+    await user.click(screen.getByRole("tab", { name: "Monitoring" }));
+    expect(await screen.findByText("Menunggu inspeksi")).toBeInTheDocument();
+    expect(screen.queryByRole("button", {name: "Salin dari kemarin"})).not.toBeInTheDocument();
     await user.click(await screen.findByRole("button", { name: /^Perlu diperiksa/ }));
     await user.click(screen.getByRole("button", { name: "Periksa hasil" }));
     expect(screen.getByText(/Area siap diperiksa/)).toBeInTheDocument();

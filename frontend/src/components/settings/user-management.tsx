@@ -22,6 +22,7 @@ import { api } from "@/lib/api/client";
 import { endpoints } from "@/lib/api/endpoints";
 import type { Paginated, UserItem } from "@/lib/api/types";
 import { BulkAccountDialog } from "@/components/employees/bulk-account-dialog";
+import { DeviceManagement } from "./device-management";
 import { AccountRoleDialog, grantLabel } from "./account-role-dialog";
 import { cn, formatNumber } from "@/lib/utils";
 
@@ -36,6 +37,8 @@ const loginFormatter = new Intl.DateTimeFormat("id-ID", { dateStyle: "medium", t
 type RoleOption = { value: string; label: string; backendRole: string; needsOffice: boolean };
 
 type BoundDevice = {
+  verified?: boolean;
+  status?: string;
   device_label: string | null;
   device_platform: string | null;
 };
@@ -277,6 +280,7 @@ export function UserManagement() {
         <MetricCard stacked icon={Link2} label="Terhubung Karyawan" value={formatNumber(stats.linked)} tone={metricTones.orange} />
       </div>
 
+      {(isSuperAdmin || canBulk) && <DeviceManagement actor={session?.permissions.user_id ?? ""} />}
       <Card className="border-slate-200 bg-white">
         <CardContent className="space-y-3 p-4">
           <div className="flex flex-wrap items-center gap-2">
@@ -573,6 +577,8 @@ export function UserManagement() {
               <p role="alert" className="text-sm text-destructive">{deviceQuery.error.message}</p>
               <Button variant="outline" onClick={() => void deviceQuery.refetch()}>Coba lagi</Button>
             </div>
+          ) : deviceQuery.data?.verified ? (
+            <p>Perangkat terverifikasi {deviceQuery.data.status === "suspended" ? "ditangguhkan" : "aktif"}. Gunakan Manajemen Perangkat untuk mengelola akses.</p>
           ) : deviceQuery.data ? (
             <>
               <p className="text-sm">Perangkat aktif · {deviceQuery.data.device_label || deviceQuery.data.device_platform || "Nama tidak tersedia"}</p>
@@ -594,7 +600,7 @@ export function UserManagement() {
           )}
           <DialogFooter>
             <Button variant="outline" disabled={resetDeviceMutation.isPending} onClick={() => setDeviceTarget(null)}>Tutup</Button>
-            {deviceQuery.data && !deviceQuery.isError && (
+            {deviceQuery.data && !deviceQuery.data.verified && !deviceQuery.isError && (
               <Button
                 variant="destructive"
                 disabled={deviceResetReason.trim().length < 3 || deviceQuery.isFetching || resetDeviceMutation.isPending}

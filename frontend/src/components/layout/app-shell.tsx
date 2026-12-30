@@ -1,5 +1,7 @@
 "use client";
 
+import { BrowserSessions } from "@/components/settings/browser-sessions";
+
 import {
   Activity,
   BarChart3,
@@ -69,7 +71,6 @@ const ICONS: Record<string, LucideIcon> = {
   "/offices": Building2,
   "/employees": Users,
   "/announcements": Megaphone,
-  "/site-client": Building2,
   "/attendance/live": CalendarCheck,
   "/cleaning/areas": ClipboardList,
   "/patrol/routes": Route,
@@ -158,11 +159,13 @@ function NavLinks({ onNavigate, collapsed = false }: { onNavigate?: () => void; 
 }
 
 function UserMenu() {
+  const [sessionsOpen, setSessionsOpen] = useState(false);
   const { session, logout, isLoggingOut } = useSession();
   if (!session) return null;
   const roles = session.permissions.roles;
 
   return (
+    <>
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
         <Button variant="ghost" className="gap-2 px-2">
@@ -196,11 +199,14 @@ function UserMenu() {
           </p>
         </div>
         <DropdownMenuSeparator />
+        <DropdownMenuItem onSelect={() => setSessionsOpen(true)}>Peramban dan sesi</DropdownMenuItem>
         <DropdownMenuItem destructive onSelect={() => logout()} disabled={isLoggingOut}>
           <LogOut /> {isLoggingOut ? "Keluar…" : "Keluar"}
         </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
+    {sessionsOpen && <BrowserSessions actor={session.permissions.user_id} close={() => setSessionsOpen(false)} logout={logout} />}
+    </>
   );
 }
 

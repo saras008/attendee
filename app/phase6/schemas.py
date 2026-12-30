@@ -26,6 +26,8 @@ class PermissionResponse(BaseModel):
     service_type: Literal["security", "cleaning", "manpower"] | None = None
     biometric_enabled: bool = False
     permissions: dict[str, bool]
+    reports_modes: list[Literal["monitoring", "rekap", "tata-kelola"]] = Field(default_factory=list)
+    reports_monitoring_source: Literal["summary", "client_portal"] | None = None
 
 
 class DashboardCard(BaseModel):
@@ -184,6 +186,7 @@ class SummaryAttendance(BaseModel):
 
 
 class SummaryAttendanceDay(SummaryAttendance):
+    coverage_pct: float | None = None
     date: date
     scheduled: int
 
@@ -201,16 +204,30 @@ class SummaryCoverage(BaseModel):
     not_checked_in: int
     not_started: int
     absent: int
+    rate: float | None = None
 
 
 class SummaryComparison(BaseModel):
     current: SummaryCoverage
     previous: SummaryCoverage
+    delta_points: float | None = None
 
 
 class SummarySiteAttendance(SummaryAttendance, SummarySite):
+    overdue: int = 0
     comparison: SummaryComparison
     scheduled_today: int
+    latitude: float | None = None
+    longitude: float | None = None
+    timezone: str = "Asia/Jakarta"
+    local_date: date | None = None
+    status: Literal["terpenuhi", "perlu_perhatian", "kekurangan", "tanpa_shift_aktif"] = "tanpa_shift_aktif"
+    status_label: str = "Tanpa shift aktif"
+    need: int = 0
+    filled: int = 0
+    shortfall: int = 0
+    coverage_pct: float | None = None
+    basis: Literal["staffing_target", "scheduled_shift"] = "scheduled_shift"
 
 
 class SummaryRosterRow(BaseModel):
@@ -219,6 +236,7 @@ class SummaryRosterRow(BaseModel):
     starts_at: datetime
     ends_at: datetime
     status: str
+    timezone: str = "Asia/Jakarta"
 
 
 class SummaryLeaveItem(BaseModel):
@@ -236,24 +254,84 @@ class SummaryEmployment(BaseModel):
     count: int
 
 
+class SummaryRunningShift(BaseModel):
+    timezone: str
+    local_date: date
+    need: int
+    filled: int
+    shortfall: int
+    coverage_pct: float | None
+    basis: Literal["staffing_target", "scheduled_shift", "mixed"]
+    target_sites: int
+    fallback_sites: int
+    on_leave: int
+    pending_review: int
+    not_checked_in: int
+    not_checked_in_overdue: int = 0
+
+
+class SummaryFinalDay(BaseModel):
+    scheduled: int
+    filled: int
+    shortfall: int
+    coverage_pct: float | None
+    pending_review: int
+    on_leave: int
+    absent: int
+
+
+class SummaryKpis(BaseModel):
+    pemenuhan_shift_berjalan: float | None
+    kekurangan_personel: int
+    hadir_tercatat: int
+    belum_check_in: int
+    belum_check_in_melewati_toleransi: int = 0
+    karyawan_aktif: int
+    terjadwal_hari_ini: int
+    terlambat: int
+    izin_sakit_cuti: int
+    hadir_vs_aktif: float | None
+
+
+class SummaryAlert(BaseModel):
+    id: str
+    severity: Literal["kritis", "tinggi", "sedang", "informasi"]
+    title: str
+    detail: str | None = None
+    office_id: UUID | None = None
+    href: str | None = None
+    target: Literal["roster"] | None = None
+    roster_status: str | None = None
+
+
 class DashboardSummaryResponse(BaseModel):
     generated_at: datetime
     snapshot_date: date
-    period_start: date
-    previous_start: date
-    active_employees: int
-    leave_pending: int | None
-    leave_queue: list[SummaryLeaveItem]
-    organizations: list[SummarySite]
-    roster: SummaryCoverage
-    roster_rows: list[SummaryRosterRow]
-    comparison: SummaryComparison
-    sites: list[SummarySite]
-    employment: list[SummaryEmployment]
-    attendance: list[SummaryAttendanceDay]
-    site_attendance: list[SummarySiteAttendance]
-    recent_activity: list[DashboardRecentActivity]
-    activity_pages: int
+    snapshot_timezone: str = "Asia/Jakarta"
+    period_start: date | None = None
+    previous_start: date | None = None
+    active_employees: int = 0
+    leave_pending: int | None = None
+    leave_queue: list[SummaryLeaveItem] = Field(default_factory=list)
+    organizations: list[SummarySite] = Field(default_factory=list)
+    roster: SummaryCoverage | None = None
+    roster_rows: list[SummaryRosterRow] = Field(default_factory=list)
+    roster_pages: int = 0
+    comparison: SummaryComparison | None = None
+    sites: list[SummarySite] = Field(default_factory=list)
+    employment: list[SummaryEmployment] = Field(default_factory=list)
+    attendance: list[SummaryAttendanceDay] = Field(default_factory=list)
+    site_attendance: list[SummarySiteAttendance] = Field(default_factory=list)
+    recent_activity: list[DashboardRecentActivity] = Field(default_factory=list)
+    activity_pages: int = 0
+    running_shift: SummaryRunningShift | None = None
+    kpis: SummaryKpis | None = None
+    alerts: list[SummaryAlert] = Field(default_factory=list)
+    unavailable_signals: list[str] = Field(default_factory=list)
+    has_unfinished_shifts: bool = False
+    is_historical: bool = False
+    final_day: SummaryFinalDay | None = None
+    sites_with_different_local_date: int = 0
 
 
 class DashboardResponse(BaseModel):
@@ -355,11 +433,12 @@ class ReportRow(BaseModel):
 
 
 class ReportResponse(BaseModel):
+    detail: dict[str, Any] | None = None
     group_by: str
     date_from: date
     date_to: date
     rows: list[ReportRow]
-    summary: dict[str, int | float]
+    summary: dict[str, int | float | None]
     metric_definitions: dict[str, str] = Field(default_factory=dict)
     generated_at: datetime
 

@@ -13,8 +13,13 @@ from app.models.entities import (
     Employee,
     Organization,
 )
-from app.permissions.context import TenantContext
+from app.permissions.context import POSITION_READ_ROLES, TenantContext
 from app.services import taxonomy_service
+
+
+def _assert_department_read(ctx: TenantContext) -> None:
+    if not ctx.roles.intersection(POSITION_READ_ROLES):
+        raise ForbiddenError("Department directory access required")
 
 
 async def create(db, ctx, organization_id, payload, request: Request | None = None):
@@ -25,10 +30,12 @@ async def create(db, ctx, organization_id, payload, request: Request | None = No
 
 
 async def get(db: AsyncSession, ctx: TenantContext, department_id: UUID):
+    _assert_department_read(ctx)
     return await taxonomy_service.get_item(db, ctx, "department", department_id)
 
 
 async def list_items(db, ctx, **kwargs):
+    _assert_department_read(ctx)
     return await taxonomy_service.list_items(db, ctx, "department", **kwargs)
 
 
@@ -221,7 +228,8 @@ async def overview(db: AsyncSession, ctx: TenantContext):
 async def update(db, ctx, department_id, payload, request: Request | None = None):
     return await taxonomy_service.update_item(
         db, ctx, "department", department_id,
-        name=payload.name, code=payload.code, description=payload.description, request=request,
+        name=payload.name, code=payload.code, description=payload.description,
+        description_provided="description" in payload.model_fields_set, request=request,
     )
 
 

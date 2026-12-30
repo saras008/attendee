@@ -83,3 +83,14 @@ line. It reports active customer, contract, and site counts, plus roster and
 service-specific operational totals for the selected date range. Operational
 totals are restricted to active contracted sites within the requester's
 authorized organization and office scope.
+
+## Relationship to the Laporan tab
+
+`GET /api/v1/client-portal/overview` remains the only authoritative live data
+source for `client_viewer` accounts. In the `/reports` hub
+(`docs/adr/0003-sumber-dan-mode-laporan.md`), a `client_viewer` opens
+**Monitoring Operasional** through nav access granted by `client_portal.read`
+and receives this same contract-scoped payload;
+**Rekap** and **Tata kelola** are denied for client viewers, and client
+monitoring figures are never merged with internal
+`/api/v1/admin/dashboard/summary` figures.

@@ -64,7 +64,7 @@ export function AreaTemplates({ initialOffice }: { initialOffice: string }) {
   const selectable = Boolean(office && targets.length && (mode === "site" || template));
   const error = catalog.error || save.error || addTarget.error || apply.error;
   return <Card><CardHeader><CardTitle>Template area & checklist</CardTitle>
-    <p className="text-sm text-muted-foreground">Simpan susunan lantai dan paket sebagai template, atau salin dari satu site ke beberapa site.</p>
+    <p className="text-sm text-muted-foreground">Simpan susunan lantai dan area sebagai template, atau salin dari satu site ke beberapa site.</p>
   </CardHeader><CardContent className="space-y-4">
     <OfficePicker ariaLabel="Site sumber template" placeholder="Pilih site sumber atau organisasi" value={office} disabled={busy}
       onChange={(value) => { setOffice(value); setTemplate(""); setTargets([]); setPreview(undefined); apply.reset(); }} />

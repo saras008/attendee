@@ -123,6 +123,57 @@ async def package_details(db, rows):
         inspection_required=assignment.inspection_required) for assignment, area in rows}
 
 
+async def _check_area_name(db, office, payload, current=None):
+    if payload.is_floor:
+        return
+    if not payload.checklist_items:
+        raise ValidationError("Tambahkan minimal satu tugas checklist.")
+    # The office lock held by _validate_hierarchy serializes creates and edits.
+    parent_id = payload.parent_area_id
+    if current and "parent_area_id" not in payload.model_fields_set:
+        parent_id = current.parent_area_id
+    floor = (await db.get(CleaningArea, parent_id)).name if parent_id else payload.floor_label
+    parent = aliased(CleaningArea)
+    query = select(CleaningArea.id).outerjoin(parent, parent.id == CleaningArea.parent_area_id).where(
+        CleaningArea.organization_id == office.organization_id,
+        CleaningArea.office_id == office.id,
+        CleaningArea.is_floor.is_(False),
+        func.lower(func.trim(CleaningArea.name)) == func.lower(payload.name),
+        func.lower(func.trim(func.coalesce(parent.name, CleaningArea.floor_label, ""))) == func.lower(floor or ""),
+    )
+    if current:
+        query = query.where(CleaningArea.id != current.id)
+    if await db.scalar(query.limit(1)):
+        raise ConflictError("Nama area sudah digunakan di lokasi dan lantai ini.")
+
+
+async def _ensure_no_open_work(db, area, office):
+    tasks = list(await db.scalars(select(CleaningAreaAssignment).where(
+        CleaningAreaAssignment.cleaning_area_id == area.id,
+        CleaningAreaAssignment.organization_id == office.organization_id,
+        CleaningAreaAssignment.status == "active",
+        CleaningAreaAssignment.replaced_at.is_(None),
+    ).with_for_update()))
+    if not tasks:
+        return
+    activities = {}
+    for row in await db.scalars(select(CleaningActivity).where(
+        CleaningActivity.area_assignment_id.in_([task.id for task in tasks]),
+        CleaningActivity.activity_type.in_(("checklist", "inspection")),
+    ).order_by(CleaningActivity.created_at.desc(), CleaningActivity.id.desc())):
+        activities.setdefault(row.area_assignment_id, []).append(row)
+    for task in tasks:
+        rows = activities.get(task.id, [])
+        checklist = next((row for row in rows if row.activity_type == "checklist"), None)
+        completed = set(checklist.payload.get("completed_item_codes", [])) if checklist else set()
+        required = {item["code"] for item in task.checklist_snapshot if item.get("required", True)}
+        review = inspection_status(latest_decision(rows, checklist), required <= completed)
+        needs_review = task.inspection_required or (area.is_priority and office.cleaning_priority_hr_review)
+        if (not checklist or not required <= completed or review in {"rework", "awaiting_hr"}
+                or (needs_review and review != "accepted")):
+            raise ConflictError("Area ini masih memiliki pekerjaan aktif. Selesaikan atau batalkan penugasan terlebih dahulu.")
+
+
 async def create_area(
     db: AsyncSession,
     ctx: TenantContext,
@@ -135,6 +186,7 @@ async def create_area(
     ctx.assert_read_only()
 
     await _validate_hierarchy(db, office, payload)
+    await _check_area_name(db, office, payload)
     code = payload.code.strip().upper()
     existing = await db.scalar(
         select(CleaningArea.id).where(
@@ -195,11 +247,18 @@ async def update_area(db, ctx, area_id, payload: CleaningAreaUpdate, request):
         raise NotFoundError("Area tidak ditemukan dalam lokasi yang dipilih.")
     if area.checklist_version != payload.expected_checklist_version:
         raise ConflictError("Area sudah diubah. Muat ulang sebelum menyimpan.")
-    before = {"checklist_version": area.checklist_version, "checklist_items": area.checklist_items,
+    before = {"status": area.status, "checklist_version": area.checklist_version, "checklist_items": area.checklist_items,
               "is_priority": area.is_priority}
     items = [item.model_dump() for item in payload.checklist_items]
     from app.cleaning import standards
     await standards.ensure_contract_items(db, area, items)
+    await _check_area_name(db, office, payload, area)
+    if payload.status and payload.status != area.status:
+        if area.is_floor:
+            raise ValidationError("Status hanya berlaku untuk area kerja.")
+        if payload.status == "inactive":
+            await _ensure_no_open_work(db, area, office)
+        area.status = payload.status
     if area.standard_rollout_id and payload.code.upper() != area.code:
         raise ValidationError("Kode area standar hanya dapat diubah lewat versi standar HR.")
 
@@ -223,24 +282,25 @@ async def update_area(db, ctx, area_id, payload: CleaningAreaUpdate, request):
         raise ConflictError("Kode area sudah digunakan pada lokasi ini.") from exc
     await log_audit(db, ctx, action="cleaning.area_published", resource_type="cleaning_area",
                     resource_id=area.id, organization_id=office.organization_id, before=before,
-                    after={"checklist_version": area.checklist_version, "checklist_items": items,
+                    after={"status": area.status, "checklist_version": area.checklist_version, "checklist_items": items,
                            "is_priority": area.is_priority}, request=request)
     return area
 
 
 async def list_areas(
-    db: AsyncSession, ctx: TenantContext, *, office_id: UUID | None = None
+    db: AsyncSession, ctx: TenantContext, *, office_id: UUID | None = None, include_inactive: bool = False
 ) -> list[CleaningArea]:
     stmt = (
         select(CleaningArea)
         .join(Office, Office.id == CleaningArea.office_id)
         .where(
-            CleaningArea.status == "active",
             Office.organization_id == CleaningArea.organization_id,
             Office.status == "active",
             Office.deleted_at.is_(None),
         )
     )
+    if not include_inactive or not ctx.roles & MANAGE_ROLES:
+        stmt = stmt.where(CleaningArea.status == "active")
     if office_id is not None:
         office = await _get_office(db, ctx, office_id)
         stmt = stmt.where(
@@ -288,6 +348,8 @@ async def create_area_assignment(
     from app.cleaning import standards
     await standards.activate_due(db, office)
     await db.refresh(area)
+    if area.status != "active":
+        raise NotFoundError("Area aktif tidak ditemukan.")
     if area.is_floor or area.parent_area_id or area.workers_required > 1 or area.inspection_required:
         raise ValidationError("Tugaskan paket melalui Shift Ini.")
     roster_assignment = await db.get(RosterAssignment, payload.roster_assignment_id)

@@ -18,6 +18,13 @@ export const ALL_PERMISSIONS: PermissionKey[] = [
   "employees.import",
   "accounts.manage",
   "reports.read",
+  "reports.export",
+  "reports.personal_detail",
+  "reports.payroll",
+  "reports.approve",
+  "reports.lock",
+  "reports.reopen",
+  "reports.governance",
   "audit.read",
   "users.read",
   "roles.read",
@@ -37,11 +44,23 @@ const OPERATIONS_MANAGE_ROLES = [
 ];
 const CLEANING_MANAGE_ROLES = [...OPERATIONS_MANAGE_ROLES, "supervisor"];
 const LEAVE_REVIEW_ROLES = ["super_admin", "hr_admin", "office_admin", "supervisor", "squad_leader", "korlap"];
+const SHIFT_TEMPLATE_READ_ROLES = [
+  "super_admin",
+  "hr_admin",
+  "office_admin",
+  "supervisor",
+  "auditor",
+  "squad_leader",
+  "bujp_admin",
+  "korlap",
+];
 
 export interface NavItem {
   label: string;
   href: string;
   permission: PermissionKey;
+  // Jika diisi, salah satu izin ini juga membuka item (OR dengan `permission`).
+  anyPermissions?: PermissionKey[];
   // Jika diisi, pengguna wajib memiliki salah satu peran ini selain izin di atas.
   roles?: string[];
   keywords?: string;
@@ -58,9 +77,9 @@ export const NAV_SECTIONS: Array<{ title: string; items: NavItem[] }> = [
   {
     title: "Organisasi",
     items: [
-      { label: "Lokasi operasional", href: "/offices", permission: "offices.read" },
+      { label: "Lokasi operasional", href: "/offices", permission: "offices.read", roles: SITE_CLIENT_ROLES, keywords: "site client lokasi kontrak personel geofence" },
       { label: "Karyawan", href: "/employees", permission: "employees.read" },
-      { label: "Divisi & Jabatan", href: "/structure", permission: "departments.read", keywords: "department position divisi jabatan struktur organisasi" },
+      { label: "Divisi & Jabatan", href: "/structure", permission: "departments.read", anyPermissions: ["positions.read"], keywords: "department position divisi jabatan struktur organisasi" },
       { label: "Pengumuman", href: "/announcements", permission: "employees.read", roles: ANNOUNCEMENT_ROLES, keywords: "pengumuman broadcast info karyawan" },
     ],
   },
@@ -72,10 +91,10 @@ export const NAV_SECTIONS: Array<{ title: string; items: NavItem[] }> = [
         href: "/attendance/live",
         permission: "employees.read",
         children: [
-          { label: "Live Attendance", href: "/attendance/live", permission: "employees.read" },
+          { label: "Shift berjalan & Catatan absensi", href: "/attendance/live", permission: "employees.read" },
           { label: "Penjadwalan Shift", href: "/schedules", permission: "employees.read" },
-          { label: "Shift Templates", href: "/shift-templates", permission: "employees.read" },
-          { label: "Kebijakan Absensi", href: "/attendance-policies", permission: "employees.write", keywords: "policy absensi geofence biometrik" },
+          { label: "Template shift", href: "/shift-templates", permission: "employees.read", roles: SHIFT_TEMPLATE_READ_ROLES },
+          { label: "Kebijakan Absensi", href: "/attendance-policies", permission: "employees.write", roles: ["hr_admin", "super_admin", "supervisor"], keywords: "policy absensi geofence biometrik" },
           { label: "Cuti & Izin", href: "/leave", permission: "employees.read", roles: LEAVE_REVIEW_ROLES, keywords: "cuti izin approval setujui tolak" },
         ],
       },
@@ -115,7 +134,6 @@ export const NAV_SECTIONS: Array<{ title: string; items: NavItem[] }> = [
   {
     title: "Klien & layanan",
     items: [
-      { label: "Site & Client", href: "/site-client", permission: "offices.read", roles: SITE_CLIENT_ROLES, keywords: "site client lokasi kontrak personel geofence" },
       {
         label: "Portal operasional klien",
         href: "/client-portal",
@@ -128,7 +146,12 @@ export const NAV_SECTIONS: Array<{ title: string; items: NavItem[] }> = [
   {
     title: "Laporan & tata kelola",
     items: [
-      { label: "Laporan", href: "/reports", permission: "reports.read" },
+      {
+        label: "Laporan",
+        href: "/reports",
+        permission: "reports.read",
+        anyPermissions: ["client_portal.read"],
+      },
       { label: "Log audit", href: "/audit", permission: "audit.read" },
       { label: "Akun & Hak Akses", href: "/settings", permission: "users.read", keywords: "pengaturan pengguna user account role hak akses" },
       { label: "Kesehatan sistem", href: "/system-health", permission: "system_health.read" },
@@ -167,6 +190,10 @@ function isNavItemVisible(item: NavItem, permissions: PermissionsPayload | null 
     return item.children.some((child) => isNavItemVisible(child, permissions, previewEnabled));
   }
   if (item.roles && !hasAnyRole(permissions, item.roles)) return false;
+  if (item.href === "/attendance-policies" && hasAnyRole(permissions, ["supervisor"])) {
+    return hasPermission(permissions, "employees.read");
+  }
+  if (item.anyPermissions && hasAnyPermission(permissions, item.anyPermissions)) return true;
   return hasPermission(permissions, item.permission);
 }
 

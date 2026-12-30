@@ -149,6 +149,9 @@ export const endpoints = {
   },
   reports: {
     governance: "reports/governance",
+    attendance: "reports/attendance",
+    attendanceExport: "reports/attendance/export",
+    clientPortalOverview: "client-portal/overview",
   },
   audit: {
     list: "audit-logs",

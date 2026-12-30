@@ -73,6 +73,19 @@ describe("backend-authoritative permission mapping", () => {
     expect(labels).toContain("Portal operasional klien");
   });
 
+  it("opens the Laporan nav for contract-scoped client viewers", () => {
+    const clientSession = {
+      ...payload({ "reports.read": false, "client_portal.read": true }),
+      roles: ["client_viewer"],
+      reports_modes: ["monitoring"],
+      reports_monitoring_source: "client_portal",
+    } as PermissionsPayload;
+    const noAccess = { ...clientSession, permissions: { ...clientSession.permissions, "reports.read": false, "client_portal.read": false } };
+
+    expect(canAccessNavHref("/reports", clientSession)).toBe(true);
+    expect(canAccessNavHref("/reports", noAccess)).toBe(false);
+  });
+
   it("never infers visibility from role names", () => {
     const session = payload({ "dashboard.read": false });
     expect(hasPermission(session, "dashboard.read")).toBe(false);
@@ -98,7 +111,7 @@ describe("backend-authoritative permission mapping", () => {
     const labels = navigation
       .find((section) => section.title === "Kehadiran & Shift")
       ?.items.flatMap((item) => item.children?.map((child) => child.label) ?? []);
-    expect(labels).toEqual(["Live Attendance", "Penjadwalan Shift", "Shift Templates", "Cuti & Izin"]);
+    expect(labels).toEqual(["Shift berjalan & Catatan absensi", "Penjadwalan Shift", "Template shift", "Cuti & Izin"]);
   });
 
   it("activates the most specific nav href", () => {
@@ -110,6 +123,19 @@ describe("backend-authoritative permission mapping", () => {
   });
 });
 
+describe("Template shift access", () => {
+  it("hides /shift-templates from employee and client viewer roles", () => {
+    const employee = { ...payload({}), roles: ["employee"] };
+    const clientViewer = { ...payload({}), roles: ["client_viewer"] };
+    const supervisor = { ...payload({}), roles: ["supervisor"] };
+    const auditor = { ...payload({}), roles: ["auditor"] };
+    expect(canAccessNavHref("/shift-templates", employee)).toBe(false);
+    expect(canAccessNavHref("/shift-templates", clientViewer)).toBe(false);
+    expect(canAccessNavHref("/shift-templates", supervisor)).toBe(true);
+    expect(canAccessNavHref("/shift-templates", auditor)).toBe(true);
+  });
+});
+
 describe("announcements access", () => {
   it("limits the Pengumuman page to admin and HR roles", () => {
     const supervisor = { ...payload({}), roles: ["supervisor"] };
@@ -117,5 +143,31 @@ describe("announcements access", () => {
     expect(canAccessNavHref("/announcements", supervisor)).toBe(false);
     expect(canAccessNavHref("/announcements", hr)).toBe(true);
     expect(canAccessNavHref("/employees", supervisor)).toBe(true);
+  });
+});
+
+describe("Divisi & Jabatan navigation", () => {
+  it("opens /structure with either departments.read or positions.read", () => {
+    const onlyDepartments = payload({ "departments.read": true, "positions.read": false });
+    const onlyPositions = payload({ "departments.read": false, "positions.read": true });
+    const clientViewer = payload({ "departments.read": false, "positions.read": false });
+
+    expect(canAccessNavHref("/structure", onlyDepartments)).toBe(true);
+    expect(canAccessNavHref("/structure", onlyPositions)).toBe(true);
+    expect(canAccessNavHref("/structure", clientViewer)).toBe(false);
+  });
+});
+
+describe("Lokasi operasional navigation", () => {
+  it("exposes one merged entry for authorized roles only", () => {
+    const hr = payload({ "offices.read": true });
+    const supervisor = { ...payload({ "offices.read": true }), roles: ["supervisor"] };
+    const items = flattenNavItems(visibleNavigation(hr).flatMap((section) => section.items));
+
+    expect(items.filter((item) => item.label === "Lokasi operasional")).toHaveLength(1);
+    expect(items.some((item) => item.label === "Site & Client" || item.href === "/site-client")).toBe(false);
+    expect(items.find((item) => item.href === "/offices")?.keywords).toContain("client");
+    expect(canAccessNavHref("/offices", hr)).toBe(true);
+    expect(canAccessNavHref("/offices", supervisor)).toBe(false);
   });
 });

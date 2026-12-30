@@ -15,6 +15,7 @@ export interface ApiRequestOptions extends Omit<RequestInit, "body"> {
   params?: Record<string, unknown>;
   json?: unknown;
   form?: FormData;
+  asBlob?: boolean;
 }
 
 function readCsrfCookie(): string {
@@ -67,7 +68,7 @@ async function parseError(response: Response): Promise<string> {
 }
 
 export async function apiRequest<T>(path: string, options: ApiRequestOptions = {}): Promise<T> {
-  const { params, json, form, headers: incomingHeaders, ...rest } = options;
+  const { params, json, form, asBlob, headers: incomingHeaders, ...rest } = options;
   const headers = new Headers(incomingHeaders);
   const method = (rest.method ?? "GET").toUpperCase();
 
@@ -103,6 +104,7 @@ export async function apiRequest<T>(path: string, options: ApiRequestOptions = {
   }
   if (response.status === 204) return undefined as T;
 
+  if (asBlob) return (await response.blob()) as T;
   const contentType = response.headers.get("content-type") ?? "";
   if (contentType.includes("application/json")) {
     return (await response.json()) as T;
@@ -130,7 +132,10 @@ export async function apiDownload(path: string, params: Record<string, unknown>,
     cache: "no-store",
   });
   if (!response.ok) throw new ApiError(await parseError(response), response.status);
-  const blob = await response.blob();
+  saveBlob(await response.blob(), filename);
+}
+
+export function saveBlob(blob: Blob, filename: string) {
   const url = URL.createObjectURL(blob);
   const anchor = document.createElement("a");
   anchor.href = url;

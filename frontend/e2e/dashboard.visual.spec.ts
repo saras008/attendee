@@ -5,6 +5,7 @@ import {
   officeSessionFixture,
   superAdminDashboardFixture,
   superAdminSessionFixture,
+  summarySectionResponse,
 } from "./fixtures/dashboard";
 
 async function prepare(page: Page, superAdmin: boolean) {
@@ -22,7 +23,11 @@ async function prepare(page: Page, superAdmin: boolean) {
   await page.route("**/api/backend/**", (route) => {
     const path = new URL(route.request().url()).pathname;
     if (path.endsWith("/admin/dashboard/summary")) {
-      return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(dashboard) });
+      const sections = new URL(route.request().url()).searchParams.get("sections");
+      return route.fulfill({
+        status: 200, contentType: "application/json",
+        body: JSON.stringify(summarySectionResponse(dashboard, sections)),
+      });
     }
     return route.fulfill({
       status: 200,
@@ -38,7 +43,7 @@ test("office dashboard desktop visual regression", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 1000 });
   await page.goto("/dashboard");
   await expect(page.getByRole("heading", { level: 1, name: "Ringkasan" })).toBeVisible();
-  await expect(page.getByRole("heading", { name: "Tindak lanjut" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Peringatan" })).toBeVisible();
   await expect(page).toHaveScreenshot("dashboard-office-desktop.png", {
     animations: "disabled",
     caret: "hide",
@@ -61,7 +66,7 @@ test("super admin dashboard desktop visual regression", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 1000 });
   await page.goto("/dashboard");
   await expect(page.getByRole("heading", { level: 1, name: "Ringkasan" })).toBeVisible();
-  await expect(page.getByRole("heading", { name: "Status kepegawaian" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Peta lokasi" })).toBeVisible();
   await expect(page).toHaveScreenshot("dashboard-super-admin-desktop.png", {
     animations: "disabled",
     caret: "hide",

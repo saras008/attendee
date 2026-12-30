@@ -8,9 +8,11 @@ interface PickerProps {
   onChange: (value: string) => void;
   placeholder?: string;
   ariaLabel?: string;
+  valueLabel?: string | null;
   disabled?: boolean;
   allowClear?: boolean;
   className?: string;
+  params?: Record<string, unknown>;
 }
 
 export function EmployeePicker({ ariaLabel = "Employee", placeholder = "Select employee…", params, ...props }: PickerProps & { params?: Record<string, unknown> }) {
@@ -69,12 +71,13 @@ export function OrganizationPicker({ ariaLabel = "Organization", placeholder = "
   );
 }
 
-export function DepartmentPicker({ ariaLabel = "Department", placeholder = "Select department…", ...props }: PickerProps) {
+export function DepartmentPicker({ ariaLabel = "Department", placeholder = "Select department…", params, ...props }: PickerProps) {
   return (
     <EntitySelect
       {...props}
       ariaLabel={ariaLabel}
       placeholder={placeholder}
+      params={{ status: "active", ...params }}
       searchPlaceholder="Search departments"
       endpoint={endpoints.departments.list}
       mapItem={(d: any): EntityOption => ({
@@ -87,12 +90,13 @@ export function DepartmentPicker({ ariaLabel = "Department", placeholder = "Sele
   );
 }
 
-export function PositionPicker({ ariaLabel = "Position", placeholder = "Select position…", ...props }: PickerProps) {
+export function PositionPicker({ ariaLabel = "Position", placeholder = "Select position…", params, ...props }: PickerProps) {
   return (
     <EntitySelect
       {...props}
       ariaLabel={ariaLabel}
       placeholder={placeholder}
+      params={{ status: "active", ...params }}
       searchPlaceholder="Search positions"
       endpoint={endpoints.positions.list}
       mapItem={(p: any): EntityOption => ({

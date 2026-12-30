@@ -197,7 +197,10 @@ async def create_attendance_evidence(
         f"Office: {office.name if office else '-'}",
         f"Employee: {employee.full_name}",
     ]
-    image_bytes = render_watermarked_selfie(frame_b64=frame_b64, watermark_lines=lines)
+    try:
+        image_bytes = render_watermarked_selfie(frame_b64=frame_b64, watermark_lines=lines)
+    except (ValueError, OSError, Image.DecompressionBombError) as exc:
+        raise ValidationError("Bukti swafoto tidak valid.", code="attendance_invalid_selfie") from exc
     sha = hashlib.sha256(image_bytes).hexdigest()
     now = _now()
     retention_expires_at = now + timedelta(days=retention_days)

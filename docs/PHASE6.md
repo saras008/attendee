@@ -77,15 +77,14 @@ Responsive behavior: the sidebar collapses to a drawer on small screens, tables 
 | `/dashboard` | Role-scoped counts, activity, exceptions | `dashboard.read` |
 | `/organizations` | Organization records and status | `organizations.read` |
 | `/offices` | Offices, geofence coordinates, map preview | `offices.read` |
-| `/departments` | Departments and status | `employees.read` |
-| `/positions` | Positions and status | `employees.read` |
+| `/structure` | Divisi & Jabatan master (tabs, `?tab=departments|positions`) | `departments.read` / `positions.read` |
 | `/employees` | Employee list, search, CSV import/template | `employees.read` |
 | `/employees/[id]` | Employee detail, office/account/role/schedule/shift assignment | `employees.read` |
 | `/biometrics` | Enrollments, templates, attempts, health, audit | `biometrics.read` |
 | `/attendance` | Attendance records and filters | `attendance.read` |
 | `/attendance/[id]` | Record evidence, events, approvals | `attendance.read` |
 | `/schedules` | Schedules, shifts, rotations, assignments, policies | `schedules.read` |
-| `/reports` | Attendance report and CSV export | `reports.read` |
+| `/reports` | Three-mode **Laporan** hub `?mode=monitoring\|rekap\|tata-kelola` (ADR `0003`) | `reports.read` or `client_portal.read` |
 | `/audit` | Audit log search | `audit.read` |
 | `/users` | User accounts and role catalog | `users.read` |
 | `/system-health` | Verified dependency checks and unknown probes | Super Admin |
@@ -161,8 +160,8 @@ Unauthenticated page requests are redirected to `/login?next=...` by `frontend/s
 
 ### Organization management
 
-- Searchable, paginated lists for organizations, offices, departments, and positions using TanStack Table.
-- Create and edit flows driven by `ResourceManager` and React Hook Form/Zod.
+- Searchable, paginated lists for organizations and offices using TanStack Table; departments and positions share the `/structure` page with `?tab=departments|positions` deep links, card grid, search, status filter, and server pagination.
+- Create and edit flows for departments and positions use a dialog; status changes are inline.
 - Status changes use the dedicated backend `/status` routes with `{ status: "active" | "inactive" }`.
 - Office rows include a lazy OpenStreetMap preview for users with `offices.write`. The iframe is attribution-bearing and has no API key.
 
@@ -187,6 +186,7 @@ Unauthenticated page requests are redirected to `/login?next=...` by `frontend/s
 - Correction approve/reject and approval approve/reject workflows.
 - Pending approvals, global approval history, per-record approval history, and offline sync batches.
 - Events, breaks, and audit tabs use existing FastAPI endpoints.
+- **Tampilan Kehadiran & Shift** ([ADR 0013](adr/0013-kontrak-tampilan-kehadiran-dan-shift.md), telah diimplementasikan): `/attendance/live` menjadi satu tampilan dengan blok KPI **Shift berjalan** yang hanya bersumber dari `GET /admin/dashboard/summary` dan tabel **Catatan absensi** dari `/attendance/records`; label "Live Attendance" dipensiunkan. **Pemenuhan shift berjalan** memimpin dan terpisah dari *Total hadir / Tingkat kehadiran* serta *Kehadiran terhadap karyawan aktif*. **Belum check-in** mencakup seluruh petugas shift berjalan tanpa catatan masuk, dengan subset **Belum check-in melewati toleransi**; keduanya bukan **Alpa**. Status verifikasi dihitung backend sebagai enum ringkas tanpa data biometrik sensitif; alokasi slot memerhatikan `destination_id`; filter `office_id` membatasi `site_details`, `running`, dan peringatan; label shift berjalan hanya untuk kondisi terkini; tabel hanya baca dengan rujukan ke alur persetujuan terpisah; penyegaran 30 detik menampilkan waktu pembaruan dan zona waktu lokal lokasi. Sinyal SOS, patroli, cleaning, dan klasifikasi BKO berada di luar kontrak ini.
 
 ### Workforce
 
@@ -196,10 +196,12 @@ Unauthenticated page requests are redirected to `/login?next=...` by `frontend/s
 
 ### Governance
 
-- Attendance report with backend-supported grouping: `day`, `month`, `employee`, `department`, `office`, `status`.
-- CSV export through `GET /reports/attendance/export`.
-- Audit log search backed by `GET /audit-logs`.
-- User list and role catalog through additive `GET /admin/users` and `GET /admin/roles`.
+- `/reports?mode=monitoring|rekap|tata-kelola` is the single **Laporan** hub (ADR `0003`). `GET /auth/permissions` returns `reports_modes` and `reports_monitoring_source` so the backend determines the allowed modes and the authoritative live source; frontend role-preview tabs and client-side-only filters are removed.
+- **Monitoring Operasional** (live, no date range): internal `reports.read` roles use `GET /admin/dashboard/summary` for **Pemenuhan shift berjalan** and **Kekurangan personel** per ADR `0002`; `client_viewer` and scoped `bujp_admin` use contract-scoped `GET /client-portal/overview` only. The two sources are never merged into one KPI.
+- **Rekap**: `GET /reports/attendance` exposes grouped attendance aggregation with `date_from`/`date_to` (≤92 days), grouping `day`, `month`, `employee`, `department`, `office`, `status`, and server-validated organization/office/department/employee scope; `GET /reports/attendance/export` returns the same scope as CSV. Office-scoped users only see records from permitted offices even for employees assigned to multiple offices. Unknown attendance or approval statuses return HTTP 422. The pending review total sums the filtered groups. Both require `reports.read` and write audit entries (`reports.attendance_viewed`, `reports.attendance_exported`).
+- **Tata kelola**: `GET /reports/governance`, Super Admin only, optional `organization_id` filter; aggregate access, retention, evidence-metadata, and biometric-template counts, never storage keys or biometric payloads.
+- Audit log search backed by `GET /audit-logs`; user list and role catalog through `GET /admin/users` and `GET /admin/roles`.
+- Filters are URL query parameters validated server-side and consistent with `withDashboardContext`; Excel/PDF/print, scheduling, and custom report builders remain unplanned.
 
 ## 6. API mapping
 
@@ -223,7 +225,7 @@ All relative paths below are prefixed by the browser with `/api/backend/` and by
 | Schedules/shifts | `schedules.*`, `shifts.*` | `/admin/schedules`, `/admin/shifts`, `/admin/employees/{id}/schedule`, `/shift` |
 | Rotations | `rotations.*` | `/admin/shift-rotations`, `/items`, `/assignments` |
 | Policies | `policies.list`, `holidays`, `leave` | `/admin/attendance-policies`, `/admin/company-holidays`, `/admin/leave-absences` |
-| Reports | `reports.attendance`, `reports.export` | `/reports/attendance`, `/reports/attendance/export` |
+| Reports | `reports.governance`, `reports.attendance`, `reports.attendanceExport` | `/reports/governance`, `/reports/attendance`, `/reports/attendance/export` |
 | Audit/users | `audit.list`, `admin.users`, `admin.roles` | `/audit-logs`, `/admin/users`, `/admin/roles` |
 
 No frontend feature calls an invented endpoint. Missing capabilities were added as minimal FastAPI routes in `app/phase6/` and wired through `app/api/v1/router.py`:
@@ -234,7 +236,8 @@ No frontend feature calls an invented endpoint. Missing capabilities were added 
 - `GET /attendance/sync/batches` and `GET /attendance/sync/batches/{batch_id}` — sync history.
 - `GET /attendance/approvals/history` — global approval history.
 - `POST /attendance/exceptions/{exception_id}/resolve` — resolve/dismiss exceptions.
-- `GET /reports/attendance` and `GET /reports/attendance/export` — reporting and CSV export.
+- `GET /reports/governance` — aggregate Super Admin governance payload.
+- `GET /reports/attendance` and `GET /reports/attendance/export` — grouped attendance report and audited CSV export.
 - `GET /admin/users` and `GET /admin/roles` — governance lists.
 - `GET/POST /admin/shift-rotations/{rotation_id}/assignments` and `DELETE /admin/shift-rotations/assignments/{assignment_id}` — rotation assignments.
 
@@ -251,7 +254,10 @@ Runtime OpenAPI inventory after additive routes: **99 paths / 146 schemas** (up 
 | `organizations.write` | Yes | — | — | — | — | — |
 | `offices.read` | Yes | Yes | Yes | Yes | Yes | Yes |
 | `offices.write` | Yes | Yes | Yes | — | — | — |
+| `departments.read` | Yes | Yes | Yes | Yes | Yes | — |
 | `departments.write` | Yes | Yes | — | — | — | — |
+| `positions.read` | Yes | Yes | Yes | Yes | Yes | — |
+| `positions.metrics.read` | Yes | Yes | — | — | — | — |
 | `positions.write` | Yes | Yes | — | — | — | — |
 | `employees.read` | Yes | Yes | Yes | Yes | Yes | Yes |
 | `employees.write` | Yes | Yes | Yes | — | — | — |
@@ -273,6 +279,8 @@ Runtime OpenAPI inventory after additive routes: **99 paths / 146 schemas** (up 
 | `roles.read` | Yes | Yes | Yes | Yes | Yes | Yes |
 
 Read permissions may still be data-scoped by the backend (organization, office, or employee scope). A visible menu item is never a grant.
+
+Per ADR `0003`, the `"Laporan"` nav entry is visible for `reports.read` **or** `client_portal.read`, so `client_viewer` can open contract-scoped **Monitoring Operasional**; the backend still denies **Rekap** and **Tata kelola** for that role.
 
 ## 8. Authentication and session security
 
@@ -388,7 +396,7 @@ Captured from the running production web server with a 1440×900 desktop viewpor
 | `docs/screenshots/03-employees.png` | Employee list |
 | `docs/screenshots/04-attendance.png` | Attendance records |
 | `docs/screenshots/05-schedules.png` | Schedules and shifts |
-| `docs/screenshots/06-reports.png` | Attendance report |
+| `docs/screenshots/06-reports.png` | Attendance report (historical screenshot of the earlier UI; current `/reports` shows Operational monitoring) |
 | `docs/screenshots/07-audit.png` | Audit log |
 | `docs/screenshots/08-mobile-dashboard.png` | Mobile dashboard |
 

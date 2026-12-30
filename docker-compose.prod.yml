@@ -1,0 +1,123 @@
+# Production override for docker-compose.yml.
+# Usage: docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d
+# Requires Docker Compose v2.24+ (`!reset` support) and a TLS-ready public domain.
+# Full manual deployment procedure: docs/PRODUCTION_DEPLOYMENT.md
+x-prod-logging: &prod-logging
+  driver: json-file
+  options:
+    max-size: "20m"
+    max-file: "7"
+
+services:
+  postgres:
+    # Database stays on the internal Compose network; no host port in production.
+    ports: !reset []
+    shm_size: "512mb"
+    logging: *prod-logging
+
+  redis:
+    # Redis stays on the internal Compose network; no host port in production.
+    ports: !reset []
+    command:
+      - sh
+      - -c
+      - >-
+        exec redis-server --appendonly yes --appendfsync everysec
+        --maxmemory 384mb --maxmemory-policy allkeys-lru
+        --requirepass "$$REDIS_PASSWORD"
+    logging: *prod-logging
+
+  api:
+    # Not published to the host; reached only by the web BFF on the internal network.
+    ports: !reset []
+    environment:
+      # Hardcoded so production config validators in app/core/config.py always apply.
+      APP_ENV: production
+      SECRET_KEY: ${SECRET_KEY:?Set SECRET_KEY in .env}
+      BOOTSTRAP_ADMIN_PASSWORD: ${BOOTSTRAP_ADMIN_PASSWORD:?Set BOOTSTRAP_ADMIN_PASSWORD in .env}
+      CORS_ORIGINS: ${APP_URL:?Set APP_URL to https://your-domain}
+      SELFIE_RETENTION_POLICY: ${SELFIE_RETENTION_POLICY:?Set SELFIE_RETENTION_POLICY explicitly (approved or not_configured)}
+      RATE_LIMIT_ENABLED: "true"
+      DEVICE_BINDING_REQUIRED: ${DEVICE_BINDING_REQUIRED:-true}
+      DEVICE_BINDING_ENFORCE_ON_REFRESH: ${DEVICE_BINDING_ENFORCE_ON_REFRESH:-true}
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m
+    cap_drop: [ALL]
+    logging: *prod-logging
+
+  web:
+    # Public traffic enters through Caddy on the edge network.
+    ports: !reset []
+    environment:
+      APP_URL: ${APP_URL:?Set APP_URL to https://your-domain}
+      NEXT_PUBLIC_APP_URL: ${APP_URL:?Set APP_URL to https://your-domain}
+      COOKIE_SECURE: "true"
+      COOKIE_SAME_SITE: ${COOKIE_SAME_SITE:-lax}
+      NEXT_PUBLIC_PREVIEW_PAGES_ENABLED: ${NEXT_PUBLIC_PREVIEW_PAGES_ENABLED:-false}
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m
+      - /app/.next/cache:size=64m
+    cap_drop: [ALL]
+    logging: *prod-logging
+    networks: [attendance, edge]
+
+  cleanup:
+    environment:
+      APP_ENV: production
+      SELFIE_RETENTION_POLICY: ${SELFIE_RETENTION_POLICY:?Set SELFIE_RETENTION_POLICY explicitly (approved or not_configured)}
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m
+    cap_drop: [ALL]
+    logging: *prod-logging
+
+  caddy:
+    image: caddy:2.9-alpine
+    container_name: attendance-caddy
+    restart: unless-stopped
+    init: true
+    stop_grace_period: 30s
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      APP_URL: ${APP_URL:?Set APP_URL to https://your-domain}
+      ACME_EMAIL: ${ACME_EMAIL:?Set ACME_EMAIL for Let's Encrypt notices}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./docker/caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      web:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -T 3 http://127.0.0.1:2019/config/ >/dev/null || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 256M
+          pids: 100
+        reservations:
+          cpus: "0.05"
+          memory: 64M
+    logging: *prod-logging
+    networks: [edge]
+
+volumes:
+  caddy_data:
+  caddy_config:
+
+networks:
+  attendance:
+    driver: bridge
+  edge:
+    driver: bridge

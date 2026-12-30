@@ -163,6 +163,9 @@ async def _build_rows(db: AsyncSession, offices: list[Office]) -> list[dict]:
             "latitude": office.latitude,
             "longitude": office.longitude,
             "geofence_radius": office.geofence_radius,
+            "geofence_override_enabled": office.geofence_override_enabled,
+            "timezone": office.timezone,
+            "weekly_scheduled_minutes_limit": office.weekly_scheduled_minutes_limit,
             "status": office.status,
             "client_company_id": primary.client_company_id if primary else None,
             "client_name": primary.name if primary else None,
@@ -286,11 +289,15 @@ async def create_site_client(
         organization_id,
         OfficeCreate(
             name=payload.site_name.strip(),
-            code=_generate_code("SITE", payload.site_name),
+            code=payload.code.upper() if payload.code else _generate_code("SITE", payload.site_name),
             address=payload.address,
             latitude=payload.latitude,
             longitude=payload.longitude,
             geofence_radius=payload.geofence_radius,
+            geofence_override_enabled=payload.geofence_override_enabled,
+            timezone=payload.timezone,
+            weekly_scheduled_minutes_limit=payload.weekly_scheduled_minutes_limit,
+            status=payload.status,
             region=payload.region,
             pic_employee_id=payload.pic_employee_id,
         ),
@@ -357,11 +364,15 @@ async def update_site_client(
 
     field_map = {
         "site_name": "name",
+        "code": "code",
         "region": "region",
         "address": "address",
         "latitude": "latitude",
         "longitude": "longitude",
         "geofence_radius": "geofence_radius",
+        "geofence_override_enabled": "geofence_override_enabled",
+        "timezone": "timezone",
+        "weekly_scheduled_minutes_limit": "weekly_scheduled_minutes_limit",
         "pic_employee_id": "pic_employee_id",
     }
     office_data = {
@@ -371,6 +382,8 @@ async def update_site_client(
     }
     if office_data:
         office = await office_service.update(db, ctx, office.id, OfficeUpdate(**office_data), request)
+    if "status" in payload.model_fields_set and payload.status is not None:
+        office = await office_service.update_status(db, ctx, office.id, payload.status, request)
 
     if "service_lines" in payload.model_fields_set and payload.service_lines is not None:
         desired = set(payload.service_lines)

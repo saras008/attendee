@@ -18,6 +18,7 @@ COPY migrations ./migrations
 COPY app ./app
 COPY tests ./tests
 COPY scripts/seed_position_demo_data.py ./scripts/seed_position_demo_data.py
+COPY scripts/provision_security.py ./scripts/provision_security.py
 
 RUN mkdir -p /app/models /app/storage/attendance-evidence && \
     useradd --create-home --uid 10001 appuser && \

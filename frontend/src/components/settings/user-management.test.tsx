@@ -161,3 +161,72 @@ describe("UserManagement", () => {
     await waitFor(() => expect(dialog).not.toBeInTheDocument());
   });
 });
+
+it("requires a reason and sends the decision for the independent recovery only", async () => {
+  const user = userEvent.setup();
+  const request = { id: "a1204123", name: "Personel uji", organization: "Unit A", date: "2026-10-01T00:00:00Z",
+    state: "pending", kind: "recovery", independent: true };
+  vi.mocked(api.get).mockImplementation(async path => path === "/admin/devices"
+    ? { fresh_mfa: true, items: [request, { ...request, id: "a1204124", independent: false }], next_cursor: null } : pagedUsers);
+  vi.mocked(api.post).mockResolvedValue({});
+  renderPage();
+  await user.click(screen.getByRole("button", { name: "Manajemen Perangkat" }));
+  await user.click(await screen.findByRole("button", { name: "Setujui" }));
+  const dialog = within(screen.getByRole("dialog"));
+  const submit = dialog.getByRole("button", { name: "Setujui" });
+  expect(submit).toBeDisabled();
+  await user.type(dialog.getByLabelText("Alasan tindakan"), "Verifikasi selesai");
+  await user.click(submit);
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/admin/device-requests/a1204123/decision",
+    { approve: true, reason: "Verifikasi selesai" }));
+});
+
+it("offers suspension but hides privileged decisions without fresh MFA", async () => {
+  const user = userEvent.setup();
+  vi.mocked(api.get).mockImplementation(async path => path === "/admin/devices"
+    ? { fresh_mfa: false, items: [{ id: "binding", name: "Uji", state: "active", date: "2026-10-01T00:00:00Z" }], next_cursor: null }
+    : pagedUsers);
+  renderPage();
+  await user.click(screen.getByRole("button", { name: "Manajemen Perangkat" }));
+  await user.click(screen.getByRole("button", { name: "Perangkat Aktif" }));
+  expect(await screen.findByRole("button", { name: "Tangguhkan" })).toBeEnabled();
+  expect(screen.queryByRole("button", { name: "Cabut akses" })).not.toBeInTheDocument();
+});
+
+it("requests passkey verification before showing recovery actions on a stale session", async () => {
+  const user = userEvent.setup();
+  const passkeys = await import("@/lib/auth/passkeys");
+  let verified = false;
+  const verify = vi.spyOn(passkeys, "stepUp").mockImplementation(async () => { verified = true; });
+  vi.mocked(api.get).mockImplementation(async path => path === "/admin/devices"
+    ? { fresh_mfa: verified, items: [{ id: "candidate", name: "Uji", state: "pending", kind: "recovery",
+      independent: true, date: "2026-10-01T00:00:00Z" }], next_cursor: null }
+    : pagedUsers);
+  try {
+    renderPage();
+    await user.click(screen.getByRole("button", { name: "Manajemen Perangkat" }));
+    const step = await screen.findByRole("button", { name: "Verifikasi dengan kunci akses" });
+    expect(screen.queryByRole("button", { name: "Setujui" })).not.toBeInTheDocument();
+    await user.click(step);
+    expect(await screen.findByRole("button", { name: "Setujui" })).toBeEnabled();
+    expect(verify).toHaveBeenCalledOnce();
+  } finally {
+    verify.mockRestore();
+  }
+});
+
+it("shows APK risk and distinguishes observation from a blocked request", async () => {
+  const user = userEvent.setup();
+  const event = { name: "Personel uji", organization: "Unit A", date: "2026-10-01T00:00:00Z", operation: "login" };
+  vi.mocked(api.get).mockImplementation(async (path, options) => path === "/admin/devices"
+    ? { items: options?.params?.view === "apk" ? [
+      { ...event, id: "review", state: "review", blocked: false, reasons: ["root_indicators"] },
+      { ...event, id: "denied", state: "high", blocked: true, reasons: ["attested_signer_mismatch"] },
+    ] : [], next_cursor: null } : pagedUsers);
+  renderPage();
+  await user.click(screen.getByRole("button", { name: "Manajemen Perangkat" }));
+  await user.click(screen.getByRole("button", { name: "Keamanan APK" }));
+  expect(await screen.findByText(/Perlu ditinjau.*Indikasi root/)).toBeVisible();
+  expect(screen.getByText(/Risiko tinggi.*Diblokir.*Sertifikat aplikasi berbeda/)).toBeVisible();
+  expect(screen.queryByRole("button", { name: "Cabut akses" })).not.toBeInTheDocument();
+});

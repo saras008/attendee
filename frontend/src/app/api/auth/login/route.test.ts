@@ -42,3 +42,35 @@ it("stores the bound browser identity and forwards it on subsequent login and re
     { refresh_token: tokens.refresh_token, device_id: device?.value },
   ]);
 });
+
+it("uses only the server credential to identify the web BFF", async () => {
+  vi.stubEnv("DEVICE_WEB_BFF_KEY", "server-only-test-value");
+  try {
+    const upstream = vi.fn<typeof fetch>().mockResolvedValue(Response.json({}, { status: 403 }));
+    vi.stubGlobal("fetch", upstream);
+    await POST(new NextRequest("http://localhost/api/auth/login", {
+      method: "POST",
+      headers: { "X-Device-BFF-Key": "untrusted" },
+      body: JSON.stringify({ email: "employee@example.com", password: "test-password" }),
+    }));
+    expect(new Headers(upstream.mock.calls[0][1]?.headers).get("X-Device-BFF-Key")).toBe("server-only-test-value");
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
+
+it("returns only public challenge options and preserves the HttpOnly browser cookie until verification", async () => {
+  const challenge = { action: "authenticate", challenge_id: "ade1331b-6054-4b8b-9154-18f14b17a001",
+    options: { challenge: "synthetic" } };
+  const upstream = vi.fn<typeof fetch>().mockImplementation(async () =>
+    Response.json({ ...challenge, access_token: "must-not-leak", refresh_token: "must-not-leak" }));
+  vi.stubGlobal("fetch", upstream);
+  const response = await POST(new NextRequest("http://localhost/api/auth/login", {
+    method: "POST", body: JSON.stringify({ email: "employee@example.com", password: "test-password" }),
+  }));
+  expect(response.status).toBe(202);
+  expect(await response.json()).toEqual(challenge);
+  expect(response.cookies.getAll().map(c => c.name)).toEqual([DEVICE_COOKIE]);
+  expect(response.cookies.get(DEVICE_COOKIE)?.httpOnly).toBe(true);
+  expect(upstream).toHaveBeenCalledTimes(1);
+});

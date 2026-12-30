@@ -100,6 +100,8 @@ async def board(db: AsyncSession, ctx: TenantContext, office_id: UUID, duty_date
     assignments = []
     for assignment, roster, employee_name in rows:
         area = areas_by_id[assignment.cleaning_area_id]
+        if area.is_priority and office.cleaning_priority_hr_review:
+            details[assignment.id]["inspection_required"] = True
         required = {item["code"] for item in assignment.checklist_snapshot if item.get("required", True)}
         activity = latest.get(assignment.id)
         completed = required.intersection(activity.payload.get("completed_item_codes", [])) if activity else set()
@@ -152,7 +154,7 @@ async def _prepare_roster(
     if area is None or area.status != "active":
         raise NotFoundError("Area aktif tidak ditemukan.")
     if area.is_floor:
-        raise ValidationError("Pilih paket kerja di bawah lantai.")
+        raise ValidationError("Pilih area di lantai ini.")
     office = await _office(db, ctx, area.office_id)
     # Same office lock order as the daily assignment-change flow, followed by
     # the published-week lock shared with matrix publication.
@@ -241,13 +243,13 @@ async def _member_conflicts(db, roster, start, end, *, exclude=None):
             service.package_member_filter(roster.employee_id)),
     ).limit(1))
     if conflict:
-        raise ConflictError("Jam bertumpuk dengan paket atau area lain milik petugas.")
+        raise ConflictError("Jam bertumpuk dengan area lain milik petugas.")
 
 
 def _validate_workers(lead, coworkers):
     ids = [lead, *coworkers]
     if len(ids) != len(set(ids)):
-        raise ValidationError("Petugas dalam satu paket harus berbeda.")
+        raise ValidationError("Petugas dalam satu area harus berbeda.")
     return ids
 
 
@@ -262,7 +264,7 @@ async def assign_from_shift(db, ctx, payload, request, *, require_new=False):
             linked = (await db.scalars(service.package_rosters(existing.id))).all()
             people = (await db.scalars(select(RosterAssignment.employee_id).where(RosterAssignment.id.in_(linked)))).all()
             if set(people) != set(worker_ids):
-                raise ConflictError("Paket sudah dibuat. Gunakan Kelola petugas untuk mengubah anggota.")
+                raise ConflictError("Area sudah dibuat. Gunakan Kelola petugas untuk mengubah anggota.")
         return existing
     if package:
         other = await db.scalar(select(CleaningAreaAssignment.id).join(
@@ -271,7 +273,7 @@ async def assign_from_shift(db, ctx, payload, request, *, require_new=False):
                 CleaningAreaAssignment.status == "active", CleaningAreaAssignment.replaced_at.is_(None),
                 RosterAssignment.duty_date == payload.duty_date, RosterAssignment.shift_id == payload.shift_id).limit(1))
         if other:
-            raise ConflictError("Paket sudah ditugaskan pada shift ini.")
+            raise ConflictError("Area sudah ditugaskan pada shift ini.")
     rosters = [roster]
     for worker_id in payload.coworker_ids:
         _, _, _, member, _, _, _ = await _prepare_roster(db, ctx, payload.model_copy(
@@ -286,7 +288,7 @@ async def assign_from_shift(db, ctx, payload, request, *, require_new=False):
                 .where(CleaningPackageMember.roster_id == member.id, CleaningAreaAssignment.status == "active",
                        CleaningAreaAssignment.planned_start < end, CleaningAreaAssignment.planned_end > start).limit(1))
             if existing_package:
-                raise ConflictError("Jam bertumpuk dengan paket kerja petugas.")
+                raise ConflictError("Jam bertumpuk dengan tugas lain.")
     assignment = await db.scalar(insert(CleaningAreaAssignment).values(
         organization_id=office.organization_id, office_id=office.id, roster_assignment_id=roster.id,
         cleaning_area_id=area.id, planned_start=start, planned_end=end, created_by=ctx.user.id,
@@ -317,15 +319,19 @@ async def change_package_members(db, ctx, assignment_id, payload: ChangePackageM
     await db.refresh(original, with_for_update=True)
     anchor = await db.get(RosterAssignment, original.roster_assignment_id)
     linked = (await db.scalars(service.package_rosters(original.id))).all()
-    if not linked or not anchor.shift_id or original.replaced_at:
-        raise ValidationError("Penugasan ini tidak mendukung perubahan anggota paket.")
+    if not anchor.shift_id or original.replaced_at or original.status != "active":
+        raise ValidationError("Penugasan ini tidak mendukung perubahan petugas.")
+    if not linked:
+        if not payload.coworker_ids or payload.lead_employee_id != anchor.employee_id:
+            raise ValidationError("Pertahankan petugas awal saat menambahkan rekan kerja.")
+        linked = [anchor.id]
     before = set((await db.scalars(select(RosterAssignment.employee_id).where(RosterAssignment.id.in_(linked)))).all())
     if before != set(payload.expected_employee_ids):
-        raise ConflictError("Anggota paket berubah. Muat ulang daftar tugas.")
+        raise ConflictError("Daftar petugas berubah. Muat ulang daftar tugas.")
     if not matrix._admin_scope(ctx):
         allowed = set((await db.scalars(matrix._employee_scope(ctx, office, service_line="cleaning").with_only_columns(Employee.id))).all())
         if not before <= allowed:
-            raise ForbiddenError("Paket berada di luar cakupan tim.")
+            raise ForbiddenError("Area berada di luar cakupan tim.")
     reason = payload.reason.strip()
     if len(reason) < 3:
         raise ValidationError("Isi alasan perubahan.")
@@ -358,7 +364,7 @@ async def change_package_members(db, ctx, assignment_id, payload: ChangePackageM
 async def change_assignment(db, ctx, assignment_id: UUID, payload: ChangeCleaningAssignment, request):
     ctx.assert_read_only()
     if payload.employee_id is not None and await db.scalar(service.package_rosters(assignment_id).limit(1)):
-        raise ValidationError("Untuk paket bersama, gunakan Kelola petugas.")
+        raise ValidationError("Untuk tugas bersama, gunakan Kelola petugas.")
 
     old = await db.get(CleaningAreaAssignment, assignment_id)
     if old is None:

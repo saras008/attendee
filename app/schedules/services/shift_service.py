@@ -9,9 +9,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import ConflictError, ForbiddenError, NotFoundError, ValidationError
 from app.models.entities import (
-    EmployeeShiftAssignment, Shift, ShiftRotation, ShiftRotationAssignment, ShiftRotationItem,
+    AttendanceRecord, BkoAssignment, CleaningWeekPattern, EmployeeDailyShift,
+    EmployeeShiftAssignment, Office, PatrolRouteAssignment, PatrolWeeklyPattern,
+    PatrolWeeklyPatternRevision, RosterAssignment, Shift, ShiftRotation,
+    ShiftRotationAssignment, ShiftRotationItem, ShiftScheduleWeek,
 )
-from app.permissions.context import TenantContext
+from app.permissions.context import SHIFT_TEMPLATE_READ_ROLES, TenantContext
 from app.repositories import base, tenant
 from app.schedules import repositories
 from app.schedules.schemas import (
@@ -39,6 +42,137 @@ def _assert_crosses_midnight(start_time, end_time, crosses_midnight: bool) -> No
         )
 
 
+def _span_minutes(start_time, end_time) -> int:
+    start = start_time.hour * 60 + start_time.minute
+    end = end_time.hour * 60 + end_time.minute
+    return (end - start) % (24 * 60) or 24 * 60
+
+
+def _validate_timing(
+    start_time,
+    end_time,
+    break_duration_minutes: int,
+    grace_period_minutes: int,
+    inherit_grace: bool,
+) -> None:
+    span = _span_minutes(start_time, end_time)
+    if break_duration_minutes >= span:
+        raise ValidationError("Break duration must be shorter than the shift span")
+    if not inherit_grace and grace_period_minutes > span:
+        raise ValidationError("Grace period cannot exceed the shift span")
+
+
+def _assert_shift_read(ctx: TenantContext) -> None:
+    if not (ctx.roles & SHIFT_TEMPLATE_READ_ROLES):
+        raise ForbiddenError("Shift template access is not allowed for this role")
+
+
+def _status_filter(status: str | None) -> set[str] | None:
+    """None defaults to active+inactive (archived hidden); 'all' or a list shows more."""
+    if status is None or not status.strip():
+        return {"active", "inactive"}
+    values = {part.strip().lower() for part in status.split(",") if part.strip()}
+    if not values or values & {"all", "semua"}:
+        return None
+    allowed = {"active", "inactive", "archived"}
+    if not values.issubset(allowed):
+        raise ValidationError("Invalid shift status filter")
+    return values
+
+
+async def assigned_employee_count_for_shift(db: AsyncSession, shift_id: UUID) -> int:
+    today = datetime.now(ZoneInfo("Asia/Jakarta")).date()
+    total = await db.scalar(
+        select(func.count(func.distinct(EmployeeShiftAssignment.employee_id))).where(
+            EmployeeShiftAssignment.shift_id == shift_id,
+            EmployeeShiftAssignment.effective_from <= today,
+            EmployeeShiftAssignment.effective_until >= today,
+        )
+    )
+    return int(total or 0)
+
+
+async def reference_summary(db: AsyncSession, shift: Shift) -> list[dict[str, str | int]]:
+    """Operational records that make a template's timing and code immutable."""
+    shift_id = str(shift.id)
+    organization_id = shift.organization_id
+
+    attendance = int(await db.scalar(
+        select(func.count(AttendanceRecord.id)).where(AttendanceRecord.shift_id == shift.id)
+    ) or 0)
+    schedule = int(await db.scalar(
+        select(func.count(EmployeeDailyShift.id)).where(EmployeeDailyShift.shift_id == shift.id)
+    ) or 0)
+    draft_cells = await db.scalars(
+        select(ShiftScheduleWeek.draft_cells).where(
+            ShiftScheduleWeek.organization_id == organization_id
+        )
+    )
+    for cells in draft_cells:
+        if isinstance(cells, dict):
+            for days in cells.values():
+                if isinstance(days, dict):
+                    schedule += sum(1 for value in days.values() if value and str(value) == shift_id)
+    assignment = int(await db.scalar(
+        select(func.count(EmployeeShiftAssignment.id)).where(
+            EmployeeShiftAssignment.shift_id == shift.id
+        )
+    ) or 0)
+    rotation = int(await db.scalar(
+        select(func.count(ShiftRotationItem.id)).where(ShiftRotationItem.shift_id == shift.id)
+    ) or 0)
+    roster = int(await db.scalar(
+        select(func.count(RosterAssignment.id)).where(RosterAssignment.shift_id == shift.id)
+    ) or 0)
+    bko = int(await db.scalar(
+        select(func.count(BkoAssignment.id)).where(BkoAssignment.shift_id == shift.id)
+    ) or 0)
+    patrol = 0
+    for model in (PatrolRouteAssignment, PatrolWeeklyPattern, PatrolWeeklyPatternRevision):
+        patrol += int(await db.scalar(
+            select(func.count()).select_from(model).where(model.shift_id == shift.id)
+        ) or 0)
+    cleaning = 0
+    patterns = await db.scalars(
+        select(CleaningWeekPattern.items).where(
+            CleaningWeekPattern.organization_id == organization_id
+        )
+    )
+    for items in patterns:
+        if isinstance(items, list):
+            cleaning += sum(
+                1 for rule in items
+                if isinstance(rule, dict) and rule.get("shift_id") and str(rule["shift_id"]) == shift_id
+            )
+    staffing = 0
+    policies = await db.scalars(
+        select(Office.scheduling_policy).where(Office.organization_id == organization_id)
+    )
+    for policy in policies:
+        if isinstance(policy, dict):
+            targets = policy.get("staffing_targets") or []
+            if isinstance(targets, list):
+                staffing += sum(
+                    1 for target in targets
+                    if isinstance(target, dict)
+                    and target.get("shift_id")
+                    and str(target["shift_id"]) == shift_id
+                )
+
+    counts = [
+        ("attendance", attendance),
+        ("schedule", schedule),
+        ("assignment", assignment),
+        ("rotation", rotation),
+        ("roster", roster),
+        ("bko", bko),
+        ("patrol", patrol),
+        ("cleaning", cleaning),
+        ("staffing", staffing),
+    ]
+    return [{"type": name, "count": count} for name, count in counts if count]
+
+
 async def create(
     db: AsyncSession,
     ctx: TenantContext,
@@ -55,6 +189,8 @@ async def create(
     ctx.assert_org_access(org_id)
     ctx.assert_org_manage(org_id)
     ctx.assert_read_only()
+    if payload.status != "active":
+        raise ValidationError("A new shift template must start as active")
 
     code = payload.code.upper()
     duplicate = await db.scalar(
@@ -63,6 +199,14 @@ async def create(
     if duplicate:
         raise ConflictError("Shift code already exists in this organization")
     _assert_crosses_midnight(payload.start_time, payload.end_time, payload.crosses_midnight)
+    inherit_grace = (
+        payload.inherit_grace if "inherit_grace" in payload.model_fields_set
+        else "grace_period_minutes" not in payload.model_fields_set
+    )
+    _validate_timing(
+        payload.start_time, payload.end_time, payload.break_duration_minutes,
+        payload.grace_period_minutes, inherit_grace,
+    )
 
     shift = Shift(
         organization_id=org_id,
@@ -72,6 +216,7 @@ async def create(
         end_time=payload.end_time,
         crosses_midnight=payload.crosses_midnight,
         break_duration_minutes=payload.break_duration_minutes,
+        inherit_grace=inherit_grace,
         grace_period_minutes=payload.grace_period_minutes,
         status=payload.status,
     )
@@ -98,7 +243,10 @@ async def _load(db: AsyncSession, ctx: TenantContext, shift_id: UUID) -> Shift:
 
 
 async def get(db: AsyncSession, ctx: TenantContext, shift_id: UUID) -> Shift:
-    return await _load(db, ctx, shift_id)
+    _assert_shift_read(ctx)
+    shift = await _load(db, ctx, shift_id)
+    shift.references = await reference_summary(db, shift)
+    return shift
 
 
 async def list_items(
@@ -113,14 +261,13 @@ async def list_items(
     sort_by: str = "created_at",
     sort_dir: str = "desc",
 ) -> tuple[list[Shift], int]:
-    stmt = select(Shift)
-    if not ctx.is_super_admin:
-        stmt = stmt.where(Shift.organization_id.in_(ctx.organization_ids))
-    if organization_id:
-        ctx.assert_org_access(organization_id)
-        stmt = stmt.where(Shift.organization_id == organization_id)
-    if status:
-        stmt = stmt.where(Shift.status == status)
+    _assert_shift_read(ctx)
+    scoped_org_id = organization_id or ctx.organization_id
+    ctx.assert_org_access(scoped_org_id)
+    stmt = select(Shift).where(Shift.organization_id == scoped_org_id)
+    statuses = _status_filter(status)
+    if statuses is not None:
+        stmt = stmt.where(Shift.status.in_(statuses))
     if search:
         pattern = f"%{search.lower()}%"
         stmt = stmt.where(
@@ -166,8 +313,16 @@ async def update(
     ctx.assert_read_only()
 
     data = payload.model_dump(exclude_unset=True)
+    if "grace_period_minutes" in data:
+        data.setdefault("inherit_grace", False)
+    if "inherit_grace" in data and data["inherit_grace"] is None:
+        raise ValidationError("inherit_grace must be true or false")
+    for key in ("start_time", "end_time", "crosses_midnight", "break_duration_minutes",
+                "grace_period_minutes", "status", "name", "code"):
+        if key in data and data[key] is None:
+            raise ValidationError(f"{key} cannot be null")
     data.pop("organization_id", None)
-    if "code" in data and data["code"]:
+    if "code" in data:
         data["code"] = data["code"].upper()
     if {"start_time", "end_time", "crosses_midnight"} & data.keys():
         _assert_crosses_midnight(
@@ -175,11 +330,27 @@ async def update(
             data.get("end_time", shift.end_time),
             data.get("crosses_midnight", shift.crosses_midnight),
         )
+    _validate_timing(
+        data.get("start_time", shift.start_time),
+        data.get("end_time", shift.end_time),
+        data.get("break_duration_minutes", shift.break_duration_minutes),
+        data.get("grace_period_minutes", shift.grace_period_minutes),
+        data.get("inherit_grace", shift.inherit_grace),
+    )
+    if "status" in data and data["status"] != shift.status:
+        allowed_transitions = {
+            "active": {"inactive", "archived"},
+            "inactive": {"active", "archived"},
+            "archived": set(),
+        }
+        if data["status"] not in allowed_transitions.get(shift.status, set()):
+            raise ConflictError("Archived shift templates cannot be reactivated")
     changed = {key for key, value in data.items() if getattr(shift, key, None) != value}
-    if changed and await repositories.attendance_count_for_shift(db, shift.id):
-        if not changed <= {"name", "status"}:
+    if changed and not changed <= {"name", "status"}:
+        references = await reference_summary(db, shift)
+        if references:
             raise ConflictError(
-                "Shift is referenced by attendance records; only name and status may change"
+                "Shift template is referenced by operational data; only name and status may change"
             )
     if "code" in data and data["code"] != shift.code:
         duplicate = await db.scalar(

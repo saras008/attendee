@@ -126,11 +126,13 @@ limited to 1–100.
 
 - `POST /api/v1/departments?organization_id=...`
 - `GET /api/v1/departments`
+- `GET /api/v1/departments/overview`
 - `GET /api/v1/departments/{department_id}`
 - `PATCH /api/v1/departments/{department_id}`
 - `PATCH /api/v1/departments/{department_id}/status`
 - `POST /api/v1/positions?organization_id=...`
 - `GET /api/v1/positions`
+- `GET /api/v1/positions/overview`
 - `GET /api/v1/positions/{position_id}`
 - `PATCH /api/v1/positions/{position_id}`
 - `PATCH /api/v1/positions/{position_id}/status`

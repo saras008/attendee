@@ -12,12 +12,17 @@ NON_NULLABLE_UPDATE_FIELDS = ("site_name", "latitude", "longitude", "geofence_ra
 
 class SiteClientCreate(BaseModel):
     site_name: str = Field(min_length=1, max_length=150)
+    code: str | None = Field(default=None, min_length=1, max_length=50, pattern="^[A-Z0-9_-]+$")
     client_name: str | None = Field(default=None, max_length=150)
     region: str | None = Field(default=None, max_length=50)
     address: str | None = Field(default=None, max_length=2000)
     latitude: float = Field(ge=-90, le=90)
     longitude: float = Field(ge=-180, le=180)
     geofence_radius: int = Field(default=100, ge=25, le=500)
+    geofence_override_enabled: bool = False
+    timezone: str = Field(default="Asia/Jakarta", max_length=60)
+    weekly_scheduled_minutes_limit: int = Field(default=0, ge=0, le=10080)
+    status: str = Field(default="active", pattern="^(active|inactive)$")
     pic_employee_id: UUID | None = None
     service_line: ServiceLine | None = None
     service_lines: list[ServiceLine] = Field(default_factory=list)
@@ -32,6 +37,11 @@ class SiteClientCreate(BaseModel):
         if not cleaned:
             raise ValueError("must not be blank")
         return cleaned
+
+    @field_validator("code", mode="before")
+    @classmethod
+    def uppercase_code(cls, value: object) -> object:
+        return value.upper() if isinstance(value, str) else value
 
     @field_validator("client_name")
     @classmethod
@@ -51,11 +61,16 @@ class SiteClientCreate(BaseModel):
 
 class SiteClientUpdate(BaseModel):
     site_name: str | None = Field(default=None, min_length=1, max_length=150)
+    code: str | None = Field(default=None, min_length=1, max_length=50, pattern="^[A-Z0-9_-]+$")
     region: str | None = Field(default=None, max_length=50)
     address: str | None = Field(default=None, max_length=2000)
     latitude: float | None = Field(default=None, ge=-90, le=90)
     longitude: float | None = Field(default=None, ge=-180, le=180)
     geofence_radius: int | None = Field(default=None, ge=25, le=500)
+    geofence_override_enabled: bool | None = None
+    timezone: str | None = Field(default=None, max_length=60)
+    weekly_scheduled_minutes_limit: int | None = Field(default=None, ge=0, le=10080)
+    status: str | None = Field(default=None, pattern="^(active|inactive)$")
     pic_employee_id: UUID | None = None
     client_name: str | None = None
     service_line: ServiceLine | None = None
@@ -64,6 +79,11 @@ class SiteClientUpdate(BaseModel):
     contract_start_date: date | None = None
     contract_end_date: date | None = None
     contract_active: bool | None = None
+
+    @field_validator("code", mode="before")
+    @classmethod
+    def uppercase_code(cls, value: object) -> object:
+        return value.upper() if isinstance(value, str) else value
 
     @model_validator(mode="after")
     def reject_null_required_fields(self) -> "SiteClientUpdate":
@@ -86,6 +106,9 @@ class SiteClientRow(BaseModel):
     latitude: float
     longitude: float
     geofence_radius: int
+    geofence_override_enabled: bool
+    timezone: str
+    weekly_scheduled_minutes_limit: int
     status: str
     client_company_id: UUID | None
     client_name: str | None

@@ -18,7 +18,7 @@ export interface EntityOption {
 
 interface EntitySelectProps {
   value: string;
-  valueLabel?: string;
+  valueLabel?: string | null;
   onChange: (value: string) => void;
   options?: EntityOption[];
   endpoint?: string;

@@ -92,6 +92,8 @@ def _is_rejection_reason(reason: str | None, policy: dict[str, Any] | None) -> b
 
 def _resolve_grace(window: WorkWindow, policy: dict[str, Any] | None) -> int:
     """Prefer an explicit policy override, then the resolved schedule value."""
+    if policy and policy.get("policy_versions"):
+        return max(0, policy.get("shift_grace_minutes", policy["grace_period_minutes"]))
     explicit = _int_value(policy, "grace_minutes")
     if explicit is not None and explicit > 0:
         return explicit
@@ -136,6 +138,8 @@ def calculate(
     breaks: list[tuple[datetime, datetime]] | None = None,
     policy: dict[str, Any] | None = None,
     non_work_reason: str | None = None,
+    roster_assigned: bool = False,
+    prior_work_minutes: int = 0,
 ) -> CalculationResult:
     """Calculate attendance minutes and status from resolved evidence.
 
@@ -155,6 +159,7 @@ def calculate(
     core_start = _utc(window.core_start)
     core_end = _utc(window.core_end)
     grace = _resolve_grace(window, policy)
+    versioned = bool(policy and policy.get("policy_versions"))
 
     break_minutes = _sum_breaks(breaks, policy)
     elapsed = _minutes(check_out_utc - check_in_utc) if check_in_utc and check_out_utc else 0
@@ -168,9 +173,9 @@ def calculate(
         if window.kind == "flexible" and late_anchor is None:
             late_anchor = scheduled_start
         if check_in_utc is not None and late_anchor is not None:
-            late_minutes = _minutes(
-                check_in_utc - late_anchor - timedelta(minutes=grace)
-            )
+            delay = _minutes(check_in_utc - late_anchor)
+            if delay > grace:
+                late_minutes = delay if versioned else delay - grace
 
         if check_out_utc is not None:
             if window.kind == "flexible":
@@ -185,14 +190,28 @@ def calculate(
                         _MAX_DAILY_MINUTES, max(0, required - actual_work_minutes)
                     )
             elif scheduled_end is not None:
+                early_grace = (_int_value(policy, "early_checkout_grace_minutes") or 0) if versioned else grace
                 early_departure_minutes = min(
                     _MAX_DAILY_MINUTES,
-                    _minutes(scheduled_end - timedelta(minutes=grace) - check_out_utc),
+                    _minutes(scheduled_end - timedelta(minutes=early_grace) - check_out_utc),
                 )
 
         if _bool_value(policy, "overtime_enabled") and check_out_utc is not None:
             minimum = max(0, _int_value(policy, "overtime_minimum_minutes") or 0)
-            if window.kind == "flexible":
+            if versioned:
+                extra = 0
+                if window.kind == "flexible" and window.required_minutes > 0:
+                    extra = max(0, actual_work_minutes - window.required_minutes)
+                elif scheduled_end and check_in_utc:
+                    # Late arrival and time actually worked after shift end are independent.
+                    anchor = max(scheduled_end, check_in_utc)
+                    extra_breaks = sum(
+                        _minutes(min(_utc(end), check_out_utc) - max(_utc(start), anchor))
+                        for start, end in (breaks or []) if start and end
+                    )
+                    extra = max(0, _minutes(check_out_utc - anchor) - extra_breaks)
+                overtime_minutes = extra if extra >= minimum else 0
+            elif window.kind == "flexible":
                 overtime_minutes = max(
                     0, actual_work_minutes - max(0, window.required_minutes) - minimum
                 )
@@ -202,9 +221,10 @@ def calculate(
                 )
             maximum_daily = _int_value(policy, "maximum_daily_work_minutes")
             if maximum_daily is not None and maximum_daily > 0:
-                overtime_minutes = min(
-                    overtime_minutes, max(0, maximum_daily - max(0, window.required_minutes))
-                )
+                used = max(0, window.required_minutes)
+                if versioned:
+                    used = prior_work_minutes + actual_work_minutes - overtime_minutes
+                overtime_minutes = min(overtime_minutes, max(0, maximum_daily - used))
             overtime_minutes = min(overtime_minutes, actual_work_minutes)
 
     codes: list[str] = []
@@ -212,7 +232,7 @@ def calculate(
         codes.append(_REASON_CODES.get(reason, "schedule_mismatch"))
 
     rejected = _is_rejection_reason(reason, policy)
-    unassigned = window.schedule_id is None and window.shift_id is None
+    unassigned = not roster_assigned and window.schedule_id is None and window.shift_id is None
     mismatch = not any(
         (
             scheduled_start, scheduled_end, core_start, core_end,

@@ -7,6 +7,7 @@ from app.schemas.common import ORMModel
 
 
 class DeviceBindingResponse(ORMModel):
+    verified: bool = False
     id: UUID
     user_id: UUID
     device_platform: str | None

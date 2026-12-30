@@ -1,3 +1,4 @@
+from zoneinfo import ZoneInfo
 import json
 from collections import defaultdict
 from datetime import date, datetime, timedelta, timezone
@@ -23,7 +24,7 @@ from app.models.entities import (
     BiometricTemplate, Employee, EmployeeOffice, FaceEnrollmentSession, GuardCheckpoint,
     LeaveAbsence, Office, Organization, PatrolScan, RefreshToken, Role,
     RosterAssignment, RosterPost, Shift, ShiftRotation, ShiftRotationAssignment, ShiftRotationItem,
-    SosEvent, User, UserDevice, UserRole, WorkSchedule,
+    SosEvent, PersonalBinding, User, UserDevice, UserRole, WorkSchedule,
 )
 from app.permissions.context import (
     AUDITOR, BIOMETRIC_AUDIT_ROLES, BIOMETRIC_DETAIL_ROLES, BIOMETRIC_READ_ROLES,
@@ -32,6 +33,7 @@ from app.permissions.context import (
     POSITION_METRICS_ROLES, POSITION_READ_ROLES, SQUAD_LEADER, SUPER_ADMIN,
     SUPERVISOR, TenantContext,
 )
+from app.phase6.report_modes import allowed_report_modes, monitoring_source, report_permissions
 from app.repositories.base import paginate
 from app.repositories.tenant import primary_office_id
 from app.services import employee_account_service
@@ -121,6 +123,13 @@ def scoped_employee_ids(ctx: TenantContext):
     return select(Employee.id).where(literal(False))
 
 
+def report_employee_ids(ctx: TenantContext):
+    employees = scoped_employee_ids(ctx)
+    if SQUAD_LEADER in ctx.roles and not report_permissions(ctx)["reports.personal_detail"]:
+        return employees.where(Employee.manager_id == ctx.employee_id if ctx.employee_id else literal(False))
+    return employees
+
+
 def accessible_organization_ids(ctx: TenantContext) -> list[UUID] | None:
     if ctx.is_super_admin:
         return None
@@ -146,7 +155,7 @@ async def permissions_payload(db: AsyncSession, ctx: TenantContext) -> dict[str,
         "employees.write": bool(roles & MANAGEMENT_ROLES),
         "employees.import": bool({SUPER_ADMIN, HR_ADMIN} & roles),
         "accounts.manage": bool({SUPER_ADMIN, HR_ADMIN} & roles),
-        "reports.read": bool(roles & {SUPER_ADMIN, HR_ADMIN, OFFICE_ADMIN, SUPERVISOR, AUDITOR}),
+        **report_permissions(ctx),
         "audit.read": bool({SUPER_ADMIN, AUDITOR} & roles),
         "client_portal.read": bool(roles & {SUPER_ADMIN, HR_ADMIN, OFFICE_ADMIN, AUDITOR, BUJP_ADMIN, CLIENT_VIEWER}),
         "users.read": bool({SUPER_ADMIN, HR_ADMIN} & roles),
@@ -196,6 +205,8 @@ async def permissions_payload(db: AsyncSession, ctx: TenantContext) -> dict[str,
         "service_type": service_type,
         "biometric_enabled": get_settings().biometric_enabled,
         "permissions": permissions,
+        "reports_modes": allowed_report_modes(ctx),
+        "reports_monitoring_source": monitoring_source(ctx),
     }
 
 
@@ -214,6 +225,7 @@ async def _dashboard_expected_counts(
     date_from: date,
     date_to: date,
     employee_ids: list[UUID] | None = None,
+    office_ids: set[UUID] | None = None,
 ) -> dict[date, dict[str, int]]:
     """Compute expected/leave/absent counts per day, respecting holidays, weekends, approved leave.
     Does not treat missing check-in as absent on non-working/leave days. Only active employees."""
@@ -229,6 +241,8 @@ async def _dashboard_expected_counts(
         emp_stmt = emp_stmt.where(Employee.id.in_(employee_ids))
     else:
         emp_stmt = emp_stmt.where(Employee.id.in_(scoped_employee_ids(ctx)))
+    if office_ids is not None:
+        emp_stmt = emp_stmt.where(EmployeeOffice.office_id.in_(office_ids))
     emp_rows = (await db.execute(emp_stmt)).all()
     if not emp_rows:
         return {}
@@ -276,6 +290,7 @@ async def _dashboard_expected_counts(
             AttendanceRecord.attendance_status,
         ).where(
             AttendanceRecord.employee_id.in_(emp_ids),
+            AttendanceRecord.office_id.in_(office_ids) if office_ids is not None else literal(True),
             AttendanceRecord.attendance_date >= date_from,
             AttendanceRecord.attendance_date <= date_to,
             AttendanceRecord.attendance_status.notin_(["rejected", "cancelled"]),
@@ -1823,9 +1838,74 @@ async def report_payload(
     employee_id: UUID | None = None,
     attendance_status: str | None = None,
     approval_status: str | None = None,
+    include_detail: bool = False,
+    selected_people: set[UUID] | None = None,
+    selected_sites: set[UUID] | None = None,
 ) -> dict[str, Any]:
     if organization_id and not ctx.can_access_organization(organization_id):
         raise ForbiddenError("Cross-organization access is not allowed")
+    if office_id and not ctx.is_client_viewer:
+        office = await db.get(Office, office_id)
+        if office is None or office.deleted_at is not None or not ctx.can_access_office(
+            office.organization_id, office_id
+        ):
+            raise ForbiddenError("Office is outside your scope")
+    if department_id:
+        department = await db.get(Department, department_id)
+        if (
+            department is None
+            or department.deleted_at is not None
+            or not ctx.can_access_organization(department.organization_id)
+        ):
+            raise ForbiddenError("Department is outside your scope")
+    if employee_id:
+        scoped = await db.scalars(
+            report_employee_ids(ctx).where(Employee.id == employee_id)
+        )
+        if scoped.first() is None:
+            raise ForbiddenError("Employee is outside your scope")
+
+    office_ids = {office_id} if office_id else None
+    if not ctx.is_super_admin and not ctx.roles & {HR_ADMIN, AUDITOR} and ctx.roles & {
+        OFFICE_ADMIN, BUJP_ADMIN, SQUAD_LEADER, KORLAP,
+    }:
+        allowed = ctx.office_ids or ctx.employee_office_ids
+        office_ids = allowed if office_ids is None else office_ids & allowed
+
+    if selected_sites is not None:
+        office_ids = selected_sites if office_ids is None else office_ids & selected_sites
+    record_scope = AttendanceRecord.employee_id.in_(report_employee_ids(ctx))
+    if selected_people is not None:
+        record_scope = and_(record_scope, AttendanceRecord.employee_id.in_(selected_people))
+    if ctx.is_client_viewer:
+        from app.client_portal.service import _client_contract_scope
+        today = datetime.now(ZoneInfo("Asia/Jakarta")).date()
+        company, scope = await _client_contract_scope(db, ctx, today=today)
+        if office_id and office_id not in scope:
+            raise ForbiddenError("Lokasi di luar kontrak")
+        office_ids = {office_id} if office_id else set(scope)
+        # Only records linked to an assignment in the contracted service and period.
+        record_scope = select(RosterAssignment.id).join(
+            ClientServiceContract, and_(
+                ClientServiceContract.office_id == RosterAssignment.office_id,
+                ClientServiceContract.service_line == RosterAssignment.service_line,
+                ClientServiceContract.organization_id == RosterAssignment.organization_id,
+            ),
+        ).where(
+            RosterAssignment.attendance_record_id == AttendanceRecord.id,
+            RosterAssignment.status.in_(("assigned", "checked_in", "checked_out", "completed")),
+            or_(*(and_(RosterAssignment.office_id == office, RosterAssignment.service_line.in_(lines))
+                  for office, lines in scope.items())),
+            RosterAssignment.employee_id == AttendanceRecord.employee_id,
+            RosterAssignment.office_id == AttendanceRecord.office_id,
+            RosterAssignment.duty_date == AttendanceRecord.attendance_date,
+            AttendanceRecord.organization_id == ctx.organization_id,
+            RosterAssignment.organization_id == ctx.organization_id,
+            ClientServiceContract.client_company_id == company.id,
+            ClientServiceContract.status == "active",
+            ClientServiceContract.start_date <= AttendanceRecord.attendance_date,
+            or_(ClientServiceContract.end_date.is_(None), ClientServiceContract.end_date >= today),
+        ).exists()
 
     if group_by == "day":
         key_col = func.to_char(AttendanceRecord.attendance_date, "YYYY-MM-DD")
@@ -1854,7 +1934,7 @@ async def report_payload(
         .outerjoin(Department, Department.id == Employee.department_id)
         .outerjoin(Office, Office.id == AttendanceRecord.office_id)
         .where(
-            AttendanceRecord.employee_id.in_(scoped_employee_ids(ctx)),
+            record_scope,
             AttendanceRecord.attendance_date >= date_from,
             AttendanceRecord.attendance_date <= date_to,
         )
@@ -1863,8 +1943,8 @@ async def report_payload(
     )
     if organization_id:
         stmt = stmt.where(AttendanceRecord.organization_id == organization_id)
-    if office_id:
-        stmt = stmt.where(AttendanceRecord.office_id == office_id)
+    if office_ids is not None:
+        stmt = stmt.where(AttendanceRecord.office_id.in_(office_ids))
     if department_id:
         stmt = stmt.where(Employee.department_id == department_id)
     if employee_id:
@@ -1881,10 +1961,13 @@ async def report_payload(
         "late_minutes_total",
     ]
     report_rows = []
-    summary: dict[str, int | float] = {key: 0 for key in metric_keys}
+    summary: dict[str, int | float | None] = {key: 0 for key in metric_keys}
     for row in rows:
         metrics = {key: int(row[key] or 0) for key in metric_keys}
-        for key in metric_keys:
+        if ctx.is_client_viewer:
+            metrics = {key: value for key, value in metrics.items()
+                       if key in {"total", "present", "late", "pending_review"}}
+        for key in metrics:
             summary[key] = (summary[key] or 0) + metrics[key]
         report_rows.append(
             {
@@ -1893,20 +1976,40 @@ async def report_payload(
                 "metrics": {
                     **metrics,
                     "average_late_minutes": round(
-                        metrics["late_minutes_total"] / metrics["total"], 1
-                    ) if metrics["total"] else 0,
+                        metrics.get("late_minutes_total", 0) / metrics["late"], 1
+                    ) if metrics["late"] else 0,
                 },
             }
         )
     summary["average_late_minutes"] = round(
-        summary["late_minutes_total"] / summary["total"], 1
-    ) if summary["total"] else 0
+        summary["late_minutes_total"] / summary["late"], 1
+    ) if summary["late"] else 0
+
+    for row in report_rows:
+        values = row["metrics"]
+        values["total_present"] = values["present"] + values["late"]
+    summary["total_present"] = summary["present"] + summary["late"]
+    summary["punctuality_rate"] = (
+        round(100 * summary["present"] / summary["total_present"], 1) if summary["total_present"] else None
+    )
+    if ctx.is_client_viewer:
+        keys = {"total", "total_present", "present", "late", "pending_review"}
+        for row in report_rows:
+            row["metrics"] = {k: v for k, v in row["metrics"].items() if k in keys}
+        return {
+            "group_by": group_by, "date_from": date_from, "date_to": date_to, "rows": report_rows,
+            "summary": {k: v for k, v in summary.items() if k in keys or k == "punctuality_rate"},
+            "metric_definitions": {"total": "Catatan tertaut ke penugasan dalam kontrak aktif"},
+            "generated_at": datetime.now(timezone.utc), "aggregate_only": True,
+        }
 
     expected_employee_stmt = select(Employee.id).where(
-        Employee.id.in_(scoped_employee_ids(ctx)),
+        Employee.id.in_(report_employee_ids(ctx)),
         Employee.status == "active",
         Employee.employment_status == "active",
     )
+    if selected_people is not None:
+        expected_employee_stmt = expected_employee_stmt.where(Employee.id.in_(selected_people))
     if organization_id:
         expected_employee_stmt = expected_employee_stmt.where(
             Employee.organization_id == organization_id
@@ -1926,37 +2029,49 @@ async def report_payload(
         )
     if employee_id:
         expected_employee_stmt = expected_employee_stmt.where(Employee.id == employee_id)
-    expected_employee_ids = list(
-        (await db.scalars(expected_employee_stmt.distinct())).all()
+    from app.phase6.summary_roster import roster_coverage
+
+    locations = select(Office.id).where(Office.deleted_at.is_(None))
+    if organization_id:
+        locations = locations.where(Office.organization_id == organization_id)
+    if not ctx.is_super_admin:
+        locations = locations.where(Office.organization_id.in_(ctx.organization_ids))
+    if office_ids is not None:
+        locations = locations.where(Office.id.in_(office_ids))
+    assignments = [] if include_detail and report_permissions(ctx)["reports.personal_detail"] else None
+    coverage, _, _, _ = await roster_coverage(
+        db, expected_employee_stmt, set((await db.scalars(locations)).all()),
+        date_from, date_to, datetime.now(ZoneInfo("Asia/Jakarta")), None, include_calendar=True, detail_rows=assignments,
     )
-    expected_counts = await _dashboard_expected_counts(
-        db,
-        ctx,
-        date_from=date_from,
-        date_to=date_to,
-        employee_ids=expected_employee_ids,
-    )
-    summary["expected"] = sum(day["expected"] for day in expected_counts.values())
-    summary["absent"] = sum(day["absent"] for day in expected_counts.values())
-    summary["on_leave"] = sum(day["on_leave"] for day in expected_counts.values())
-    summary["pending_review"] = sum(
-        day["pending_review"] for day in expected_counts.values()
-    )
+    summary["on_leave"] = sum(day["on_leave"] for day in coverage.values())
+    summary["expected"] = sum(day["scheduled"] for day in coverage.values()) - summary["on_leave"]
+    summary["absent"] = sum(day["absent"] for day in coverage.values())
+    attended = sum(day["present"] for day in coverage.values())
     summary["attendance_rate"] = (
-        round(
-            (summary["present"] + summary["late"]) / summary["expected"] * 100,
-            1,
-        )
-        if summary["expected"]
-        else 0.0
+        round(100 * attended / summary["expected"], 1)
+        if summary["expected"] and not attendance_status and not approval_status else None
     )
+    detail = None
+    if assignments is not None:
+        from app.phase6.report_detail import personal_views
+        detail = await personal_views(db, stmt, assignments, date_from, date_to,
+                                      bool(attendance_status or approval_status))
+        if not report_permissions(ctx)["reports.payroll"]:
+            for entry in detail["entries"]:
+                entry.pop("payroll", None)
     return {
+        "detail": detail,
         "group_by": group_by,
         "date_from": date_from,
         "date_to": date_to,
         "rows": report_rows,
         "summary": summary,
-        "metric_definitions": DASHBOARD_METRIC_DEFINITIONS,
+        "metric_definitions": {
+            "attendance_rate": "Penugasan hadir dibagi kewajiban dari shift atau kalender tetap setelah izin disetujui. Tidak dihitung saat status difilter.",
+            "total_present": "Tepat waktu ditambah terlambat.",
+            "punctuality_rate": "Tepat waktu dibagi total hadir.",
+            "average_late_minutes": "Total menit terlambat dibagi kejadian terlambat.",
+        },
         "generated_at": datetime.now(timezone.utc),
     }
 
@@ -2384,9 +2499,14 @@ async def list_users(
 ) -> tuple[list[dict[str, Any]], int]:
     if not {SUPER_ADMIN, HR_ADMIN} & ctx.roles:
         raise ForbiddenError("User management access required")
-    active_device = select(UserDevice.id).where(
+    legacy_device = select(UserDevice.id).where(
         UserDevice.user_id == User.id, UserDevice.organization_id == User.organization_id, UserDevice.status == "active",
     ).exists()
+    verified_device = select(PersonalBinding.id).where(
+        PersonalBinding.user_id == User.id, PersonalBinding.organization_id == User.organization_id,
+        PersonalBinding.state == "active",
+    ).exists()
+    active_device = case((User.binding_migrated_at.is_(None), legacy_device), else_=verified_device)
     employee_match = select(Employee.id).where(
         Employee.user_id == User.id, Employee.organization_id == User.organization_id, Employee.deleted_at.is_(None),
     )

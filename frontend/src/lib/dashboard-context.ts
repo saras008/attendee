@@ -139,3 +139,86 @@ export function withDashboardContext(href: string, filters: DashboardFilters): s
   context.set("from", "dashboard");
   return `${path}${separator}${context.toString()}${hash ? `#${hash}` : ""}`;
 }
+
+export interface SummaryFilters {
+  organization: string;
+  service: string;
+  office: string;
+  date: string;
+  days: "7" | "30";
+}
+
+const SUMMARY_STORAGE_KEY = "smart-attendance:summary-filters:v1";
+const SUMMARY_CHANGE_EVENT = "smart-attendance:summary-filters";
+
+function defaultSummaryFilters(): SummaryFilters {
+  return { organization: "", service: "", office: "", date: "", days: "7" };
+}
+
+function summarySnapshot(): string {
+  if (typeof window === "undefined") return JSON.stringify(defaultSummaryFilters());
+  const stored = safeParse(window.localStorage.getItem(SUMMARY_STORAGE_KEY));
+  const params = new URLSearchParams(window.location.search);
+  const days = params.get("days");
+  return JSON.stringify({
+    ...defaultSummaryFilters(),
+    ...stored,
+    ...(params.has("organization_id") ? { organization: params.get("organization_id") ?? "" } : {}),
+    ...(params.has("service_line") ? { service: params.get("service_line") ?? "" } : {}),
+    ...(params.has("office_id") ? { office: params.get("office_id") ?? "" } : {}),
+    ...(params.has("target_date") ? { date: params.get("target_date") ?? "" } : {}),
+    ...(days === "7" || days === "30" ? { days } : {}),
+  });
+}
+
+function subscribeSummary(listener: () => void) {
+  window.addEventListener(SUMMARY_CHANGE_EVENT, listener);
+  window.addEventListener("popstate", listener);
+  return () => {
+    window.removeEventListener(SUMMARY_CHANGE_EVENT, listener);
+    window.removeEventListener("popstate", listener);
+  };
+}
+
+export function summaryQuery(filters: SummaryFilters): Record<string, string> {
+  return {
+    organization_id: filters.organization,
+    service_line: filters.service,
+    office_id: filters.office,
+    target_date: filters.date,
+    days: filters.days,
+  };
+}
+
+export function useSummaryFilters() {
+  const snapshot = useSyncExternalStore(
+    subscribeSummary,
+    summarySnapshot,
+    () => JSON.stringify(defaultSummaryFilters()),
+  );
+  const filters = JSON.parse(snapshot) as SummaryFilters;
+
+  function update(next: Partial<SummaryFilters>) {
+    const merged = { ...filters, ...next };
+    window.localStorage.setItem(SUMMARY_STORAGE_KEY, JSON.stringify(merged));
+    const url = new URL(window.location.href);
+    for (const [key, value] of Object.entries(summaryQuery(merged))) {
+      if (value) url.searchParams.set(key, value);
+      else url.searchParams.delete(key);
+    }
+    window.history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`);
+    window.dispatchEvent(new Event(SUMMARY_CHANGE_EVENT));
+  }
+
+  return {
+    ...filters,
+    update,
+    reset() {
+      window.localStorage.removeItem(SUMMARY_STORAGE_KEY);
+      const url = new URL(window.location.href);
+      for (const key of Object.keys(summaryQuery(defaultSummaryFilters()))) url.searchParams.delete(key);
+      window.history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`);
+      window.dispatchEvent(new Event(SUMMARY_CHANGE_EVENT));
+    },
+  };
+}

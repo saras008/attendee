@@ -13,6 +13,7 @@ from app.services._utils import snapshot
 from app.services.audit_service import log_audit
 
 MODEL_BY_RESOURCE = {"department": Department, "position": Position}
+LABEL_BY_RESOURCE = {"department": "Divisi", "position": "Jabatan"}
 
 
 async def create_item(
@@ -94,7 +95,7 @@ async def list_items(
 async def update_item(
     db: AsyncSession, ctx: TenantContext, resource_type: str, item_id: UUID,
     *, name: str | None, code: str | None, description: str | None,
-    request: Request | None = None,
+    description_provided: bool = False, request: Request | None = None,
 ):
     item = await get_item(db, ctx, resource_type, item_id)
     ctx.assert_org_manage(item.organization_id)
@@ -102,7 +103,7 @@ async def update_item(
     before = snapshot(item)
     if name is not None:
         item.name = name
-    if description is not None:
+    if description_provided:
         item.description = description
     if code is not None:
         code = code.upper()
@@ -148,7 +149,9 @@ async def update_status(
         )
         if in_use:
             item.status = before["status"]
-            raise ConflictError(f"{resource_type.title()} still used by employees cannot be deactivated")
+            raise ConflictError(
+                f"{LABEL_BY_RESOURCE[resource_type]} masih digunakan oleh karyawan sehingga tidak dapat dinonaktifkan"
+            )
     after = snapshot(item)
     await db.flush()
     await db.refresh(item)

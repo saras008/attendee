@@ -71,7 +71,11 @@ enforced only when the cleanup job below is scheduled and storage deletion succe
   manager; do not commit `.env`, print secrets to logs, or reuse keys across environments.
 - Compose requires database and Redis credentials and defaults API publishing to loopback. Its
   built-in S3 credentials are local-development-only; the config generator rejects them in
-  production. Set `API_BIND_ADDRESS=0.0.0.0` only for an intentional, firewalled deployment.
+  production. For production, layer `docker-compose.prod.yml` on `docker-compose.yml`: it removes
+  all host ports for PostgreSQL, Redis, API, and web, terminates HTTPS at Caddy (`docker/caddy/Caddyfile`),
+  forces `APP_ENV=production`, Secure cookies, read-only app containers, and resource limits.
+  Follow `docs/PRODUCTION_DEPLOYMENT.md` for the manual first deployment. Set
+  `API_BIND_ADDRESS=0.0.0.0` only for an intentional, firewalled deployment.
 - The local PostgreSQL and Redis host ports default to `15432` and `16379` to avoid common local
   service conflicts. Override them with `POSTGRES_HOST_PORT` and `REDIS_HOST_PORT` when needed;
   container-to-container connections continue to use ports `5432` and `6379`.

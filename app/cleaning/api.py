@@ -106,6 +106,7 @@ async def _assignment_responses(
 
 @router.get("/areas", response_model=list[CleaningAreaResponse])
 async def list_areas(
+    include_inactive: bool = False,
     office_id: UUID | None = Query(default=None),
     ctx: TenantContext = Depends(get_tenant_context),
     db: AsyncSession = Depends(get_db),
@@ -114,7 +115,7 @@ async def list_areas(
         office = await service._get_office(db, ctx, office_id)
         await standards.activate_due(db, office)
         await db.commit()
-    return await service.list_areas(db, ctx, office_id=office_id)
+    return await service.list_areas(db, ctx, office_id=office_id, include_inactive=include_inactive)
 
 
 @router.get("/activities/{activity_id}/photo", response_class=FileResponse)

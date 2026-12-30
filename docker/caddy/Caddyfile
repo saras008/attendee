@@ -1,0 +1,20 @@
+# Used by docker-compose.prod.yml. APP_URL must be the public https:// origin.
+{$APP_URL} {
+	encode zstd gzip
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		X-Frame-Options "DENY"
+		Permissions-Policy "camera=(self), geolocation=(self), microphone=()"
+	}
+
+	# Caddy forwards X-Forwarded-Proto/Host by default (used by the BFF CSRF check).
+	reverse_proxy web:3000
+
+	log {
+		output stdout
+		format json
+	}
+}

@@ -8,7 +8,7 @@ from app.attendance.repositories import add_exception, get_event_by_client_id, g
 from app.attendance.schemas import CheckInRequest, EvidenceBase, SyncBatchRequest, SyncItem, SyncItemResult
 from app.attendance.services.attendance_engine import check_in, check_out
 from app.attendance.services.audit import log_attendance_audit
-from app.attendance.services.policy import resolve_policy
+from app.attendance.services.policy import employee_policy
 from app.biometrics.services._common import hash_secret, require_self_employee, utcnow
 from app.biometrics.services.pipeline import FaceProcessingPipeline
 from app.core.config import get_settings
@@ -30,6 +30,10 @@ def _as_evidence(item: SyncItem) -> EvidenceBase:
         longitude=item.longitude,
         gps_accuracy_meters=item.gps_accuracy_meters,
         device_timestamp=item.device_timestamp,
+        gps_captured_at=item.gps_captured_at,
+        is_mock_location=item.is_mock_location,
+        time_exception_reason=item.time_exception_reason,
+        selfie_frame=item.selfie_frame,
         idempotency_key=item.idempotency_key,
         biometric_evidence=item.biometric_evidence,
         client_event_id=item.client_event_id,
@@ -141,9 +145,15 @@ async def sync_batch(
                 rejection = "stale_offline_event"
             elif session.created_at and item.device_timestamp < session.created_at - max_skew:
                 rejection = "altered_device_timestamp"
+            elif session.policy_snapshot:
+                rules = session.policy_snapshot
+                if not rules.get("allow_offline_submission"):
+                    rejection = "offline_submission_disabled"
+                elif server_now - item.device_timestamp > timedelta(minutes=rules["offline_window_minutes"]):
+                    rejection = "stale_offline_event"
             else:
-                policy = await resolve_policy(
-                    db, organization_id=ctx.organization_id, office_id=session.office_id,
+                policy = await employee_policy(
+                    db, employee=employee, office_id=session.office_id,
                     on_date=item.device_timestamp.astimezone(ZoneInfo(organization.timezone)).date(),
                     now=server_now,
                 )

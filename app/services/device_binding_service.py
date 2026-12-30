@@ -9,6 +9,7 @@ from app.core.config import get_settings
 from app.core.exceptions import ForbiddenError, ValidationError
 from app.models.entities import RefreshToken, User, UserDevice
 from app.services.audit_service import log_audit
+from app.services.personal_bindings import lock_owner
 
 
 def hash_device_id(device_id: str) -> str:
@@ -105,6 +106,9 @@ async def reset_device_binding(
     actor_user_id: UUID,
     reason: str,
 ) -> None:
+    user = await lock_owner(db, user)
+    if user.binding_migrated_at is not None:
+        raise ForbiddenError("Verified bindings require device recovery")
     now = _now()
     active = await get_active_device(db, user.id)
     if active is not None:

@@ -67,6 +67,7 @@
 @source "../components/ui/input.tsx";
 @source "../components/ui/label.tsx";
 @source "../components/ui/select.tsx";
+@source "../components/ui/sheet.tsx";
 @source "../components/ui/switch.tsx";
 @source "../components/ui/table.tsx";
 @source "../components/ui/tabs.tsx";

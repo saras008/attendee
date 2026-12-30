@@ -4,6 +4,16 @@
 
 Target desain berikut disepakati pada 21 Desember 2026. Implementasi masih perlu diverifikasi terhadap target ini.
 
+> **Status tab Ringkasan (24 Desember 2026):** Keputusan putaran 1–3 telah diimplementasikan pada `/dashboard` dan `GET /api/v1/admin/dashboard/summary`: perhitungan domain di backend (lihat [ADR 0002](adr/0002-denominator-pemenuhan-shift-berjalan.md)), agregasi `minimum_people` per shift/tujuan dengan fallback shift terjadwal dan izin yang tidak mengurangi kebutuhan, waktu lokasi per `Office.timezone` termasuk penanda perbedaan tanggal bertugas, 8 KPI (4 utama + 4 pendukung), blok peringatan dari sinyal yang tersedia (termasuk toleransi check-in dan aktivitas ditolak), status akhir hari untuk tanggal historis, peta dan tabel lokasi, filter persisten di URL/`localStorage`, pembaruan bertingkat 30/60/300 detik melalui `sections`, paginasi `roster_rows`, pembatasan peringatan, dan penyembunyian nama petugas tanpa `employees.read`. Fixture e2e telah diselaraskan. Keputusan putaran 4–6 masih menjadi target desain.
+>
+> **Status navigasi Lokasi operasional (24 Desember 2026):** Entri **Lokasi operasional** dan **Site & Client** disatukan menjadi satu entri **Lokasi operasional** di grup Organisasi (`/offices`) dengan cakupan `offices.read` + `super_admin`/`hr_admin`/`office_admin`/`auditor`; `/site-client` di-redirect ke `/offices`. Satu form mengelola field lokasi, klien, dan kontrak layanan via `/api/v1/site-clients`, dengan status lokasi dan status kontrak yang independen. Istilah **Klien** dan **Kontrak layanan** dicatat di [GLOSSARY.md](../GLOSSARY.md).
+>
+> **Status kontrak Kehadiran & Shift (28 Desember 2026):** [ADR 0013](adr/0013-kontrak-tampilan-kehadiran-dan-shift.md) telah diimplementasikan pada tampilan `/attendance/live` dan `GET /api/v1/admin/dashboard/summary`: satu tampilan dengan blok **Shift berjalan** dari ringkasan dan tabel **Catatan absensi** dari `/attendance/records`, label "Live Attendance" dipensiunkan, tabel bersifat hanya baca dengan rujukan ke alur persetujuan terpisah, status verifikasi ringkas dihitung backend, `belum_check_in` mencakup seluruh shift berjalan tanpa catatan masuk dengan subset `belum_check_in_melewati_toleransi`, alokasi slot memerhatikan `destination_id`, filter `office_id` membatasi detail lokasi/peringatan, dan sinyal SOS/patroli/cleaning berada di luar kontrak ini (`unavailable_signals: []`).
+>
+> **Status tab Divisi & Jabatan (28 Desember 2026):** Halaman `/structure` memakai satu entri navigasi dengan tab `?tab=departments|positions`, kartu data master, pencarian nama/kode, filter status, paginasi server, dialog buat/edit, dan perubahan status aktif/nonaktif; `departments.read` atau `positions.read` membuka halaman ini, sementara penulisan tetap `departments.write`/`positions.write` untuk Super Admin dan HR. Usulan putaran 3–6 di bawah (menu `Divisi` dan `Jabatan` terpisah, tabel TanStack, side-panel edit, ekspor, aksi massal, dan konfirmasi hapus) tetap menjadi **target desain/backlog**, bukan perilaku saat ini. Istilah **Organisasi**, **Divisi**, dan **Jabatan** dicatat di [GLOSSARY.md](../GLOSSARY.md).
+>
+> **Status tab Template shift (28 Desember 2026):** [ADR 0018](adr/0018-template-shift-dan-penguncian-referensi.md) telah diimplementasikan pada `/shift-templates` dan `/api/v1/admin/shifts` tanpa entitas atau tabel baru. `Shift` menjadi **Template shift** milik satu organisasi: daftar dibatasi satu organisasi terpilih (pemilih muncul bila pengguna berwenang atas lebih dari satu organisasi; Super Admin memakai organisasi sesi utama), pencarian/filter status/pengurutan/paginasi ditangani server, peran baca yang diizinkan dapat mengakses tanpa kontrol tulis, dan `employee`/`client_viewer` ditolak. Tampilan memakai tabel desktop dan kartu ponsel tanpa metrik jumlah karyawan; buat/duplikat memakai dialog, ubah memakai panel samping, arsip memerlukan konfirmasi, formulir kotor meminta konfirmasi, dan pilihan toleransi eksplisit antara mengikuti kebijakan absensi atau toleransi khusus. Backend menegakkan siklus hidup `active` ↔ `inactive` → `archived` (terminal), validasi kode/jam/istirahat/toleransi, serta penguncian kode, jam, istirahat, dan toleransi saat template dirujuk data operasional (hanya nama dan status yang dapat berubah, ditampilkan lewat ringkasan referensi di `GET /api/v1/admin/shifts/{id}`). Istilah **Template shift** dicatat di [GLOSSARY.md](../GLOSSARY.md).
+
 1. Sesuaikan ringkasan dengan tugas pengguna. Super Admin memantau organisasi yang dapat diakses, HR Admin menangani kehadiran dan pengajuan, Operations Manager memantau pemenuhan dan kinerja lokasi, Supervisor atau Danru memantau anggota dan shift berjalan, dan klien melihat kinerja sesuai kontrak. Profil ini tidak menambah hak akses. Server tetap menentukan cakupan data dan tindakan. [Portal klien](CLIENT_PORTAL.md) tetap hanya baca.
 2. Dalam 10 detik pertama, pengguna operasional harus dapat menemukan lokasi yang kekurangan personel, masalah kehadiran, dan tindakan berikutnya.
 3. Utamakan [pemenuhan shift](../GLOSSARY.md). Tampilkan kehadiran terhadap karyawan aktif sebagai indikator terpisah. Bedakan hari libur, shift yang belum mulai, dan ketidakhadiran.
@@ -42,14 +52,14 @@ Disepakati pada 21 Desember 2026. Susunan ini mencakup usulan modul baru. Perset
 | Dashboard | Ringkasan, Live Monitoring, Alerts |
 | Organisasi | Perusahaan, Lokasi, Divisi, Jabatan |
 | Karyawan | Data Karyawan, Penempatan, Biometrik |
-| Kehadiran | Live Attendance, Riwayat, Koreksi, Kebijakan |
+| Kehadiran | Shift berjalan & Catatan absensi ([ADR 0013](adr/0013-kontrak-tampilan-kehadiran-dan-shift.md)), Riwayat, Koreksi, Kebijakan |
 | Penjadwalan | Jadwal Shift, Template Shift, Roster, BKO |
 | Pengajuan | Izin, Sakit, Cuti, Lembur, Persetujuan |
 | Security | Pos Jaga, Rute, Checkpoint, Patroli, Insiden |
 | Cleaning Service | Area, Penugasan, Checklist, Inspeksi |
 | Manpower | Penugasan, Monitoring, Penggantian |
 | Klien & Kontrak | Data Klien, Kontrak, Portal Klien |
-| Laporan | Kehadiran, Operasional, Performa, Ekspor |
+| Laporan | Monitoring Operasional, Rekap, Tata kelola |
 | Administrasi | Pengguna, Hak Akses, Pengumuman, Audit |
 | Pengaturan | Sistem, Penyimpanan, Kesehatan Sistem |
 
@@ -98,6 +108,8 @@ Disepakati pada 21 Desember 2026. Ini adalah alur sasaran. Kewenangan BKO yang b
 ## Keputusan desain putaran 6
 
 Disepakati pada 21 Desember 2026. Ini merupakan kebutuhan pelaporan. Belum ada pengiriman atau penjadwalan yang diaktifkan.
+
+Status desain menurut ADR 0003–0005 dan [spesifikasi tampilan Laporan](laporan-web.md). Rekap sudah mendukung CSV. Excel, PDF dan cetak masuk rencana bertahap. PNG, pengiriman terjadwal dan pembuat laporan khusus belum dijadwalkan. Daftar di bawah merekam kebutuhan awal. Untuk butir 44, ADR 0005 menetapkan bulan kalender sebagai bawaan organisasi. Siklus 26–25 tetap menjadi pilihan konfigurasi.
 
 38. Sediakan ringkasan Direksi dan Manajemen sesuai lingkup akses. Tampilkan jumlah personel, status aktif, personel masuk dan keluar, kehadiran, keterlambatan, alpa, pemenuhan, kekurangan, BKO, kepatuhan patroli, insiden, penyelesaian cleaning, inspeksi, klien, lokasi, kontrak aktif dan mendekati akhir, peringkat, tren dan lokasi bermasalah.
 39. Satukan laporan dalam satu katalog sesuai izin. Cakup kehadiran harian, mingguan, bulanan dan per personel, disiplin termasuk pulang awal, shift, roster, libur, BKO, pengajuan hingga realisasi lembur, patroli, checkpoint, insiden, SOS, checklist, aktivitas cleaning, inspeksi, penempatan dan pemenuhan manpower, turnover, mutasi, masa kerja, perbandingan lokasi, laporan kontrak klien serta audit pengguna dan perubahan data.

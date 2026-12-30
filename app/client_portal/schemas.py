@@ -91,6 +91,7 @@ class ClientPortalSummary(BaseModel):
 
 
 class ClientPortalServiceMetrics(BaseModel):
+    coverage_pct: float | None = None
     service_line: ServiceLine
     scheduled_count: int = 0
     on_duty_count: int = 0

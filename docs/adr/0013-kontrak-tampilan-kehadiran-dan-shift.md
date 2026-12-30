@@ -1,0 +1,16 @@
+# Satukan kontrak tampilan Kehadiran & Shift pada satu sumber KPI
+
+Tampilan **Live Attendance** (`/attendance/live`) sebelumnya mengambil ringkasan dari `/attendance/overview` dan `/attendance/records`, sementara `/dashboard` memakai `/admin/dashboard/summary`. Keduanya menghasilkan dua definisi "hadir" dan tiga definisi "belum check-in" pada data yang sama, memakai label bahasa Inggris yang bertentangan dengan [GLOSSARY.md](../GLOSSARY.md), serta menampilkan kolom "Verifikasi" berisi placeholder. Kami memutuskan satu tampilan **Kehadiran & Shift** dengan blok KPI **Shift berjalan** dan tabel **Catatan absensi**, yang menjadikan `GET /api/v1/admin/dashboard/summary` satu-satunya sumber perhitungan KPI dan `/attendance/records` hanya sumber tabel rincian; label "Live Attendance" dipensiunkan (URL lama dipertahankan sebagai alias), dan semua perhitungan tetap di backend sesuai ADR `0002` dan `0004`.
+
+Keputusan turunannya: **Pemenuhan shift berjalan** menjadi KPI utama, terpisah dari *Total hadir / Tingkat kehadiran* dan *Kehadiran terhadap karyawan aktif*; **Belum check-in** mencakup seluruh petugas shift berjalan tanpa catatan masuk, dengan himpunan bagian **Belum check-in melewati toleransi** yang terlabel jelas, dan keduanya bukan **Alpa**; alokasi slot memperhatikan `destination_id` sesuai ADR `0002`; label **shift berjalan** hanya untuk kondisi terkini sedangkan tanggal lampau memakai `final_day` berlabel tanggal; status verifikasi dihitung backend sebagai enum ringkas tanpa skor kemiripan, versi model, atau bukti mentah; filter cakupan bersama memengaruhi kedua sumber, sedangkan filter khusus tabel hanya menyaring tabel; tabel bersifat hanya baca dengan rujukan ke alur persetujuan terpisah; cakupan pengguna berasal dari `TenantContext` dan `client_viewer` tetap pada portal kontrak (ADR `0003`); penyegaran tetap 30 detik dengan waktu pembaruan dan zona waktu lokal lokasi.
+
+## Considered Options
+
+- Mempertahankan `/attendance/overview` sebagai sumber ringkasan halaman ini agar tidak mengubah angka yang sudah dikenal pengguna — ditolak karena mempertahankan dua definisi "hadir" yang saling bertentangan dengan ADR `0002` dan `0004`.
+- Menamai halaman ini **Monitoring Operasional** — ditolak karena istilah itu mengacu pada mode **Laporan** (`/reports?mode=monitoring`), bukan daftar **Catatan absensi**.
+- Menyertakan sinyal SOS, patroli, cleaning, dan klasifikasi *BKO pengganti* vs *BKO tambahan* dalam kontrak ini — ditolak karena integrasi backendnya masih terpisah; placeholder statis `unavailable_signals` dihapus agar tidak menampilkan pemantauan yang tidak ada.
+- Menempatkan tombol persetujuan di dalam tabel pemantauan — ditolak karena persetujuan dan koreksi merupakan alur terpisah berwenang dan tercatat audit.
+
+## Consequences
+
+Perubahan angka KPI merupakan perubahan definisi, bukan koreksi bug, seperti yang dicatat ADR `0002`. Implementasi memerlukan penambahan status verifikasi dan penyesuaian `belum_check_in`, alokasi slot per tujuan, pembatasan `office_id` pada `site_details`/`running`/peringatan, serta batas waktu `recent_activity` per zona waktu lokasi di backend, diikuti pembaruan label UI, [GLOSSARY.md](../GLOSSARY.md), [web-dashboard.md](../web-dashboard.md), dan [PHASE6.md](PHASE6.md). Sinyal SOS, patroli, cleaning, dan klasifikasi BKO tetap menjadi integrasi tersendiri.

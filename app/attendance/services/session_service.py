@@ -2,20 +2,23 @@ import secrets
 from datetime import datetime, timedelta
 from uuid import UUID, uuid4
 
-from sqlalchemy import update
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from zoneinfo import ZoneInfo
 
-from app.attendance.repositories import get_attendance_session, get_open_record, require_accessible_office, resolve_check_in_office
-from app.attendance.schemas import AttendanceSessionCreate
+from app.attendance.repositories import (
+    get_attendance_session, get_open_record, require_accessible_office, resolve_check_in_assignment,
+)
+from app.attendance.schemas import AttendanceSessionCreate, SessionPolicy
+from app.attendance.services.attendance_engine import attendance_limits, policy_window, time_exception
 from app.attendance.services.audit import log_attendance_audit
-from app.attendance.services.policy import resolve_policy
+from app.attendance.services.policy import decision_policy
 from app.biometrics.services import biometric_verification
 from app.biometrics.services._common import hash_secret, utcnow
 from app.biometrics.services.pipeline import FaceProcessingPipeline
 from app.core.config import get_settings
 from app.core.exceptions import ConflictError, NotFoundError
-from app.models.entities import AttendanceSession, Organization
+from app.models.entities import AttendanceSession, BiometricVerificationAttempt, Office, Organization
 from app.permissions.context import TenantContext
 from app.biometrics.services._common import require_self_employee
 from app.biometrics.services.face_liveness import CHALLENGES
@@ -36,17 +39,48 @@ async def create_session(
     if organization is None:
         raise RuntimeError("Organization not found")
     local_date = server_now.astimezone(ZoneInfo(organization.timezone)).date()
+    active = duty = None
     if payload.event_type == "check_in":
-        office_id = await resolve_check_in_office(db, ctx, employee.id, local_date, server_now, payload.office_id)
+        office_id, duty = await resolve_check_in_assignment(
+            db, ctx, employee.id, local_date, server_now, payload.office_id
+        )
     else:
         active = await get_open_record(db, ctx.organization_id, employee.id, on_date=local_date)
         if active and payload.office_id and payload.office_id != active.office_id:
             raise ConflictError("Gunakan lokasi absen masuk untuk absen pulang.")
-        office_id = await require_accessible_office(db, ctx, employee.id, active.office_id if active else payload.office_id)
-    policy = await resolve_policy(
-        db, organization_id=employee.organization_id, office_id=office_id, on_date=local_date,
-        now=server_now,
+        office_id = await require_accessible_office(
+            db, ctx, employee.id, active.office_id if active else payload.office_id,
+            duty_id=active.roster_assignment_id if active else None,
+        )
+    office = await db.get(Office, office_id)
+    workday = (active.attendance_date if active else None) or (
+        duty.duty_date if duty else server_now.astimezone(ZoneInfo(office.timezone)).date()
     )
+    policy = await decision_policy(db, employee, office, workday, server_now, record=active, duty=duty)
+    summary = None
+    if policy.values.get("policy_versions"):
+        # Derive the display from the same duty and shift as the validation engine.
+        # Keep the issued snapshot untouched for the submission integrity check.
+        rules = dict(policy.values)
+        window = await policy_window(db, employee, office, workday, server_now, duty, active, rules)
+        start = window.window_start if window.kind == "flexible" else window.scheduled_start
+        end = window.window_end if window.kind == "flexible" else window.scheduled_end
+        first, last, closing = attendance_limits(window, rules)
+        zone = ZoneInfo(office.timezone)
+        summary = SessionPolicy(
+            name=rules["name"], office=office.name, workday=workday, assignment_id=rules.get("assignment_id"),
+            start=start.astimezone(zone) if start else None,
+            end=end.astimezone(zone) if end else None,
+            timezone=office.timezone,
+            radius_meters=rules["geofence_radius_meters"] if rules["geofence_required"] else None,
+            grace_minutes=rules.get("shift_grace_minutes", rules["grace_period_minutes"]),
+            biometric_required=rules["biometric_required"], allow_offline=rules["allow_offline_submission"],
+            offline_minutes=rules["offline_window_minutes"],
+            needs_time_reason=bool(time_exception(window, payload.event_type, server_now, rules)),
+            earliest_entry=first.astimezone(zone) if first else None,
+            latest_entry=last.astimezone(zone) if last else None,
+            latest_exit=closing.astimezone(zone) if closing else None,
+        )
     token = secrets.token_urlsafe(32)
     bio_session_id = None
     bio_token = ""
@@ -54,8 +88,19 @@ async def create_session(
     challenge_type = ""
     instruction = ""
     challenge_expires_at = server_now + timedelta(seconds=settings.attendance_session_ttl_seconds)
-    biometric_required = bool(policy.biometric_required and settings.biometric_enabled)
+    biometric_required = bool(policy.values["biometric_required"])
     if biometric_required:
+        if not settings.biometric_enabled or pipeline is None:
+            raise ConflictError("Layanan verifikasi wajah tidak tersedia.")
+        if policy.values.get("policy_versions"):
+            attempt = BiometricVerificationAttempt
+            recent = list(await db.scalars(select(attempt.verification_status).where(
+                attempt.organization_id == employee.organization_id,
+                attempt.employee_id == employee.id,
+                attempt.created_at > server_now - timedelta(minutes=5),
+            ).order_by(attempt.created_at.desc()).limit(3)))
+            if recent == ["rejected"] * 3:
+                raise ConflictError("Verifikasi gagal tiga kali. Coba lagi nanti atau hubungi supervisor.")
         bio_session, bio_token, nonce = await biometric_verification.create_session(db, ctx, pipeline)
         bio_session_id = bio_session.id
         challenge_type = bio_session.challenge_type or ""
@@ -80,7 +125,8 @@ async def create_session(
         organization_id=employee.organization_id,
         employee_id=employee.id,
         office_id=office_id,
-        policy_id=policy.id,
+        policy_id=policy.policy_id,
+        policy_snapshot=policy.as_dict() if policy.values.get("policy_versions") else None,
         event_type=payload.event_type,
         status="issued",
         session_token_hash=hash_secret(token),
@@ -99,6 +145,9 @@ async def create_session(
         metadata={"event_type": payload.event_type, "biometric_required": biometric_required},
     )
     return session, {
+        "policy": summary,
+        "requires_selfie": bool(session.policy_snapshot and not biometric_required),
+        "requires_gps_capture": bool(session.policy_snapshot and policy.values["geofence_required"]),
         "session_token": token,
         "verification_session_id": bio_session_id,
         "verification_session_token": bio_token,

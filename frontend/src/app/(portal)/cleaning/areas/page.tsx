@@ -1,11 +1,12 @@
 "use client";
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { BrushCleaning, CheckCircle2, Layers3, Plus, Trash2 } from "lucide-react";
+import { BrushCleaning, CheckCircle2, Plus, Trash2 } from "lucide-react";
 import { useMemo, useState } from "react";
 
 import { EmployeePicker, OfficePicker } from "@/components/shared/entity-pickers";
 import { PageHeader } from "@/components/shared/page-header";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
@@ -71,8 +72,6 @@ type AreaForm = {
   code: string;
   name: string;
   floor_label: string;
-  parent_area_id: string;
-  is_floor: boolean;
   workers_required: number;
   inspection_required: boolean;
   instruction: string;
@@ -95,8 +94,6 @@ const EMPTY_AREA: AreaForm = {
   code: "",
   name: "",
   floor_label: "",
-  parent_area_id: "",
-  is_floor: false,
   workers_required: 1,
   inspection_required: false,
   instruction: "",
@@ -130,7 +127,9 @@ export default function CleaningAreasPage() {
   const [standardOffice, setStandardOffice] = useState("");
   const [focus, setFocus] = useState<BoardFocus | null>(null);
   const [tab, setTab] = useState<string | null>(null);
-  const currentTab = tab ?? (!canManage && canPlan ? "shift" : "areas");
+  const currentTab = tab ?? (!canManage && canPlan ? "assignments" : "areas");
+  const [detail, setDetail] = useState<CleaningArea | null>(null);
+  const [tool, setTool] = useState<"Template Area" | "Standar & Versi" | "Pola Mingguan" | null>(null);
   const [editingArea, setEditingArea] = useState<CleaningArea | null>(null);
   const [areaDialogOpen, setAreaDialogOpen] = useState(false);
   const [areaForm, setAreaForm] = useState<AreaForm>(EMPTY_AREA);
@@ -144,13 +143,13 @@ export default function CleaningAreasPage() {
   });
   const areasQuery = useQuery({
     enabled: !client.trim() || Boolean(officeId),
-    queryKey: ["cleaning", "areas", officeId],
+    queryKey: ["cleaning", "areas", officeId, canManage],
     queryFn: () => api.get<CleaningArea[]>(endpoints.cleaning.areas, {
-      params: officeId ? { office_id: officeId } : undefined,
+      params: { office_id: officeId || undefined, include_inactive: canManage },
     }),
   });
   const assignmentsQuery = useQuery({
-    enabled: !client.trim() || Boolean(officeId),
+    enabled: !canPlan && (!client.trim() || Boolean(officeId)),
     queryKey: ["cleaning", "area-assignments", officeId, dutyDate],
     queryFn: () => api.get<CleaningAreaAssignment[]>(endpoints.cleaning.areaAssignments, {
       params: { office_id: officeId || undefined, duty_date: dutyDate || undefined },
@@ -181,9 +180,16 @@ export default function CleaningAreasPage() {
 
   const invalidate = () => {
     void queryClient.invalidateQueries({ queryKey: ["cleaning", "areas"] });
+    void queryClient.invalidateQueries({ queryKey: ["cleaning", "shift-board"] });
     void queryClient.invalidateQueries({ queryKey: ["cleaning", "area-assignments"] });
   };
-
+  const toggleArea = useMutation({
+    mutationFn: (area: CleaningArea) => api.patch(endpoints.cleaning.areas + "/" + area.id, {
+      ...area, expected_checklist_version: area.checklist_version, status: area.status === "active" ? "inactive" : "active",
+    }),
+    onSuccess: invalidate,
+    onError: (error: Error) => toast({ title: "Status area gagal diubah", description: error.message, variant: "error" }),
+  });
   const createArea = useMutation({
     mutationFn: (payload: {
       office_id: string;
@@ -249,9 +255,21 @@ export default function CleaningAreasPage() {
   );
 
   const selectedRoster = rosterAssignments.find((item) => item.id === assignmentForm.roster_assignment_id);
-  const visibleAreas = (areasQuery.data ?? []).filter((area) => {
+  const allAreas = areasQuery.data ?? [];
+  const floorName = (area: CleaningArea) => allAreas.find(row => row.id === area.parent_area_id)?.name || area.floor_label || "";
+  const floorOptions = (rows: CleaningArea[]) => Array.from(new Set(rows.map(row => row.is_floor ? row.name : floorName(row)).filter(Boolean))).sort();
+  const floors = floorOptions(allAreas);
+  const otherSite = useQuery({
+    queryKey: ["cleaning", "areas", areaForm.office_id, false],
+    enabled: areaDialogOpen && !!areaForm.office_id && !!officeId && areaForm.office_id !== officeId,
+    queryFn: () => api.get<CleaningArea[]>(endpoints.cleaning.areas, { params: {office_id: areaForm.office_id} }),
+  });
+  const formAreas = officeId && areaForm.office_id !== officeId ? otherSite.data ?? [] :
+    allAreas.filter(row => row.office_id === areaForm.office_id);
+  const formFloors = floorOptions(formAreas);
+  const visibleAreas = allAreas.filter((area) => {
     const query = areaSearch.trim().toLocaleLowerCase("id");
-    return (!floor || area.id === floor || area.parent_area_id === floor) && [area.name, area.code, area.floor_label ?? "", officeName(area.office_id)]
+    return !area.is_floor && (!floor || floorName(area) === floor) && [area.name, area.code, floorName(area), officeName(area.office_id)]
       .some((value) => value.toLocaleLowerCase("id").includes(query));
   });
 
@@ -272,12 +290,11 @@ export default function CleaningAreasPage() {
     setAreaDialogOpen(true);
   }
 
-  function editArea(area: CleaningArea) {
-    setEditingArea(area);
+  function editArea(area: CleaningArea, duplicate = false) {
+    setEditingArea(duplicate ? null : area);
     setFormError(null);
     setAreaForm({
-      office_id: area.office_id, code: area.code, name: area.name, floor_label: area.floor_label ?? "",
-      parent_area_id: area.parent_area_id ?? "", is_floor: area.is_floor ?? false,
+      office_id: area.office_id, code: duplicate ? "" : area.code, name: area.name, floor_label: floorName(area),
       workers_required: area.workers_required ?? 1, inspection_required: area.inspection_required ?? false,
       instruction: area.instruction ?? "", is_priority: area.is_priority ?? false, items: area.checklist_items.map((item) => ({ ...item })),
     });
@@ -295,44 +312,43 @@ export default function CleaningAreasPage() {
 
   function openAssignmentDialog() {
     setFormError(null);
-    setAssignmentForm({ ...EMPTY_ASSIGNMENT, cleaning_area_id: areasQuery.data?.find((area) => !area.is_floor && !area.parent_area_id && !area.inspection_required && (area.workers_required ?? 1) === 1)?.id ?? "" });
+    setAssignmentForm({ ...EMPTY_ASSIGNMENT, cleaning_area_id: areasQuery.data?.find((area) => area.status === "active" && !area.is_floor && !area.parent_area_id && !area.inspection_required && (area.workers_required ?? 1) === 1)?.id ?? "" });
     setAssignmentDialogOpen(true);
   }
 
   function submitArea() {
-    const code = areaForm.code.trim();
+    const code = areaForm.code || crypto.randomUUID();
     const name = areaForm.name.trim();
-    if (!areaForm.office_id || !code || !name) {
+    if (!areaForm.office_id || !name) {
+      setFormError("Lokasi dan nama area wajib diisi.");
+
       setFormError("Site, kode, dan nama area wajib diisi.");
       return;
     }
-    const items = (areaForm.is_floor ? [] : areaForm.items)
-      .map((item) => ({ ...item, code: item.code.trim(), label: item.label.trim() }))
-      .filter((item) => item.code || item.label);
-    if (items.some((item) => !item.code || !item.label)) {
-      setFormError("Setiap baris checklist harus memiliki kode dan label.");
+    const items = areaForm.items.filter(item => item.label.trim()).map(item => ({
+      ...item, code: item.code || crypto.randomUUID(), label: item.label.trim(),
+    }));
+    if (!items.length) {
+      setFormError("Tambahkan minimal satu tugas checklist.");
       return;
+
     }
-    if (!areaForm.is_floor && (!Number.isInteger(areaForm.workers_required) || areaForm.workers_required < 1 || areaForm.workers_required > 20)) {
+    if (!Number.isInteger(areaForm.workers_required) || areaForm.workers_required < 1 || areaForm.workers_required > 20) {
       setFormError("Jumlah petugas harus antara 1 dan 20.");
       return;
     }
-    const codes = items.map((item) => item.code);
-    if (new Set(codes).size !== codes.length) {
-      setFormError("Kode checklist tidak boleh duplikat.");
-      return;
-    }
+    const parent = formAreas.find(row => row.is_floor && row.name.toLowerCase() === areaForm.floor_label.trim().toLowerCase());
+
     createArea.mutate({
       office_id: areaForm.office_id,
       code,
       name,
       floor_label: areaForm.floor_label.trim() || null,
       instruction: areaForm.instruction.trim() || null,
-      checklist_items: areaForm.is_floor ? [] : items,
-      ...(areaForm.is_floor || areaForm.parent_area_id || editingArea?.parent_area_id || areaForm.workers_required !== 1 || areaForm.inspection_required || editingArea ? {
-        parent_area_id: areaForm.parent_area_id || null, is_floor: areaForm.is_floor,
-        workers_required: areaForm.workers_required, inspection_required: areaForm.inspection_required,
-      } : {}),
+      checklist_items: items,
+      parent_area_id: parent?.id ?? null, is_floor: false,
+      workers_required: areaForm.workers_required, inspection_required: areaForm.inspection_required,
+
       is_priority: areaForm.is_priority,
     });
   }
@@ -369,21 +385,9 @@ export default function CleaningAreasPage() {
   return (
     <div className="flex flex-col gap-5">
       <PageHeader
-        title="Kebersihan — Area"
+        title="Kebersihan"
         description="Kelola checklist per area dan bagikan pekerjaan kepada petugas yang sudah terjadwal."
       />
-
-      {(currentTab === "areas" || currentTab === "assignments") && (
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <CleaningSiteFilter client={client} setClient={setClient}
-            site={officeId} setSite={(value) => { setOfficeId(value); setFloor(""); }} />
-          {canManage && currentTab === "areas" && (
-            <Button className="bg-blue-700 hover:bg-blue-800" onClick={openAreaDialog}>
-              <Plus aria-hidden="true" /> Buat Area
-            </Button>
-          )}
-        </div>
-      )}
 
       {!canManage && !canPlan ? (
         <EmptyState
@@ -395,39 +399,40 @@ export default function CleaningAreasPage() {
 
       <Tabs value={currentTab} onValueChange={setTab} className="gap-5">
         <TabsList className="gap-2 border-slate-200 pb-2 [&>button]:rounded-lg [&>button]:border-0 [&>button]:px-4 [&>button[aria-selected=true]]:bg-indigo-100 [&>button[aria-selected=true]]:font-semibold [&>button[aria-selected=true]]:text-indigo-900">
-          {canPlan && <TabsTrigger value="shift">Shift Ini</TabsTrigger>}
-          {canPlan && <TabsTrigger value="patterns">Pola Mingguan</TabsTrigger>}
-          {canReviewPolicy && <TabsTrigger value="templates">Template Area</TabsTrigger>}
-          {canPlan && <TabsTrigger value="standards">Standar & versi</TabsTrigger>}
-          {canReviewPolicy && <TabsTrigger value="oversight">Ringkasan HR</TabsTrigger>}
-          <TabsTrigger value="areas">Area & Checklist</TabsTrigger>
-          <TabsTrigger value="assignments">Penugasan Area</TabsTrigger>
+          <TabsTrigger value="areas">Area</TabsTrigger>
+          <TabsTrigger value="assignments">Penugasan</TabsTrigger>
+          {canPlan && <TabsTrigger value="monitoring">Monitoring</TabsTrigger>}
         </TabsList>
-
-        {canPlan && <TabsContent value="patterns"><WeekPatterns initialOffice={officeId} /></TabsContent>}
-        {canPlan && <TabsContent value="standards"><StandardManagement key={standardOffice || officeId} initialOffice={standardOffice || officeId} canPublish={canReviewPolicy} /></TabsContent>}
-        {canReviewPolicy && <TabsContent value="templates"><AreaTemplates initialOffice={officeId} /></TabsContent>}
-        {canPlan && <TabsContent value="shift">
-          <CleaningShiftBoard key={focus ? JSON.stringify(focus) : officeId}
-            initialOffice={focus?.office ?? officeId} focus={focus} canApprove={canReviewPolicy} />
+        {canPlan && <TabsContent value="monitoring" className="space-y-5">
+          <CleaningShiftBoard monitoring key={JSON.stringify(focus)} initialOffice={focus?.office ?? officeId} focus={focus} canApprove={canReviewPolicy} />
+          {canReviewPolicy && <HrOversight openStandards={(office) => { setStandardOffice(office); setTab("areas"); setTool("Standar & Versi"); }} openBoard={(selection) => {
+            setFocus(selection);
+            window.scrollTo({ top: 0, behavior: "smooth" });
+          }} />}
         </TabsContent>}
-        {canReviewPolicy && <TabsContent value="oversight"><HrOversight openStandards={(office) => { setStandardOffice(office); setTab("standards"); }} openBoard={(selection) => {
-          setFocus(selection);
-          setTab("shift");
-        }} /></TabsContent>}
 
-        <TabsContent value="areas">
-          <Select aria-label="Filter lantai" className="mb-3 max-w-56" value={floor} onChange={(event) => setFloor(event.target.value)}>
-            <option value="">Semua lantai</option>{areasQuery.data?.filter((item) => item.is_floor).map((item) =>
-              <option key={item.id} value={item.id}>{item.name}</option>)}
-          </Select>
-
+        <TabsContent value="areas" className="space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <CleaningSiteFilter client={client} setClient={setClient}
+              site={officeId} setSite={(value) => { setOfficeId(value); setFloor(""); }} />
+            <div className="flex flex-wrap gap-2">
+              {canReviewPolicy && <Button variant="outline" onClick={() => setTool("Template Area")}>Template Area</Button>}
+              {canPlan && <Button variant="outline" onClick={() => { setStandardOffice(""); setTool("Standar & Versi"); }}>Standar & Versi</Button>}
+              {canManage && <Button className="bg-blue-700 hover:bg-blue-800" onClick={openAreaDialog}>
+                <Plus aria-hidden="true" /> Tambah Area
+              </Button>}
+            </div>
+          </div>
           <Card className="border-slate-200 bg-white shadow-sm">
             <CardContent className="p-5">
-              <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+              <div className="mb-4 flex flex-wrap items-center gap-3">
                 <Input aria-label="Cari area" placeholder="Cari nama, kode, lantai, atau lokasi"
                   value={areaSearch} onChange={(event) => setAreaSearch(event.target.value)} className="max-w-sm" />
-                <span className="text-sm text-muted-foreground">{visibleAreas.length} area</span>
+                <Select aria-label="Filter lantai" className="max-w-56" value={floor} onChange={(event) => setFloor(event.target.value)}>
+                  <option value="">Semua lantai</option>
+                  {floors.map(name => <option key={name}>{name}</option>)}
+                </Select>
+                <span className="ml-auto text-sm text-muted-foreground">{visibleAreas.length} area</span>
               </div>
               {client.trim() && !officeId ? <p className="text-sm text-muted-foreground">Pilih site klien untuk melihat area dan checklist.</p> : areasQuery.isError ? (
                 <Alert variant="destructive">Daftar area gagal dimuat. <Button variant="outline" size="sm" onClick={() => areasQuery.refetch()}>Coba lagi</Button></Alert>
@@ -440,39 +445,32 @@ export default function CleaningAreasPage() {
                     <thead>
                       <tr className={tableHead}>
                         <th scope="col">Area</th>
-                        <th scope="col">Site</th>
-                        <th scope="col">Checklist</th>
-                        <th scope="col">Status</th>
+                        <th>Lantai</th><th>Checklist</th><th>Status</th><th>Aksi</th>
+
                       </tr>
                     </thead>
                     <tbody className="divide-y">
                       {visibleAreas.map((area) => (
                         <tr key={area.id} className={tableRow}>
                           <td className="py-3">
-                            <p className="flex flex-wrap items-center gap-1.5 font-semibold"><Layers3 className="size-4 text-indigo-700" aria-hidden="true" />{area.name} {area.is_priority && <Badge variant="warning">Prioritas</Badge>}</p>
-                            <p className="font-mono text-xs text-muted-foreground">{area.code}</p>
-                            {area.is_floor && <span className="text-xs text-muted-foreground">Lantai induk</span>}
-                            {area.parent_area_id && <p className="text-xs text-muted-foreground">{areasQuery.data?.find((item) => item.id === area.parent_area_id)?.name ?? "Paket kerja"}</p>}
-                            {area.floor_label ? <p className="text-xs text-muted-foreground">{area.floor_label}</p> : null}
+                            <button className="font-semibold text-blue-700 hover:underline" onClick={() => setDetail(area)}>{area.name}</button>
+                            {area.is_priority && <Badge variant="warning">Prioritas</Badge>}
+                            {!officeId && <p className="text-xs text-muted-foreground">{officeName(area.office_id)}</p>}
                           </td>
-                          <td><Badge className={siteTone(area.office_id)}>{officeName(area.office_id)}</Badge></td>
-                          <td className="py-3">
-                            <p>{area.checklist_items.length} langkah · {area.checklist_items.filter((item) => item.required).length} wajib</p>
-                            <span className="text-xs text-muted-foreground">Versi {area.checklist_version ?? 1}</span>
-                            <details className="mt-1 text-xs">
-                              <summary className="cursor-pointer text-blue-700">Lihat checklist</summary>
-                              {area.instruction && <p>{area.instruction}</p>}
-                              <ol className="ml-4 mt-1 list-decimal">
-                                {area.checklist_items.map((item) => (
-                                  <li key={item.code}>{item.label} · {item.required ? "Wajib" : "Opsional"}</li>
-                                ))}
-                              </ol>
-                            </details>
-                          </td>
-                          <td className="py-3">
-                            <Badge variant={area.status === "active" ? "success" : "secondary"}>{area.status === "active" ? "Aktif" : "Nonaktif"}</Badge>
-                            {canManage && <Button className="mt-1" size="sm" variant="ghost" onClick={() => editArea(area)}>Edit checklist</Button>}
-                          </td>
+                          <td>{floorName(area) || "—"}</td>
+                          <td>{area.checklist_items.length} tugas</td>
+                          <td><Badge variant={area.status === "active" ? "success" : "secondary"}>{area.status === "active" ? "Aktif" : "Nonaktif"}</Badge></td>
+                          <td>{canManage && <DropdownMenu>
+                            <DropdownMenuTrigger asChild><Button variant="ghost" aria-label={`Aksi ${area.name}`}>⋮</Button></DropdownMenuTrigger>
+                            <DropdownMenuContent>
+                              <DropdownMenuItem onSelect={() => editArea(area)}>Edit Area</DropdownMenuItem>
+                              <DropdownMenuItem onSelect={() => editArea(area, true)}>Duplikat Area</DropdownMenuItem>
+                              <DropdownMenuItem disabled={toggleArea.isPending} onSelect={() => toggleArea.mutate(area)}>
+                                {area.status === "active" ? "Nonaktifkan Area" : "Aktifkan Area"}
+                              </DropdownMenuItem>
+                            </DropdownMenuContent>
+                          </DropdownMenu>}</td>
+
                         </tr>
                       ))}
                     </tbody>
@@ -486,7 +484,13 @@ export default function CleaningAreasPage() {
           </Card>
         </TabsContent>
 
-        <TabsContent value="assignments">
+        <TabsContent value="assignments" className="space-y-4">
+          {canPlan && <>
+            <Button variant="outline" onClick={() => setTool("Pola Mingguan")}>Pola Mingguan</Button>
+            <CleaningShiftBoard initialOffice={officeId} focus={null} canApprove={canReviewPolicy} />
+          </>}
+          {!canPlan && <>
+          <CleaningSiteFilter client={client} setClient={setClient} site={officeId} setSite={setOfficeId} />
           <Card className="border-slate-200 bg-white shadow-sm">
             <CardContent className="p-5">
               <div className="mb-4 flex flex-wrap items-end justify-between gap-3">
@@ -560,33 +564,46 @@ export default function CleaningAreasPage() {
               )}
             </CardContent>
           </Card>
+          </>}
         </TabsContent>
       </Tabs>
-
+      <Dialog open={!!tool} onOpenChange={() => setTool(null)}>
+        <DialogContent className="max-w-6xl">
+          <DialogTitle>{tool}</DialogTitle>
+          <DialogDescription>Kelola konfigurasi untuk lokasi yang dipilih.</DialogDescription>
+          {canPlan && tool === "Pola Mingguan" && <WeekPatterns initialOffice={officeId} />}
+          {canPlan && tool === "Standar & Versi" && <StandardManagement initialOffice={standardOffice || officeId} canPublish={canReviewPolicy} />}
+          {canReviewPolicy && tool === "Template Area" && <AreaTemplates initialOffice={officeId} />}
+        </DialogContent>
+      </Dialog>
+      <Dialog open={!!detail} onOpenChange={() => setDetail(null)}>
+        {detail && <DialogContent className="left-auto right-0 top-0 h-dvh max-h-dvh translate-x-0 translate-y-0 content-start rounded-none">
+          <DialogTitle>{detail.name}</DialogTitle>
+          <DialogDescription>{[officeName(detail.office_id), floorName(detail)].filter(Boolean).join(" · ")}</DialogDescription>
+          <h3 className="font-semibold">Checklist ({detail.checklist_items.length})</h3>
+          <ol className="list-decimal space-y-2 pl-5">{detail.checklist_items.map(item =>
+            <li key={item.code}>{item.label}{!item.required && " (opsional)"}</li>)}</ol>
+          {detail.instruction && <p className="whitespace-pre-wrap"><strong>Catatan</strong><br />{detail.instruction}</p>}
+          {canManage && <Button onClick={() => { setDetail(null); editArea(detail); }}>Edit Area</Button>}
+        </DialogContent>}
+      </Dialog>
       <Dialog open={areaDialogOpen} onOpenChange={setAreaDialogOpen}>
         <DialogContent className="max-w-2xl">
           <DialogHeader>
-            <DialogTitle>{editingArea ? `Edit checklist · ${editingArea.name}` : "Buat Area Cleaning"}</DialogTitle>
+            <DialogTitle>{editingArea ? `Edit Area · ${editingArea.name}` : "Tambah Area"}</DialogTitle>
             <DialogDescription>{editingArea ? "Publikasi berlaku untuk penugasan baru. Tugas sebelumnya tetap memakai versi saat ditugaskan." : "Tentukan lokasi, instruksi kerja, dan langkah yang harus diperiksa petugas."}</DialogDescription>
           </DialogHeader>
           <div className="grid gap-4 sm:grid-cols-2">
             <label className="flex flex-col gap-1">
-              <span className="text-sm font-medium">Site</span>
+              <span className="text-sm font-medium">Lokasi</span>
               {editingArea ? <span className="text-sm">{officeName(editingArea.office_id)}</span> : <OfficePicker
                 value={areaForm.office_id}
-                onChange={(value) => setAreaForm((current) => ({ ...current, office_id: value }))}
-                ariaLabel="Site area"
-                placeholder="Pilih site"
+                onChange={(value) => setAreaForm((current) => ({ ...current, office_id: value, floor_label: "" }))}
+                ariaLabel="Lokasi area"
+                placeholder="Pilih lokasi"
               />}
             </label>
-            <label className="flex flex-col gap-1">
-              <span className="text-sm font-medium">Kode area</span>
-              <Input
-                value={areaForm.code}
-                onChange={(event) => setAreaForm((current) => ({ ...current, code: event.target.value }))}
-                placeholder="LOBBY-1"
-              />
-            </label>
+
             <label className="flex flex-col gap-1">
               <span className="text-sm font-medium">Nama area</span>
               <Input
@@ -595,38 +612,15 @@ export default function CleaningAreasPage() {
                 placeholder="Lobby & Resepsionis"
               />
             </label>
-            <label className="flex flex-col gap-1">
-              <span className="text-sm font-medium">Lantai / label</span>
-              <Input
-                value={areaForm.floor_label}
-                onChange={(event) => setAreaForm((current) => ({ ...current, floor_label: event.target.value }))}
-                placeholder="Lantai 1"
-              />
+            <label className="grid gap-1 text-sm">Lantai (opsional)
+              <Input list="floor-options" value={areaForm.floor_label} placeholder="Pilih atau ketik lantai"
+                onChange={event => setAreaForm({...areaForm, floor_label: event.target.value})} />
+              <datalist id="floor-options">{formFloors.map(name => <option key={name} value={name} />)}</datalist>
             </label>
           </div>
-          <label className="grid gap-1 text-sm">Jenis area
-            <Select value={areaForm.is_floor ? "floor" : "package"} disabled={Boolean(editingArea)}
-              onChange={(event) => setAreaForm((form) => ({ ...form, is_floor: event.target.value === "floor", parent_area_id: "" }))}>
-              <option value="package">Paket atau area kerja</option><option value="floor">Lantai induk</option>
-            </Select>
-          </label>
-          {!areaForm.is_floor && <div className="grid gap-2 sm:grid-cols-2">
-            <label className="grid gap-1 text-sm">Lantai induk
-              <Select value={areaForm.parent_area_id} onChange={(event) => setAreaForm((form) => ({ ...form, parent_area_id: event.target.value }))}>
-                <option value="">Tanpa lantai induk</option>
-                {areasQuery.data?.filter((item) => item.is_floor && item.office_id === areaForm.office_id).map((item) =>
-                  <option key={item.id} value={item.id}>{item.name}</option>)}
-              </Select>
-            </label>
-            <label className="grid gap-1 text-sm">Jumlah petugas minimum
-              <Input type="number" min={1} max={20} value={areaForm.workers_required} onChange={(event) =>
-                setAreaForm((form) => ({ ...form, workers_required: Number(event.target.value) }))} />
-            </label>
-            <label className="flex gap-2 text-sm"><input type="checkbox" checked={areaForm.inspection_required}
-              onChange={(event) => setAreaForm((form) => ({ ...form, inspection_required: event.target.checked }))} />Wajib inspeksi</label>
-          </div>}
+
           <label className="flex flex-col gap-1">
-            <span className="text-sm font-medium">Instruksi kerja</span>
+            <span className="text-sm font-medium">Catatan</span>
             <Textarea
               value={areaForm.instruction}
               onChange={(event) => setAreaForm((current) => ({ ...current, instruction: event.target.value }))}
@@ -634,14 +628,27 @@ export default function CleaningAreasPage() {
             />
           </label>
 
+          <details className="space-y-3 text-sm">
+            <summary className="cursor-pointer font-medium">Pengaturan tambahan</summary>
+
           <label className="flex items-center gap-2 text-sm font-medium">
             <input type="checkbox" checked={areaForm.is_priority}
               onChange={(event) => setAreaForm((current) => ({ ...current, is_priority: event.target.checked }))} />
             Area prioritas
           </label>
-          {!areaForm.is_floor && <div className="flex flex-col gap-2">
+          </details>
+          <Select aria-label="Salin dari area lain" value="" onChange={event => {
+            const source = formAreas.find(area => area.id === event.target.value);
+            if (source) setAreaForm({...areaForm, items: source.checklist_items.map(item => ({...item}))});
+          }}>
+            <option value="">Salin dari area lain</option>
+            {formAreas.filter(area => !area.is_floor && area.id !== editingArea?.id && area.status === "active").map(area =>
+              <option key={area.id} value={area.id}>{[area.name, floorName(area)].filter(Boolean).join(" · ")}</option>)}
+          </Select>
+
+          <div className="flex flex-col gap-2">
             <div className="flex items-center justify-between">
-              <p className="text-sm font-medium">Checklist item</p>
+              <p className="text-sm font-medium">Checklist</p>
               <Button
                 type="button"
                 size="sm"
@@ -651,20 +658,12 @@ export default function CleaningAreasPage() {
                   items: [...current.items, { code: "", label: "", required: true }],
                 }))}
               >
-                <Plus aria-hidden="true" /> Tambah item
+                <Plus aria-hidden="true" /> Tambah tugas
               </Button>
             </div>
             {areaForm.items.map((item, index) => (
-              <div key={index} className="grid grid-cols-[1fr_2fr_auto_auto] items-center gap-2">
-                <Input
-                  value={item.code}
-                  onChange={(event) => setAreaForm((current) => ({
-                    ...current,
-                    items: current.items.map((row, i) => i === index ? { ...row, code: event.target.value } : row),
-                  }))}
-                  placeholder="Kode"
-                  aria-label={`Kode checklist ${index + 1}`}
-                />
+              <div key={index} className="grid grid-cols-[1fr_auto_auto] items-center gap-2">
+
                 <Input
                   value={item.label}
                   onChange={(event) => setAreaForm((current) => ({
@@ -705,7 +704,7 @@ export default function CleaningAreasPage() {
                 </div>
               </div>
             ))}
-          </div>}
+          </div>
 
           {formError ? <p role="alert" className="text-sm text-destructive">{formError}</p> : null}
           <DialogFooter>
@@ -734,7 +733,7 @@ export default function CleaningAreasPage() {
                 }}
               >
                 <option value="">Pilih area</option>
-                {(areasQuery.data ?? []).filter((area) => !area.is_floor && !area.parent_area_id && !area.inspection_required && (area.workers_required ?? 1) === 1).map((area) => (
+                {(areasQuery.data ?? []).filter((area) => area.status === "active" && !area.is_floor && !area.parent_area_id && !area.inspection_required && (area.workers_required ?? 1) === 1).map((area) => (
                   <option key={area.id} value={area.id}>{area.name}</option>
                 ))}
               </Select>

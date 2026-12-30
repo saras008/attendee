@@ -36,6 +36,10 @@ and the optional reason in the existing audit log.
 The API runs migrations and bootstrap before starting Uvicorn. Web waits for
 API health. R2 and other external S3-compatible stores are configured through
 the active storage profile or the `ATTENDANCE_EVIDENCE_*` environment variables.
+`docker-compose.prod.yml` layers TLS termination (Caddy), internal-only data
+ports, forced production config/Secure cookies, read-only app containers, and
+resource limits on top of the base stack; `docs/PRODUCTION_DEPLOYMENT.md` is
+the step-by-step manual first-deployment runbook.
 
 For local S3 testing, use
 `docker compose -f docker-compose.yml -f docker-compose.seaweedfs.yml up -d`.
@@ -141,6 +145,17 @@ targets by service, shift, and optional post or area. The weekly limit comes
 from Lokasi operasional. If HR enables its approval rule, affected PIC drafts
 wait for a logged HR decision and a stale draft must be submitted again.
 
+### Template shift
+
+`Shift` is the reusable **Template shift** owned by one **Organisasi** and shared across its offices and service lines; a **Shift terjadwal** is an assignment. There is no separate template entity or table, and the API remains `/api/v1/admin/shifts` (see [ADR 0018](adr/0018-template-shift-dan-penguncian-referensi.md)).
+
+- Reading list and detail is allowed only for `super_admin`, `hr_admin`, `office_admin`, `supervisor`, `auditor`, `squad_leader`, `bujp_admin`, and `korlap`; `employee` and `client_viewer` are rejected server-side. Creating and updating require `super_admin` or `hr_admin`.
+- The list is always scoped to one organization (`organization_id`, defaulting to the session organization). `status` omitted means `active` + `inactive`; `all` or a comma-separated list is also accepted. `sort_by` supports `code`, `name`, and `start_time`, alongside server-side search and pagination.
+- Lifecycle is `active` ↔ `inactive`, with either allowed to move to terminal `archived`; there is no exit from `archived` and no hard delete. New templates must start as `active`.
+- `GET /api/v1/admin/shifts/{shift_id}` returns a reference summary across operational data (attendance, schedule/matrix including drafts, direct assignments, rotations, roster, BKO, staffing targets, cleaning patterns, patrol/routes/patterns). Once referenced, only `name` and `status` may change; `code`, times, `crosses_midnight`, break, and grace are locked by the backend.
+- Backend validation normalizes `code` to uppercase (`A-Z0-9_-`, max 50, unique per organization), requires a name, enforces `crosses_midnight` consistency, treats equal start/end times as a 24-hour shift, requires break shorter than the shift span, and caps explicit grace at the shift span. Sending grace minutes without `inherit_grace` implies `inherit_grace: false`.
+- The web `/shift-templates` page mirrors this contract with a single-organization selector, server-side search/status/sort/pagination, a desktop table and mobile cards (without `assigned_employee_count`), create/duplicate dialog, edit side sheet with reference-lock notice, archive/dirty-form confirmations, explicit grace mode (`Ikuti kebijakan absensi` vs `Toleransi khusus`), and Indonesian error messages. Times follow the office timezone and are rendered as time ranges, not with a hard-coded `WIB` label.
+
 Jadwal Tim in mobile reads the published week alongside roster assignments
 and attendance. Changes apply to today's eligible roster assignments. A
 replacement needs a published shift covering the full assignment window. A
@@ -189,7 +204,12 @@ foundation, not a second employee, shift, or attendance system:
   and its checklist; `CleaningAreaAssignment` links that area to an existing
   Cleaning roster assignment; `CleaningActivity` persists checklist
   submissions, material notes, issues, and inspections.
-- **Shift Ini** reads published matrix cells in the scheduling actor's Cleaning
+- The [Cleaning portal](kebersihan.md) groups the directory, templates and
+  standards under **Area**, shift planning and weekly patterns under
+  **Penugasan**, and inspections and HR oversight under **Monitoring**.
+  Area names are unique within a site and floor. Managers can include
+  inactive areas in the directory. Unfinished work blocks deactivation.
+- **Penugasan** reads published matrix cells in the scheduling actor's Cleaning
   scope. Assigning an area reuses a compatible roster or creates one for the
   published shift. A repeated request for the same roster, area, and time
   returns the existing assignment. The board derives work progress from the
@@ -265,8 +285,11 @@ The client portal is read-only and contract-scoped:
 Admin API: `GET/POST /api/v1/client-portal/admin/customers`,
 `PATCH /api/v1/client-portal/admin/customers/{id}`, and
 `PUT /api/v1/client-portal/admin/customers/{id}/configuration`. Only
-`super_admin`/`hr_admin` can manage this mapping. There is currently no
-dedicated customer-contract management screen; provision through the API.
+`super_admin`/`hr_admin` can manage this mapping. The single **Lokasi
+operasional** screen (`/offices`, restricted to `super_admin`/`hr_admin`/
+`office_admin`/`auditor`) manages sites, `ClientCompany` and
+`ClientServiceContract` through `/api/v1/site-clients`; `/site-client`
+redirects to `/offices`.
 Attendance that cannot be attributed to a contracted service by a current
 roster assignment is omitted for client users. No biometric images or evidence
 are exposed in this portal. The page uses live API data but currently shares
@@ -283,9 +306,12 @@ they are not split into separate employee or attendance systems per service.
 The Super Admin-only `GET /api/v1/departments/overview` returns aggregate
 department/active-employee counts, each non-deleted organization's configured
 `service_type`, and current active customer-contract counts by service line.
-The Super Admin department page combines this with the paginated department
-directory so duplicate department names/codes across tenants remain visibly
-scoped. The overview contains counts only, not employee identities.
+The overview contains counts only, not employee identities. The web **Divisi**
+tab in `/structure` uses the paginated `/api/v1/departments` directory scoped to
+one organization selected by Super Admin or to the authorized organizations of
+other roles, with search by name/code, status filter, and activation lifecycle.
+It does not display the overview or `service_type`; duplicate codes remain
+scoped per organization.
 
 ### Position directory
 
@@ -295,11 +321,13 @@ Super Admin sees aggregate summaries across organizations, while HR is restricte
 to its authorized organizations. Active headcounts are aggregate only. Internal
 office managers, supervisors, squad leaders, and auditors can read the
 organization's position catalog but cannot edit it; HR and Super Admin manage
-the catalog. Client viewers cannot access the internal position endpoints or
-navigation. They use the contract-scoped Client Portal for service monitoring.
-The current `Position` model has no service-line or office relationship, so the
-page must label `Organization.service_type` as the tenant's primary service and
-must not infer a position's service or site scope from its title.
+the catalog. Employees and client viewers cannot read the internal department or
+position catalogs. They use the contract-scoped Client Portal for service
+monitoring. The web **Jabatan** tab in `/structure` uses the paginated
+`/api/v1/positions` directory with the same organization scoping and search.
+Positions can scope attendance policies together with an office (ADR `0014`),
+but the `Position` entity itself has no service-line or office relationship, so
+the tab must not infer a position's service or site scope from its title.
 The optional `scripts/seed_position_demo_data.py --apply` command only adds
 DEMO-prefixed local positions and customer/contract records; it refuses to run
 in production, does not create sites or credentials, and does not modify
@@ -322,7 +350,26 @@ not an individual employee's service assignment.
 
 ### User and role administration
 
-With `DEVICE_BINDING_REQUIRED=true`, the first successful login binds the
+[Device binding Phase 1](device-binding.md) adds verified binding storage and
+scoped sessions. It leaves existing accounts on the legacy flow below. [Phase 2](device-binding.md#phase-2-implementation)
+adds opt-in Android signing, restricted first registration with face verification
+and signed mobile login and refresh. Registration is blocked in production. Migrated accounts cannot use the legacy reset or password-only mobile
+login. Suspending their mobile binding preserves scoped browser sessions.
+[Phase 3](device-binding.md#phase-3-implementation) adds opt-in signed transfer,
+face-verified loss reporting, HR recovery and the device management dashboard.
+See `app/services/device_replacements.py` and `app/api/v1/endpoints/device_management.py`.
+[Phase 4](device-binding.md#phase-4-implementation) adds opt-in WebAuthn, browser
+session management, five-minute step-up and an independent notification queue.
+See `app/services/web_security.py`, `app/services/device_notices.py` and
+`scripts/provision_security.py`. Provision verified contacts before enabling
+the flags. Enrolled accounts require passkeys even if enforcement is disabled.
+Production device registration and replacement remain blocked.
+[Phase 5A](apk-security.md) adds opt-in Android APK evidence to signed
+device challenges. FastAPI evaluates release pins, attestation and runtime
+signals in `app/services/apk_security.py` and `app/services/android_attestation.py`.
+The client cannot set a verdict. Observe compatibility before enforcement.
+
+With `DEVICE_BINDING_REQUIRED=true`, the first successful legacy login binds the
 account to one mobile installation or web browser profile. The web BFF keeps
 its browser identity in a persistent HttpOnly cookie and forwards it during
 login and refresh. Use `DEVICE_BINDING_ENFORCE_ON_REFRESH=true` to check the
@@ -409,15 +456,24 @@ does **not** establish lifecycle enforcement for biometric templates,
 location/GPS, or audit history. Backup scripts and restore-verification
 procedures are in `scripts/` and `docs/PRODUCTION_HARDENING.md`.
 
-The Super Admin Reports page adds portfolio/service, operational-quality, and
-privacy/governance views alongside attendance reports. Its
-`GET /api/v1/reports/governance` endpoint is Super Admin-only and can be
-filtered to one organization; it returns aggregate account/role counts and
-retention, evidence-metadata, and biometric-template status counts, never
-storage keys or biometric payloads. The page labels backup/restore telemetry,
-consent/data-subject workflows, and evidence-object integrity as unmonitored
-where no application telemetry exists. Dashboard organization inventories are
-organization-level counts and are not narrowed by the selected office filter.
+`/reports?mode=monitoring|rekap|tata-kelola` is one **Laporan** hub with one
+authoritative backend source per metric (ADR `0003`): internal live monitoring
+from `GET /api/v1/admin/dashboard/summary` (ADR `0002`), contract-scoped
+`client_viewer` monitoring from `GET /api/v1/client-portal/overview`, period
+**Rekap** from `GET /api/v1/reports/attendance` with audited CSV and Excel export at
+`/reports/attendance/export`, and **Tata kelola** from
+`GET /api/v1/reports/governance` (Super Admin only, optional `organization_id`,
+aggregate counts only — never storage keys or biometric payloads). `GET
+/api/v1/auth/permissions` returns `reports_modes` and
+`reports_monitoring_source`, so the backend determines allowed modes and scope;
+frontend role-preview tabs and client-side-only filters are removed, and
+`client_viewer` nav access uses `client_portal.read` in addition to
+`reports.read`. Backup/restore telemetry, consent/data-subject workflows, and
+evidence-object integrity are labeled unmonitored where no application telemetry
+exists. Personnel exports at `/reports/files/personnel` support Excel, CSV, and PDF
+(ZIP for multiple PDFs). They require both export and personal detail rights.
+Periods of 93–366 days use the report worker. See [Laporan](laporan-web.md). Dashboard organization inventories are organization-level counts and
+are not narrowed by the selected office filter.
 
 ## 5. Source map
 
@@ -432,11 +488,11 @@ organization-level counts and are not narrowed by the selected office filter.
 | Attendance | `app/attendance/` |
 | Cleaning operations | `app/cleaning/`, `mobile/lib/features/cleaning/` |
 | Biometrics | `app/biometrics/` |
-| Scheduling/shifts | `app/schedules/` |
+| Scheduling/shifts | `app/schedules/`, `frontend/src/app/(portal)/shift-templates/` |
 | Rosters/BKO/handover | `app/roster/` |
 | Guard patrol/SOS | `app/guard/` |
 | Client portal | `app/client_portal/`, `docs/CLIENT_PORTAL.md` |
-| Department taxonomy | `app/services/department_service.py`, `app/api/v1/endpoints/departments.py`, `frontend/src/app/(portal)/departments/` |
+| Department & position taxonomy | `app/services/taxonomy_service.py`, `app/services/department_service.py`, `app/services/position_service.py`, `app/api/v1/endpoints/{departments,positions}.py`, `frontend/src/app/(portal)/structure/` |
 | Reports and governance | `app/phase6/api.py`, `app/phase6/services.py`, `frontend/src/app/(portal)/reports/` |
 | Billing | `app/billing/` |
 | Web BFF and session | `frontend/src/app/api/`, `frontend/src/lib/api/`, `frontend/src/lib/auth/` |

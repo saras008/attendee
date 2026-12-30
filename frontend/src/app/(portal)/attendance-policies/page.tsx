@@ -1,378 +1,509 @@
 "use client";
 
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Plus } from "lucide-react";
-import { type FormEvent, useState } from "react";
-
+import { useState } from "react";
+import Link from "next/link";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { AlarmClock, CalendarClock, CheckCircle2, Ellipsis, Hourglass, Plus, Search } from "lucide-react";
 import { PageHeader } from "@/components/shared/page-header";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent } from "@/components/ui/card";
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
-import { EmptyState, LoadingBlock } from "@/components/ui/feedback";
 import { Input } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
-import { useToast } from "@/components/ui/toast";
-import { useSession } from "@/hooks/use-session";
+import { Alert, EmptyState, LoadingBlock } from "@/components/ui/feedback";
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { api } from "@/lib/api/client";
-import { endpoints } from "@/lib/api/endpoints";
-import type {
-  AttendancePolicy,
-  Office,
-  Paginated,
-} from "@/lib/api/types";
+import {
+  approvals,
+  dateLabel,
+  expires,
+  location,
+  root,
+  scope,
+  scopes,
+  states,
+  useCatalog,
+  verification,
+  type Catalog,
+  type Version,
+} from "./policy";
+import { RuleTable } from "./rule-table";
+import { Decision, Files, Inbox } from "./workflow";
+import { Simulation } from "./simulation";
 
-type FormValues = {
-  code: string;
-  name: string;
-  office_id: string;
-  geofence_radius_meters: string;
-  outside_geofence_action: "review" | "reject";
-  effective_from: string;
-  effective_until: string;
-  geofence_required: boolean;
-  biometric_required: boolean;
-  allow_offline_submission: boolean;
-  status: "active" | "inactive" | "archived";
-};
-
-const today = () => new Date().toISOString().slice(0, 10);
-const plusYear = () => {
-  const date = new Date();
-  date.setFullYear(date.getFullYear() + 1);
-  return date.toISOString().slice(0, 10);
-};
-
-const EMPTY_FORM: FormValues = {
-  code: "",
-  name: "",
-  office_id: "",
-  geofence_radius_meters: "100",
-  outside_geofence_action: "review",
-  effective_from: today(),
-  effective_until: plusYear(),
-  geofence_required: true,
-  biometric_required: false,
-  allow_offline_submission: true,
-  status: "active",
-};
+const editor = "/attendance-policies/editor";
+const summaries = [
+  { key: "active", label: "Aktif", icon: CheckCircle2, tone: "text-emerald-700" },
+  { key: "scheduled", label: "Terjadwal", icon: CalendarClock, tone: "text-blue-700" },
+  { key: "pending", label: "Menunggu persetujuan", icon: Hourglass, tone: "text-amber-700" },
+  { key: "expires", label: "Segera berakhir", icon: AlarmClock, tone: "text-rose-700" },
+];
 
 export default function AttendancePoliciesPage() {
-  const { session } = useSession();
-  const { toast } = useToast();
-  const queryClient = useQueryClient();
-  const isSuperAdmin = Boolean(session?.permissions.is_super_admin);
-  const organizationId = session?.permissions.organization_id ?? "";
-  const [officeFilter, setOfficeFilter] = useState("");
-  const [dialogOpen, setDialogOpen] = useState(false);
-  const [editing, setEditing] = useState<AttendancePolicy | null>(null);
-  const [form, setForm] = useState<FormValues>(EMPTY_FORM);
-  const [formError, setFormError] = useState<string | null>(null);
+  const query = useCatalog();
+  if (query.isError) return <Alert variant="destructive">{query.error.message}</Alert>;
+  if (!query.data) return <LoadingBlock label="Memuat kebijakan…" />;
+  return <Workspace data={query.data} />;
+}
 
-  const officesQuery = useQuery({
-    queryKey: ["offices", "policy-options"],
-    queryFn: () => api.get<Paginated<Office>>(endpoints.offices.list, {
-      params: { page_size: 100 },
-    }),
-  });
-
-  const policiesQuery = useQuery({
-    queryKey: ["attendance-policies", officeFilter],
-    queryFn: () => api.get<Paginated<AttendancePolicy>>(endpoints.attendancePolicies.list, {
-      params: {
-        page: 1,
-        page_size: 100,
-        ...(isSuperAdmin && organizationId ? { organization_id: organizationId } : {}),
-      },
-    }),
-  });
-
-  const invalidate = () =>
-    queryClient.invalidateQueries({ queryKey: ["attendance-policies"] });
-
-  const saveMutation = useMutation({
-    mutationFn: () => {
-      const payload = {
-        code: form.code.trim().toUpperCase(),
-        name: form.name.trim(),
-        office_id: form.office_id || null,
-        geofence_radius_meters: Number(form.geofence_radius_meters),
-        outside_geofence_action: form.outside_geofence_action,
-        effective_from: form.effective_from,
-        effective_until: form.effective_until,
-        geofence_required: form.geofence_required,
-        biometric_required: form.biometric_required,
-        liveness_required: false,
-        allow_offline_submission: form.allow_offline_submission,
-        status: form.status,
-      };
-      return editing
-        ? api.patch<AttendancePolicy>(endpoints.attendancePolicies.detail(editing.id), payload)
-        : api.post<AttendancePolicy>(endpoints.attendancePolicies.create, payload, {
-            params: organizationId ? { organization_id: organizationId } : undefined,
-          });
+function Workspace({ data }: { data: Catalog }) {
+  const [tab, setTab] = useState("Daftar Kebijakan");
+  const [query, setQuery] = useState("");
+  const [level, setLevel] = useState("");
+  const [office, setOffice] = useState("");
+  const [status, setStatus] = useState("");
+  const [page, setPage] = useState(1);
+  const [selected, setSelected] = useState<Version>();
+  const [compare, setCompare] = useState("");
+  const [remove, setRemove] = useState<Version>();
+  const [simulation, setSimulation] = useState<Version>();
+  const client = useQueryClient();
+  const discard = useMutation({
+    mutationFn: (id: string) => api.delete(root + "/drafts/" + id),
+    onSuccess: async () => {
+      await client.invalidateQueries({ queryKey: ["attendance-policies"] });
+      setRemove(undefined);
     },
-    onSuccess: () => {
-      invalidate();
-      setDialogOpen(false);
-      setEditing(null);
-      setForm(EMPTY_FORM);
-      setFormError(null);
-      toast({ title: "Kebijakan absensi tersimpan", variant: "success" });
-    },
-    onError: (error) => setFormError((error as Error).message),
   });
-
-  function openCreate() {
-    setEditing(null);
-    setForm(EMPTY_FORM);
-    setFormError(null);
-    setDialogOpen(true);
-  }
-
-  function openEdit(policy: AttendancePolicy) {
-    setEditing(policy);
-    setForm({
-      code: policy.code,
-      name: policy.name,
-      office_id: policy.office_id ?? "",
-      geofence_radius_meters: String(policy.geofence_radius_meters),
-      outside_geofence_action: policy.outside_geofence_action ?? "review",
-      effective_from: policy.effective_from,
-      effective_until: policy.effective_until,
-      geofence_required: policy.geofence_required,
-      biometric_required: policy.biometric_required,
-      allow_offline_submission: policy.allow_offline_submission,
-      status: policy.status as FormValues["status"],
-    });
-    setFormError(null);
-    setDialogOpen(true);
-  }
-
-  function submit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (!form.code.trim() || !form.name.trim()) {
-      setFormError("Kode dan nama wajib diisi.");
-      return;
-    }
-    saveMutation.mutate();
-  }
-
-  const policies = (policiesQuery.data?.items ?? []).filter((policy) =>
-    !officeFilter
-      || (officeFilter === "org-wide"
-        ? !policy.office_id
-        : !policy.office_id || policy.office_id === officeFilter),
+  const history = tab === "Riwayat Perubahan";
+  const current = data.items.filter((v) => !v.historical);
+  const expiring = current.filter(
+    (v) =>
+      !v.office_id &&
+      v.legacy &&
+      v.state === "active" &&
+      v.last_day &&
+      !current.some(
+        (next) =>
+          !next.office_id &&
+          next.id !== v.id &&
+          next.state === "scheduled" &&
+          Date.parse(next.effective_from) <= Date.parse(v.last_day!) + 86400000,
+      ),
   );
-
+  function matches(v: Version, key: string) {
+    if (key === "pending") return v.approval_status === "pending";
+    if (key === "expires") return expires(v, data.today);
+    return !key || v.state === key;
+  }
+  const rows = (history ? data.items : current).filter(
+    (v) =>
+      matches(v, status) &&
+      (!level || scope(v) === level) &&
+      (!office || !v.office_id || v.office_id === office) &&
+      [v.code, v.name, location(v, data)].join(" ").toLowerCase().includes(query.trim().toLowerCase()),
+  );
+  const pages = Math.max(1, Math.ceil(rows.length / 10));
+  const index = Math.min(page, pages);
+  function reset() {
+    setPage(1);
+    setLevel("");
+    setStatus("");
+    setQuery("");
+    setOffice("");
+  }
+  const versions = selected
+    ? data.items.filter((v) => v.series_id === selected.series_id && v.id !== selected.id)
+    : [];
+  const previous = versions.find((v) => v.id === compare);
+  function details(row: Version, compareVersion = "") {
+    setCompare(compareVersion);
+    setSelected(row);
+  }
   return (
-    <div className="flex flex-col gap-5">
+    <div className="space-y-5">
       <PageHeader
         title="Kebijakan Absensi"
-        description="Atur aturan geofence, biometrik, dan masa berlaku absensi per site atau untuk seluruh organisasi."
+        description="Kelola aturan masuk dan pulang menurut lokasi kerja dan jabatan."
         actions={
-          <Button onClick={openCreate}>
-            <Plus aria-hidden="true" /> Buat Kebijakan
-          </Button>
+          data.manage && (
+            <Button asChild>
+              <Link href={editor}>
+                <Plus />
+                Buat Kebijakan
+              </Link>
+            </Button>
+          )
         }
       />
-
-      <Card className="border-slate-200 shadow-sm">
-        <CardContent className="p-4">
-          <Select
-            aria-label="Filter site kebijakan"
-            value={officeFilter}
-            onChange={(event) => setOfficeFilter(event.target.value)}
-            className="w-full sm:w-64"
+      <div className="grid grid-cols-2 overflow-hidden rounded-xl border bg-card lg:grid-cols-4">
+        {summaries.map(({ key, label, icon: Icon, tone }) => (
+          <button
+            key={key}
+            aria-pressed={status === key}
+            onClick={() => {
+              reset();
+              setTab("Daftar Kebijakan");
+              setStatus(status === key ? "" : key);
+            }}
+            className={
+              "relative flex flex-col items-start border-r border-b p-4 text-left last:border-r-0 hover:bg-slate-50 focus-visible:ring-2 focus-visible:ring-inset lg:border-b-0 " +
+              (status === key ? "bg-blue-50 ring-2 ring-inset ring-primary" : "")
+            }
           >
-            <option value="">Semua site</option>
-            <option value="org-wide">Kebijakan organisasi (semua site)</option>
-            {(officesQuery.data?.items ?? []).map((office) => (
-              <option key={office.id} value={office.id}>{office.name}</option>
-            ))}
-          </Select>
-        </CardContent>
-      </Card>
-
-      {policiesQuery.isPending ? <LoadingBlock label="Memuat kebijakan..." /> : null}
-      {policiesQuery.isError ? (
-        <EmptyState kind="error" title="Kebijakan gagal dimuat" />
-      ) : null}
-
-      {policiesQuery.data && policies.length ? (
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
-          {policies.map((policy) => (
-            <Card key={policy.id} className="border-slate-200 shadow-sm">
-              <CardContent className="flex flex-col gap-3 p-5">
-                <div className="flex items-start justify-between gap-3">
-                  <div className="min-w-0">
-                    <p className="truncate font-semibold text-slate-900">{policy.name}</p>
-                    <p className="font-mono text-xs text-slate-500">{policy.code}</p>
-                  </div>
-                  <Badge variant={policy.status === "active" ? "success" : "secondary"}>
-                    {policy.status === "active" ? "Aktif" : policy.status}
-                  </Badge>
-                </div>
-                <p className="text-sm text-slate-600">
-                  {policy.office_name ?? "Semua site dalam organisasi"}
+            <span className="flex min-h-10 items-start gap-2 text-sm font-medium text-slate-600 sm:min-h-5">
+              <Icon className={"size-4 shrink-0 " + tone} />
+              {label}
+            </span>
+            <strong className="mt-2 block text-3xl tabular-nums tracking-tight">
+              {current.filter((v) => matches(v, key)).length}
+            </strong>
+            {key === "expires" && <span className="text-xs text-slate-500">Dalam 30 hari</span>}
+          </button>
+        ))}
+      </div>
+      {data.manage && <Files />}
+      <Inbox viewer={data.viewer_id} />
+      {data.manage &&
+        expiring.map((v) => (
+          <Alert key={v.id} variant="warning">
+            Kebijakan dasar {v.code} berakhir {dateLabel(v.last_day!)} dan belum memiliki pengganti.{" "}
+            <Link className="font-medium underline" href={editor + "?from=" + v.id}>
+              Siapkan versi baru
+            </Link>
+          </Alert>
+        ))}
+      <nav
+        aria-label="Tampilan kebijakan"
+        className="flex justify-between gap-1 border-b sm:justify-start sm:gap-5"
+      >
+        {["Daftar Kebijakan", "Simulasi", ...(data.manage ? ["Riwayat Perubahan"] : [])].map((t) => (
+          <button
+            key={t}
+            aria-current={tab === t ? "page" : undefined}
+            onClick={() => {
+              reset();
+              setSimulation(undefined);
+              setTab(t);
+            }}
+            className={
+              "border-b-2 px-1 pb-3 text-xs font-semibold sm:text-sm " +
+              (tab === t
+                ? "border-primary text-primary"
+                : "border-transparent text-slate-500 hover:text-slate-900")
+            }
+          >
+            {t}
+          </button>
+        ))}
+      </nav>
+      {tab === "Simulasi" ? (
+        <Simulation data={data} initial={simulation} />
+      ) : (
+        <section className="rounded-xl border bg-card">
+          <div className="grid gap-3 p-4 md:grid-cols-2 xl:grid-cols-[2fr_1fr_1fr_1fr_auto]">
+            <div className="relative">
+              <Search className="absolute left-3 top-2.5 size-4 text-slate-400" />
+              <Input
+                aria-label="Cari kebijakan"
+                className="pl-9"
+                placeholder="Cari nama, kode, atau lokasi"
+                value={query}
+                onChange={(e) => {
+                  setQuery(e.target.value);
+                  setPage(1);
+                }}
+              />
+            </div>
+            <Select
+              aria-label="Cakupan"
+              value={level}
+              onChange={(e) => {
+                setLevel(e.target.value);
+                setPage(1);
+              }}
+            >
+              <option value="">Semua cakupan</option>
+              {["organization", "office", "position"].map((k) => (
+                <option key={k} value={k}>
+                  {scopes[k]}
+                </option>
+              ))}
+            </Select>
+            <Select
+              aria-label="Lokasi"
+              value={office}
+              onChange={(e) => {
+                setOffice(e.target.value);
+                setPage(1);
+              }}
+            >
+              <option value="">Semua lokasi</option>
+              {data.offices.map((o) => (
+                <option key={o.id} value={o.id}>
+                  {o.name}
+                </option>
+              ))}
+            </Select>
+            <Select
+              aria-label="Status"
+              value={status}
+              onChange={(e) => {
+                setStatus(e.target.value);
+                setPage(1);
+              }}
+            >
+              <option value="">Semua status</option>
+              {Object.entries(states).map(([k, label]) => (
+                <option key={k} value={k}>
+                  {label}
+                </option>
+              ))}
+              <option value="pending">Menunggu persetujuan</option>
+              <option value="expires">Segera berakhir</option>
+            </Select>
+            <Button variant="ghost" onClick={reset}>
+              Atur ulang
+            </Button>
+          </div>
+          {rows.length === 0 ? (
+            <EmptyState title="Tidak ada kebijakan" description="Periksa filter atau pilih cakupan lain." />
+          ) : (
+            <table className="block w-full text-left text-sm lg:table">
+              <thead className="hidden bg-slate-50 text-xs text-slate-600 lg:table-header-group">
+                <tr>
+                  {[
+                    "Nama dan kode",
+                    "Cakupan",
+                    history ? "Perubahan" : "Verifikasi",
+                    "Masa berlaku",
+                    "Status",
+                    "Aksi",
+                  ].map((t) => (
+                    <th className="px-4 py-3" key={t}>
+                      {t}
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody className="block divide-y lg:table-row-group">
+                {rows.slice((index - 1) * 10, index * 10).map((v) => {
+                  const other = data.items.find((o) => o.series_id === v.series_id && o.version < v.version);
+                  const editable =
+                    !v.historical &&
+                    v.state === "draft" &&
+                    ["not_submitted", "cancelled", "rejected"].includes(v.approval_status);
+                  return (
+                    <tr
+                      key={v.id}
+                      className="relative grid gap-2 p-4 hover:bg-slate-50 lg:table-row lg:[&>td]:px-4 lg:[&>td]:py-4"
+                    >
+                      <td className="max-w-xs break-words pr-10">
+                        <button
+                          className="text-left font-semibold text-blue-700 hover:underline"
+                          onClick={() => details(v)}
+                        >
+                          {v.name}
+                        </button>
+                        <p className="text-xs text-slate-500">
+                          {v.code} · v{v.version}
+                          {v.needs_review ? " · Perlu tinjauan HR" : ""}
+                        </p>
+                      </td>
+                      <td>{location(v, data)}</td>
+                      <td className="max-w-xs break-words">
+                        {history ? (
+                          <>
+                            <p>{dateLabel(v.created_at.slice(0, 10))}</p>
+                            <span className="text-xs text-slate-500">{v.reason}</span>
+                          </>
+                        ) : (
+                          verification(v.rules)
+                        )}
+                      </td>
+                      <td className="text-xs">
+                        {dateLabel(v.effective_from)}
+                        <span className="text-slate-500 lg:block">
+                          {" "}
+                          – {v.last_day ? dateLabel(v.last_day) : "Tanpa batas"}
+                        </span>
+                      </td>
+                      <td>
+                        <span
+                          className={
+                            "inline-block rounded-md px-2 py-1 text-xs font-medium " +
+                            (v.historical
+                              ? "bg-slate-100"
+                              : v.state === "active"
+                                ? "bg-emerald-50 text-emerald-800"
+                                : "bg-blue-50 text-blue-800")
+                          }
+                        >
+                          {v.historical ? "Riwayat" : states[v.state]}
+                        </span>
+                        {!v.legacy && (
+                          <span className="ml-2 text-xs text-slate-500 lg:ml-0 lg:block">
+                            {approvals[v.approval_status]}
+                          </span>
+                        )}
+                      </td>
+                      <td className="absolute right-3 top-3 lg:static">
+                        <DropdownMenu>
+                          <DropdownMenuTrigger asChild>
+                            <Button
+                              aria-label={"Aksi " + v.code + " v" + v.version}
+                              variant="ghost"
+                              size="icon"
+                            >
+                              <Ellipsis />
+                            </Button>
+                          </DropdownMenuTrigger>
+                          <DropdownMenuContent align="end">
+                            <DropdownMenuItem onSelect={() => details(v)}>Lihat detail</DropdownMenuItem>
+                            {data.manage &&
+                              !v.historical &&
+                              ((v.state === "draft" &&
+                                ["pending", "not_submitted"].includes(v.approval_status)) ||
+                                ["ended", "inactive"].includes(v.state)) && (
+                                <DropdownMenuItem onSelect={() => details(v)}>
+                                  {v.state === "draft" ? "Tinjau penerbitan" : "Arsipkan"}
+                                </DropdownMenuItem>
+                              )}
+                            {other && (
+                              <DropdownMenuItem onSelect={() => details(v, other.id)}>
+                                Bandingkan versi
+                              </DropdownMenuItem>
+                            )}
+                            {!v.historical && ["draft", "active", "scheduled"].includes(v.state) && (
+                              <DropdownMenuItem
+                                onSelect={() => {
+                                  setSimulation(v);
+                                  setTab("Simulasi");
+                                }}
+                              >
+                                Simulasikan
+                              </DropdownMenuItem>
+                            )}
+                            {data.manage && (
+                              <>
+                                {!v.historical && (v.state !== "draft" || editable) && (
+                                  <DropdownMenuItem asChild>
+                                    <Link href={editor + "?from=" + v.id}>
+                                      {editable ? "Ubah draf" : "Buat versi baru"}
+                                    </Link>
+                                  </DropdownMenuItem>
+                                )}
+                                <DropdownMenuItem asChild>
+                                  <Link href={editor + "?copy=" + v.id}>Duplikat kebijakan</Link>
+                                </DropdownMenuItem>
+                                {editable && (
+                                  <DropdownMenuItem
+                                    destructive
+                                    onSelect={() => {
+                                      discard.reset();
+                                      setRemove(v);
+                                    }}
+                                  >
+                                    Hapus draf
+                                  </DropdownMenuItem>
+                                )}
+                              </>
+                            )}
+                          </DropdownMenuContent>
+                        </DropdownMenu>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          )}
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t p-4 text-xs text-slate-600">
+            <span>
+              {rows.length} {history ? "versi" : "kebijakan"}
+            </span>
+            {pages > 1 && (
+              <div className="flex items-center gap-2">
+                <Button size="sm" variant="outline" disabled={index === 1} onClick={() => setPage(index - 1)}>
+                  Sebelumnya
+                </Button>
+                {index} / {pages}
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={index === pages}
+                  onClick={() => setPage(index + 1)}
+                >
+                  Berikutnya
+                </Button>
+              </div>
+            )}
+          </div>
+        </section>
+      )}
+      <Dialog open={Boolean(selected)} onOpenChange={() => setSelected(undefined)}>
+        <DialogContent className="max-w-2xl">
+          {selected && (
+            <>
+              <DialogTitle>
+                {selected.name} · v{selected.version}
+              </DialogTitle>
+              <DialogDescription>
+                {selected.code} · {location(selected, data)} · {states[selected.state]}
+              </DialogDescription>
+              {selected.description && <p className="text-sm">{selected.description}</p>}
+              {selected.reason && <p className="text-sm">Alasan perubahan — {selected.reason}</p>}
+              {versions.length > 0 && (
+                <Select
+                  aria-label="Bandingkan versi"
+                  value={compare}
+                  onChange={(e) => setCompare(e.target.value)}
+                >
+                  <option value="">Tanpa perbandingan</option>
+                  {versions.map((v) => (
+                    <option key={v.id} value={v.id}>
+                      Bandingkan dengan v{v.version}
+                    </option>
+                  ))}
+                </Select>
+              )}
+              {selected.office_id && (
+                <p className="text-xs text-slate-500">
+                  Aturan yang tidak ditetapkan mengikuti induk. Lihat hasil lengkap melalui Simulasi.
                 </p>
-                <div className="grid grid-cols-2 gap-2 text-sm">
-                  <div>
-                    <p className="text-xs text-slate-500">Radius geofence</p>
-                    <p className="font-medium tabular-nums">{policy.geofence_radius_meters} m</p>
-                    <p className="text-xs text-muted-foreground">{policy.outside_geofence_action === "reject" ? "Luar radius ditolak" : "Luar radius perlu review"}</p>
-                  </div>
-                  <div>
-                    <p className="text-xs text-slate-500">Biometrik</p>
-                    <p className="font-medium">
-                      {policy.biometric_required ? "Wajib" : "Tidak wajib"}
-                    </p>
-                  </div>
-                  <div>
-                    <p className="text-xs text-slate-500">Mulai</p>
-                    <p className="font-medium tabular-nums">{policy.effective_from}</p>
-                  </div>
-                  <div>
-                    <p className="text-xs text-slate-500">Berakhir</p>
-                    <p className="font-medium tabular-nums">{policy.effective_until}</p>
-                  </div>
-                </div>
-                <div className="flex justify-end border-t border-slate-200/70 pt-3">
-                  <Button size="sm" variant="outline" onClick={() => openEdit(policy)}>
-                    Ubah
-                  </Button>
-                </div>
-              </CardContent>
-            </Card>
-          ))}
-        </div>
-      ) : policiesQuery.data ? (
-        <EmptyState
-          title="Belum ada kebijakan"
-          description="Buat kebijakan agar karyawan bisa memulai sesi absensi."
-          action={<Button size="sm" onClick={openCreate}>Buat Kebijakan</Button>}
-        />
-      ) : null}
-
-      <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
+              )}
+              {data.manage && <Files row={selected} previous={previous} />}
+              {(previous ||
+                selected.state !== "draft" ||
+                selected.historical ||
+                !["pending", "not_submitted"].includes(selected.approval_status)) && (
+                <RuleTable rules={selected.rules} previous={previous?.rules} />
+              )}
+              {data.manage && !previous && (
+                <Decision
+                  key={selected.id}
+                  row={selected}
+                  viewer={data.viewer_id}
+                  close={() => setSelected(undefined)}
+                />
+              )}
+            </>
+          )}
+        </DialogContent>
+      </Dialog>
+      <Dialog open={Boolean(remove)} onOpenChange={() => setRemove(undefined)}>
         <DialogContent>
-          <DialogHeader>
-            <DialogTitle>{editing ? "Ubah Kebijakan Absensi" : "Buat Kebijakan Absensi"}</DialogTitle>
-            <DialogDescription>
-              Kebijakan organisasi dipakai untuk site yang belum punya kebijakan khusus.
-            </DialogDescription>
-          </DialogHeader>
-          <form onSubmit={submit} className="flex flex-col gap-3">
-            <div className="grid gap-3 sm:grid-cols-2">
-              <label className="flex flex-col gap-1 text-sm font-medium">
-                Kode
-                <Input value={form.code} onChange={(event) => setForm({ ...form, code: event.target.value })} />
-              </label>
-              <label className="flex flex-col gap-1 text-sm font-medium">
-                Nama
-                <Input value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })} />
-              </label>
-            </div>
-            <label className="flex flex-col gap-1 text-sm font-medium">
-              Site
-              <Select
-                value={form.office_id}
-                onChange={(event) => setForm({ ...form, office_id: event.target.value })}
-              >
-                <option value="">Semua site (level organisasi)</option>
-                {(officesQuery.data?.items ?? []).map((office) => (
-                  <option key={office.id} value={office.id}>{office.name}</option>
-                ))}
-              </Select>
-            </label>
-            <label className="flex flex-col gap-1 text-sm font-medium">
-              Absen masuk di luar radius
-              <Select value={form.outside_geofence_action} onChange={(event) => setForm({
-                ...form, outside_geofence_action: event.target.value === "reject" ? "reject" : "review",
-              })}>
-                <option value="review">Ajukan review</option>
-                <option value="reject">Tolak langsung</option>
-              </Select>
-            </label>
-            <div className="grid gap-3 sm:grid-cols-3">
-              <label className="flex flex-col gap-1 text-sm font-medium">
-                Radius (m)
-                <Input
-                  type="number"
-                  min={1}
-                  value={form.geofence_radius_meters}
-                  onChange={(event) => setForm({ ...form, geofence_radius_meters: event.target.value })}
-                />
-              </label>
-              <label className="flex flex-col gap-1 text-sm font-medium">
-                Mulai
-                <Input
-                  type="date"
-                  value={form.effective_from}
-                  onChange={(event) => setForm({ ...form, effective_from: event.target.value })}
-                />
-              </label>
-              <label className="flex flex-col gap-1 text-sm font-medium">
-                Berakhir
-                <Input
-                  type="date"
-                  value={form.effective_until}
-                  onChange={(event) => setForm({ ...form, effective_until: event.target.value })}
-                />
-              </label>
-            </div>
-            <div className="grid gap-3 sm:grid-cols-3">
-              <label className="flex items-center gap-2 text-sm">
-                <input
-                  type="checkbox"
-                  checked={form.geofence_required}
-                  onChange={(event) => setForm({ ...form, geofence_required: event.target.checked })}
-                />
-                Geofence wajib
-              </label>
-              <label className="flex items-center gap-2 text-sm">
-                <input
-                  type="checkbox"
-                  checked={form.biometric_required}
-                  onChange={(event) => setForm({ ...form, biometric_required: event.target.checked })}
-                />
-                Biometrik wajib
-              </label>
-              <label className="flex items-center gap-2 text-sm">
-                <input
-                  type="checkbox"
-                  checked={form.allow_offline_submission}
-                  onChange={(event) => setForm({ ...form, allow_offline_submission: event.target.checked })}
-                />
-                Absen offline
-              </label>
-            </div>
-            <label className="flex flex-col gap-1 text-sm font-medium">
-              Status
-              <Select
-                value={form.status}
-                onChange={(event) => setForm({ ...form, status: event.target.value as FormValues["status"] })}
-              >
-                <option value="active">Aktif</option>
-                <option value="inactive">Nonaktif</option>
-                <option value="archived">Arsip</option>
-              </Select>
-            </label>
-            {formError ? <p role="alert" className="text-sm text-destructive">{formError}</p> : null}
-            <DialogFooter>
-              <Button type="button" variant="outline" onClick={() => setDialogOpen(false)}>Batal</Button>
-              <Button type="submit" disabled={saveMutation.isPending}>
-                {saveMutation.isPending ? "Menyimpan..." : "Simpan Kebijakan"}
-              </Button>
-            </DialogFooter>
-          </form>
+          <DialogTitle>
+            Hapus draf {remove?.code} v{remove?.version}?
+          </DialogTitle>
+          <DialogDescription>Versi aktif tetap berlaku. Draf ini tidak dapat dipulihkan.</DialogDescription>
+          {discard.error && <Alert variant="destructive">{discard.error.message}</Alert>}
+          <div className="flex justify-end gap-2">
+            <Button variant="outline" onClick={() => setRemove(undefined)}>
+              Batal
+            </Button>
+            <Button
+              variant="destructive"
+              disabled={discard.isPending}
+              onClick={() => remove && discard.mutate(remove.id)}
+            >
+              Hapus draf
+            </Button>
+          </div>
         </DialogContent>
       </Dialog>
     </div>

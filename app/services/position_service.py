@@ -229,7 +229,8 @@ async def overview(db: AsyncSession, ctx: TenantContext):
 async def update(db, ctx, position_id, payload, request: Request | None = None):
     return await taxonomy_service.update_item(
         db, ctx, "position", position_id,
-        name=payload.name, code=payload.code, description=payload.description, request=request,
+        name=payload.name, code=payload.code, description=payload.description,
+        description_provided="description" in payload.model_fields_set, request=request,
     )
 
 

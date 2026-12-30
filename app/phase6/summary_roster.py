@@ -2,10 +2,11 @@ from collections import defaultdict
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from sqlalchemy import and_, select
+from sqlalchemy import and_, func, select
 
 from app.models.entities import (
-    AttendanceRecord, Employee, EmployeeDailyShift, EmployeeOffice, EmployeeShiftAssignment, LeaveAbsence,
+    AttendanceRecord, CompanyHoliday, Employee, EmployeeDailyShift, EmployeeOffice,
+    EmployeeScheduleAssignment, EmployeeShiftAssignment, LeaveAbsence, LeaveRequest, WorkSchedule, WorkScheduleDay,
     Office, RosterAssignment, Shift, ShiftScheduleWeek,
 )
 
@@ -25,13 +26,76 @@ def shift_window(day, starts, ends, overnight, zone, default_zone):
             datetime.combine(day + timedelta(days=int(overnight or ends <= starts)), ends, tz))
 
 
-async def roster_coverage(db, employee_scope, sites, start, end, now, service_line):
+async def fixed_calendar_rows(db, employee_scope, sites, start, end, existing_days, now, detail_rows):
+    """Fill unassigned dates only. Explicit rosters, published OFF and shift templates win."""
+    assignment = EmployeeScheduleAssignment
+    schedule = WorkSchedule
+    weekday = WorkScheduleDay
+    query = (
+        select(assignment, schedule, weekday, Employee, Office.id, Office.timezone)
+        .select_from(assignment)
+        .join(Employee, Employee.id == assignment.employee_id)
+        .join(EmployeeOffice, and_(
+            EmployeeOffice.employee_id == Employee.id, EmployeeOffice.is_primary.is_(True),
+        ))
+        .join(Office, Office.id == EmployeeOffice.office_id)
+        .join(schedule, schedule.id == assignment.schedule_id)
+        .join(weekday, weekday.schedule_id == schedule.id)
+        .where(
+            assignment.employee_id.in_(employee_scope), Office.id.in_(sites),
+            assignment.effective_from <= end, assignment.effective_until >= start,
+            schedule.schedule_type == "fixed", schedule.status == "active",
+            schedule.effective_from <= end, schedule.effective_until >= start,
+        )
+        .order_by(assignment.effective_from.desc(), assignment.created_at.desc())
+    )
+    rows = (await db.execute(query)).all()
+    if not rows:
+        return []
+    holidays = set((await db.execute(select(
+        CompanyHoliday.organization_id, CompanyHoliday.holiday_date,
+    ).where(
+        CompanyHoliday.organization_id.in_({row[0].organization_id for row in rows}),
+        CompanyHoliday.status == "active", CompanyHoliday.holiday_date.between(start, end),
+    ))).all())
+    result = []
+    for assigned, calendar, rule, employee, office, zone in rows:
+        day = max(start, assigned.effective_from, calendar.effective_from)
+        day += timedelta(days=(rule.weekday - day.weekday()) % 7)
+        while day <= min(end, assigned.effective_until, calendar.effective_until):
+            key = (employee.id, day)
+            off = not rule.is_working_day or (assigned.organization_id, day) in holidays
+            if key not in existing_days and off:
+                existing_days.add(key)
+                if detail_rows is not None:
+                    detail_rows.append((employee.id, office, day, None, None, None, "off", None))
+            elif key not in existing_days and rule.start_time and rule.end_time:
+                existing_days.add(key)
+                window = shift_window(day, rule.start_time, rule.end_time, False, calendar.timezone or zone, now.tzinfo)
+                result.append((employee.id, office, day, *window, None, None, employee.full_name,
+                               employee.service_line, None, zone, rule.grace_period_minutes))
+            day += timedelta(days=7)
+    return result
+
+
+async def roster_coverage(db, employee_scope, sites, start, end, now, service_line, *, include_calendar=False, detail_rows=None):
     valid = ("assigned", "checked_in", "checked_out", "completed", "missed")
     roster_query = select(
         RosterAssignment.employee_id, RosterAssignment.office_id, RosterAssignment.duty_date,
-        RosterAssignment.planned_start, RosterAssignment.planned_end, RosterAssignment.attendance_record_id,
-        RosterAssignment.shift_id, Employee.full_name,
-    ).join(Employee, Employee.id == RosterAssignment.employee_id).where(
+        RosterAssignment.planned_start, RosterAssignment.planned_end, func.coalesce(
+            RosterAssignment.attendance_record_id,
+            select(AttendanceRecord.id).where(
+                AttendanceRecord.roster_assignment_id == RosterAssignment.id,
+                AttendanceRecord.attendance_status.in_(("present", "late", "pending_review")),
+            ).correlate(RosterAssignment).limit(1).scalar_subquery(),
+        ),
+        RosterAssignment.shift_id, Employee.full_name, Employee.service_line,
+        RosterAssignment.post_id, Office.timezone, Shift.grace_period_minutes,
+    ).join(Employee, Employee.id == RosterAssignment.employee_id).join(
+        Office, Office.id == RosterAssignment.office_id,
+    ).outerjoin(Shift, and_(
+        Shift.id == RosterAssignment.shift_id, Shift.organization_id == RosterAssignment.organization_id,
+    )).where(
         RosterAssignment.employee_id.in_(employee_scope), RosterAssignment.office_id.in_(sites),
         RosterAssignment.duty_date.between(start, end), RosterAssignment.status.in_(valid),
     )
@@ -43,7 +107,7 @@ async def roster_coverage(db, employee_scope, sites, start, end, now, service_li
     published = select(
         EmployeeDailyShift.employee_id, Office.id, EmployeeDailyShift.work_date,
         Shift.start_time, Shift.end_time, Shift.crosses_midnight, Shift.id, Office.timezone,
-        Employee.full_name,
+        Employee.full_name, Employee.service_line, Shift.grace_period_minutes,
     ).select_from(EmployeeDailyShift).join(Employee, Employee.id == EmployeeDailyShift.employee_id).join(
         EmployeeOffice, and_(EmployeeOffice.employee_id == Employee.id, EmployeeOffice.is_primary.is_(True)),
     ).join(Office, Office.id == EmployeeOffice.office_id).outerjoin(
@@ -59,20 +123,23 @@ async def roster_coverage(db, employee_scope, sites, start, end, now, service_li
         ~select(RosterAssignment.id).where(
             RosterAssignment.employee_id == EmployeeDailyShift.employee_id,
             RosterAssignment.duty_date == EmployeeDailyShift.work_date,
-            RosterAssignment.status.in_(valid),
+            RosterAssignment.status.in_((*valid, "replaced")),
         ).exists(),
     )
     existing_days = {(row[0], row[2]) for row in shifts}
-    for employee, office, day, starts, ends, overnight, shift_id, zone, name in await db.execute(published):
+    for employee, office, day, starts, ends, overnight, shift_id, zone, name, line, grace in await db.execute(published):
         existing_days.add((employee, day))
+        if shift_id is None and detail_rows is not None:
+            detail_rows.append((employee, office, day, None, None, None, "off", None))
         if shift_id is not None:
             window = shift_window(day, starts, ends, overnight, zone, now.tzinfo)
-            shifts.append((employee, office, day, *window, None, shift_id, name))
+            shifts.append((employee, office, day, *window, None, shift_id, name, line, None, zone, grace))
 
     effective = select(
         EmployeeShiftAssignment.employee_id, Office.id, EmployeeShiftAssignment.effective_from,
         EmployeeShiftAssignment.effective_until, Shift.start_time, Shift.end_time,
-        Shift.crosses_midnight, Shift.id, Office.timezone, Employee.full_name,
+        Shift.crosses_midnight, Shift.id, Office.timezone, Employee.full_name, Employee.service_line,
+        Shift.grace_period_minutes,
     ).select_from(EmployeeShiftAssignment).join(Employee, Employee.id == EmployeeShiftAssignment.employee_id).join(
         EmployeeOffice, and_(EmployeeOffice.employee_id == Employee.id, EmployeeOffice.is_primary.is_(True)),
     ).join(Office, Office.id == EmployeeOffice.office_id).join(
@@ -84,28 +151,33 @@ async def roster_coverage(db, employee_scope, sites, start, end, now, service_li
     # A roster in another office still overrides the primary-office template.
     roster_days = await db.execute(select(RosterAssignment.employee_id, RosterAssignment.duty_date).where(
         RosterAssignment.employee_id.in_(employee_scope), RosterAssignment.duty_date.between(start, end),
-        RosterAssignment.status.in_(valid),
+        RosterAssignment.status.in_((*valid, "replaced")),
     ))
     existing_days.update((employee, day) for employee, day in roster_days)
-    for employee, office, first, last, starts, ends, overnight, shift_id, zone, name in await db.execute(effective):
+    for employee, office, first, last, starts, ends, overnight, shift_id, zone, name, line, grace in await db.execute(effective):
         day = max(first, start)
         while day <= min(last, end):
             if (employee, day) not in existing_days:
                 existing_days.add((employee, day))
                 window = shift_window(day, starts, ends, overnight, zone, now.tzinfo)
-                shifts.append((employee, office, day, *window, None, shift_id, name))
+                shifts.append((employee, office, day, *window, None, shift_id, name, line, None, zone, grace))
             day += timedelta(days=1)
+
+    if include_calendar:
+        shifts.extend(await fixed_calendar_rows(db, employee_scope, sites, start, end, existing_days, now, detail_rows))
 
     daily = defaultdict(counts)
     by_site = defaultdict(counts)
     snapshot_rows = []
+    running_rows = []
     if not shifts:
-        return daily, by_site, snapshot_rows
+        return daily, by_site, snapshot_rows, running_rows
 
     employees = {row[0] for row in shifts}
     records = (await db.scalars(select(AttendanceRecord).where(
         AttendanceRecord.employee_id.in_(employees), AttendanceRecord.office_id.in_(sites),
         AttendanceRecord.attendance_date.between(start, end),
+        AttendanceRecord.assignment_review_required.is_(False),
         AttendanceRecord.actual_check_in.is_not(None),
         AttendanceRecord.attendance_status.in_(("present", "late", "pending_review")),
     ).order_by(AttendanceRecord.actual_check_in, AttendanceRecord.id))).all()
@@ -114,17 +186,23 @@ async def roster_coverage(db, employee_scope, sites, start, end, now, service_li
     for record in records:
         grouped[(record.employee_id, record.office_id, record.attendance_date)].append(record)
     leaves = defaultdict(list)
-    for employee, starts, ends in await db.execute(select(
+    for employee, starts, ends, kind in await db.execute(select(
         LeaveAbsence.employee_id, LeaveAbsence.start_date, LeaveAbsence.end_date,
-    ).where(
+        func.coalesce(LeaveRequest.leave_type, LeaveAbsence.leave_type),
+    ).select_from(LeaveAbsence).outerjoin(LeaveRequest, and_(
+        LeaveRequest.leave_absence_id == LeaveAbsence.id,
+        LeaveRequest.employee_id == LeaveAbsence.employee_id,
+        LeaveRequest.organization_id == LeaveAbsence.organization_id,
+        LeaveRequest.status == "approved",
+    )).where(
         LeaveAbsence.employee_id.in_(employees), LeaveAbsence.status == "approved",
         LeaveAbsence.start_date <= end, LeaveAbsence.end_date >= start,
     )):
-        leaves[employee].append((starts, ends))
+        leaves[employee].append((starts, ends, kind))
 
     # Reserve linked records first, then match each unlinked record to at most one shift.
     used = {row[5] for row in shifts if row[5] in records_by_id}
-    for employee, office, day, starts, ends, linked, shift, name in sorted(
+    for employee, office, day, starts, ends, linked, shift, name, line, destination, zone, grace in sorted(
         shifts, key=lambda row: (row[3], row[0], row[1]),
     ):
         record = records_by_id.get(linked)
@@ -132,7 +210,7 @@ async def roster_coverage(db, employee_scope, sites, start, end, now, service_li
             record = None
         if record is None:
             candidates = [record for record in grouped[(employee, office, day)]
-                          if record.id not in used and record.shift_id in (None, shift)
+                          if record.roster_assignment_id is None and record.id not in used and record.shift_id in (None, shift)
                           and starts - timedelta(hours=2) <= record.actual_check_in < ends]
             record = min(candidates, default=None, key=lambda record: abs(record.actual_check_in - starts))
             if record:
@@ -140,17 +218,33 @@ async def roster_coverage(db, employee_scope, sites, start, end, now, service_li
         if record:
             state = ("pending_review" if record.attendance_status == "pending_review"
                      or record.approval_status == "pending" else "present")
-        elif any(first <= day <= last for first, last in leaves[employee]):
+        elif any(first <= day <= last for first, last, _ in leaves[employee]):
             state = "on_leave"
         elif now < starts:
             state = "not_started"
         else:
-            state = "absent" if now >= ends else "not_checked_in"
+            state = "absent" if now >= ends + timedelta(minutes=60) else "not_checked_in"
+        if detail_rows is not None:
+            detail_state = state
+            if state == "on_leave":
+                kind = next(k for first, last, k in leaves[employee] if first <= day <= last)
+                if kind in {"annual", "sick", "permission"}:
+                    detail_state = kind
+            detail_rows.append((employee, office, day, starts, ends, shift, detail_state,
+                                record.id if record else None))
         daily[day]["scheduled"] += 1
         daily[day][state] += 1
         by_site[(office, day)]["scheduled"] += 1
         by_site[(office, day)][state] += 1
-        if day == end:
+        running = starts <= now < ends
+        if day == end or running:
             snapshot_rows.append({"employee_name": name, "office_id": office, "starts_at": starts,
-                                  "ends_at": ends, "status": state})
-    return daily, by_site, snapshot_rows
+                                  "ends_at": ends, "status": state, "timezone": zone})
+        if running:
+            running_rows.append({
+                "employee_id": employee, "employee_name": name, "office_id": office,
+                "shift_id": shift, "service_line": line, "destination_id": destination,
+                "starts_at": starts, "ends_at": ends, "duty_date": day,
+                "status": state, "timezone": zone, "grace_minutes": grace or 0,
+            })
+    return daily, by_site, snapshot_rows, running_rows

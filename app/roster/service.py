@@ -102,9 +102,11 @@ async def create_assignment(db: AsyncSession, ctx: TenantContext, payload, reque
         # managers with office scope can assign within scope
         if not (ctx.can_manage_office(office.organization_id, office.id) or (ctx.roles & {BUJP_ADMIN, SQUAD_LEADER, KORLAP})):
             raise ForbiddenError("Employee scope required")
+    await db.execute(select(Employee.id).where(Employee.id == emp.id).with_for_update())
+    await db.execute(select(RosterPost.id).where(RosterPost.id == post.id).with_for_update())
     overlap = await db.scalar(select(RosterAssignment.id).where(
-        RosterAssignment.post_id == post.id,
-        RosterAssignment.status.in_(["assigned", "checked_in", "checked_out"]),
+        or_(RosterAssignment.post_id == post.id, RosterAssignment.employee_id == emp.id),
+        RosterAssignment.status.in_(["assigned", "checked_in", "checked_out", "completed", "missed"]),
         RosterAssignment.planned_start < payload.planned_end,
         RosterAssignment.planned_end > payload.planned_start,
     ))
@@ -175,6 +177,8 @@ async def _attendance_assignment(db: AsyncSession, record):
         RosterAssignment.employee_id == record.employee_id,
         RosterAssignment.status.in_(["assigned", "checked_in", "checked_out"]),
     )
+    if record.roster_assignment_id:
+        stmt = stmt.where(RosterAssignment.id == record.roster_assignment_id)
     linked = (await db.execute(stmt.where(
         RosterAssignment.attendance_record_id == record.id
     ).with_for_update(of=RosterAssignment))).first()
@@ -204,6 +208,7 @@ async def sync_roster_attendance(db: AsyncSession, record, *, checked_out: bool 
     if match is None:
         return
     assignment, _ = match
+    record.roster_assignment_id = assignment.id
     assignment.attendance_record_id = record.id
     if checked_out:
         assignment.status = "checked_out"
@@ -462,20 +467,37 @@ async def create_bko(db: AsyncSession, ctx: TenantContext, payload, request: Req
         replaced = await db.get(Employee, payload.replaces_employee_id)
         if not replaced or replaced.organization_id != office.organization_id:
             raise ValidationError("Replaced employee not found in organization")
+    await db.execute(select(Employee.id).where(Employee.id == replacement.id).with_for_update())
     conflict = await db.scalar(select(RosterAssignment.id).where(
         RosterAssignment.employee_id == replacement.id,
-        RosterAssignment.status.in_(["assigned", "checked_in", "checked_out"]),
+        RosterAssignment.status.in_(["assigned", "checked_in", "checked_out", "completed", "missed"]),
         RosterAssignment.planned_start < payload.planned_end,
         RosterAssignment.planned_end > payload.planned_start,
     ))
     if conflict:
         raise ConflictError("Replacement employee has conflicting assignment")
+    from app.models.entities import EmployeeOffice
+    origin = await db.scalar(select(EmployeeOffice.office_id).where(
+        EmployeeOffice.employee_id == replacement.id, EmployeeOffice.is_primary.is_(True),
+        EmployeeOffice.organization_id == office.organization_id))
+    if payload.replaces_employee_id:
+        original = await db.scalar(select(RosterAssignment).where(
+            RosterAssignment.post_id == post.id, RosterAssignment.employee_id == payload.replaces_employee_id,
+            RosterAssignment.office_id == office.id, RosterAssignment.duty_date == payload.duty_date,
+            RosterAssignment.planned_start == payload.planned_start,
+            RosterAssignment.planned_end == payload.planned_end,
+            RosterAssignment.status == "assigned", RosterAssignment.attendance_record_id.is_(None),
+        ).with_for_update())
+        if not original:
+            raise ConflictError("Penugasan asal tidak cocok atau sudah dimulai")
+        original.status = "replaced"
+        await db.flush()
     bko = BkoAssignment(
         organization_id=office.organization_id, office_id=office.id, post_id=post.id,
         replaces_employee_id=payload.replaces_employee_id, replacement_employee_id=replacement.id,
         shift_id=payload.shift_id, duty_date=payload.duty_date, planned_start=payload.planned_start,
         planned_end=payload.planned_end, reason=payload.reason, idempotency_key=payload.idempotency_key,
-        created_by=ctx.user.id, metadata_json={},
+        created_by=ctx.user.id, metadata_json={"origin": str(origin) if origin else None},
     )
     db.add(bko)
     await db.flush()

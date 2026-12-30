@@ -35,7 +35,7 @@ export function WeekPatterns({ initialOffice }: { initialOffice: string }) {
   const [office, setOffice] = useState(initialOffice);
   const [client, setClient] = useState("");
   return <Card><CardHeader><CardTitle>Pola penugasan mingguan</CardTitle>
-    <p className="text-sm text-muted-foreground">Atur paket per hari, tim, dan shift. Setelah roster terbit, tinjau calon petugas dan terapkan pola untuk minggu pilihan.</p>
+    <p className="text-sm text-muted-foreground">Atur area per hari, tim, dan shift. Setelah roster terbit, tinjau calon petugas dan terapkan pola untuk minggu pilihan.</p>
   </CardHeader><CardContent className="space-y-4">
     <CleaningSiteFilter client={client} setClient={setClient} site={office} setSite={setOffice} />
     {office ? <PatternEditor key={office} office={office} /> : <p className="text-sm text-muted-foreground">Pilih site untuk mengelola pola.</p>}
@@ -98,7 +98,7 @@ function PatternEditor({ office }: { office: string }) {
     setDirty(true);
     setRun(undefined);
   }
-  if (config.isPending) return <p className="text-sm">Memuat paket dan shift…</p>;
+  if (config.isPending) return <p className="text-sm">Memuat area dan shift…</p>;
   if (!config.data) return <Alert variant="destructive">{config.error?.message}</Alert>;
   const options = config.data;
   const time = new Intl.DateTimeFormat("id-ID", { timeZone: options.timezone ?? "Asia/Jakarta", hour: "2-digit", minute: "2-digit" });
@@ -113,14 +113,14 @@ function PatternEditor({ office }: { office: string }) {
         setName(event.target.value); setDirty(true); setRun(undefined);
       }} /></label>
     </div>
-    {!options.areas.length && <Alert variant="info">Buat paket aktif pada site ini untuk menyusun pola.</Alert>}
+    {!options.areas.length && <Alert variant="info">Buat area aktif pada site ini untuk menyusun pola.</Alert>}
     {rules.map(({ key, rule }, index) => <fieldset key={key} className="grid gap-2 rounded border p-3 sm:grid-cols-3" disabled={busy}>
       <legend className="text-sm font-medium">Aturan {index + 1}</legend>
       <label className="grid gap-1 text-sm">Hari<Select value={rule.weekday} onChange={(event) => changeRule(key, { weekday: Number(event.target.value) })}>
         {days.map((day, i) => <option key={day} value={i}>{day}</option>)}
       </Select></label>
-      <label className="grid gap-1 text-sm">Paket<Select value={rule.area_id} onChange={(event) => changeRule(key, { area_id: event.target.value })}>
-        <option value="">Pilih paket</option>{options.areas.map((area) => <option key={area.id} value={area.id}>{area.name} · {area.workers_required} petugas</option>)}
+      <label className="grid gap-1 text-sm">Area<Select value={rule.area_id} onChange={(event) => changeRule(key, { area_id: event.target.value })}>
+        <option value="">Pilih area</option>{options.areas.map((area) => <option key={area.id} value={area.id}>{area.name} · {area.workers_required} petugas</option>)}
       </Select></label>
       <label className="grid gap-1 text-sm">Shift<Select value={rule.shift_id} onChange={(event) => changeRule(key, { shift_id: event.target.value })}>
         <option value="">Pilih shift</option>{options.shifts.map((shift) => <option key={shift.id} value={shift.id}>{shift.name}</option>)}
@@ -140,7 +140,7 @@ function PatternEditor({ office }: { office: string }) {
       <Button variant="ghost" className="justify-self-start" disabled={rules.length === 1}
         onClick={() => { setRules(rules.filter((entry) => entry.key !== key)); setDirty(true); setRun(undefined); }}>Hapus aturan</Button>
     </fieldset>)}
-    {duplicate && <p className="text-sm text-destructive">Paket, hari, dan shift yang sama hanya boleh muncul sekali.</p>}
+    {duplicate && <p className="text-sm text-destructive">Area, hari, dan shift yang sama hanya boleh muncul sekali.</p>}
     <div className="flex gap-2">
       <Button variant="outline" disabled={busy || rules.length >= 100} onClick={() => {
         setRules([...rules, { key: nextKey, rule: blankRule }]); setNextKey(nextKey + 1); setDirty(true); setRun(undefined);
@@ -162,7 +162,7 @@ function PatternEditor({ office }: { office: string }) {
       {run && <div className="overflow-x-auto">
         <p className="mb-2 text-sm font-medium" role="status">{run.rows.filter((row) => row.status === (run.applied ? "created" : "ready")).length} {run.applied ? "dibuat" : "siap"} · {run.rows.filter((row) => row.status === "pending").length} perlu penugasan</p>
         <table className="min-w-[44rem] text-left text-sm">
-          <thead className="border-b"><tr><th>Tanggal</th><th>Paket</th><th>Shift</th><th>Petugas</th><th>Status</th></tr></thead>
+          <thead className="border-b"><tr><th>Tanggal</th><th>Area</th><th>Shift</th><th>Petugas</th><th>Status</th></tr></thead>
           <tbody className="divide-y">{run.rows.map((row) => <tr key={`${row.duty_date}:${row.shift_id}:${row.area_id}`}>
             <td className="py-2">{row.duty_date}</td><td>{row.area_name}</td>
             <td>{options.shifts.find((item) => item.id === row.shift_id)?.name ?? "—"}

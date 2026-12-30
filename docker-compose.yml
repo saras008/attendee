@@ -1,4 +1,12 @@
 # PostgreSQL and Redis back the API. External S3-compatible storage is optional.
+# Local-first defaults: all published ports bind to loopback. For production use,
+# layer docker-compose.prod.yml on top (see docs/PRODUCTION_DEPLOYMENT.md).
+x-default-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "5"
+
 x-evidence-environment: &evidence-environment
   ATTENDANCE_EVIDENCE_STORAGE_BACKEND: ${ATTENDANCE_EVIDENCE_STORAGE_BACKEND:-local}
   ATTENDANCE_EVIDENCE_S3_BUCKET: ${ATTENDANCE_EVIDENCE_S3_BUCKET:-attendance-evidence}
@@ -18,6 +26,9 @@ services:
     image: postgis/postgis:16-3.4
     container_name: attendance-postgres
     restart: unless-stopped
+    init: true
+    stop_grace_period: 30s
+    security_opt: ["no-new-privileges:true"]
     environment:
       POSTGRES_DB: attendance
       POSTGRES_USER: attendance
@@ -26,18 +37,32 @@ services:
       - "127.0.0.1:${POSTGRES_HOST_PORT:-15432}:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
+    shm_size: "256mb"
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U attendance -d attendance"]
       interval: 5s
       timeout: 5s
       retries: 15
+    deploy:
+      resources:
+        limits:
+          cpus: "2.0"
+          memory: 2G
+          pids: 300
+        reservations:
+          cpus: "0.25"
+          memory: 512M
+    logging: *default-logging
     networks: [attendance]
 
   redis:
     image: redis:7.4-alpine
     container_name: attendance-redis
     restart: unless-stopped
-    command: ["redis-server", "--appendonly", "yes", "--requirepass", "${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}"]
+    init: true
+    stop_grace_period: 20s
+    security_opt: ["no-new-privileges:true"]
+    command: ["redis-server", "--appendonly", "yes", "--appendfsync", "everysec", "--requirepass", "${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}"]
     environment:
       REDIS_PASSWORD: ${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}
     ports:
@@ -49,6 +74,16 @@ services:
       interval: 5s
       timeout: 5s
       retries: 15
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 512M
+          pids: 100
+        reservations:
+          cpus: "0.1"
+          memory: 128M
+    logging: *default-logging
     networks: [attendance]
 
   # CPU-only by default. See docs/PHASE3.md for GPU deployment notes.
@@ -56,8 +91,12 @@ services:
     build: .
     container_name: attendance-api
     restart: unless-stopped
+    init: true
+    stop_grace_period: 30s
+    security_opt: ["no-new-privileges:true"]
     env_file: .env
     environment:
+      APP_ENV: ${APP_ENV:-development}
       <<: *evidence-environment
       DATABASE_URL: postgresql+asyncpg://attendance:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@postgres:5432/attendance
       REDIS_URL: redis://:${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}@redis:6379/0
@@ -70,6 +109,7 @@ services:
       - "${API_BIND_ADDRESS:-127.0.0.1}:8000:8000"
     volumes:
       - ./models:/app/models:ro
+      - ./storage/apk-trust:/app/apk-trust:ro
       - attendance_evidence_data:/app/storage/attendance-evidence
       - ops_state:/app/storage/state
       - ./backups:/app/backups:ro
@@ -89,9 +129,11 @@ services:
         limits:
           cpus: "2.0"
           memory: 2G
+          pids: 300
         reservations:
           cpus: "0.5"
           memory: 512M
+    logging: *default-logging
     command: >
       sh -c "alembic upgrade head &&
              python -m app.bootstrap &&
@@ -106,18 +148,22 @@ services:
         NEXT_PUBLIC_PREVIEW_PAGES_ENABLED: ${NEXT_PUBLIC_PREVIEW_PAGES_ENABLED:-false}
     container_name: attendance-web
     restart: unless-stopped
+    init: true
+    stop_grace_period: 30s
+    security_opt: ["no-new-privileges:true"]
     env_file:
       - path: ./frontend/.env
         required: false
     environment:
       BACKEND_ORIGIN: http://api:8000
       BACKEND_BASE_PATH: /api/v1
+      DEVICE_WEB_BFF_KEY: ${DEVICE_WEB_BFF_KEY:-}
       NEXT_PUBLIC_APP_URL: ${APP_URL:-http://localhost:3000}
       NEXT_PUBLIC_PREVIEW_PAGES_ENABLED: ${NEXT_PUBLIC_PREVIEW_PAGES_ENABLED:-false}
       COOKIE_SECURE: ${COOKIE_SECURE:-false}
       COOKIE_SAME_SITE: ${COOKIE_SAME_SITE:-lax}
     ports:
-      - "127.0.0.1:3000:3000"
+      - "${WEB_BIND_ADDRESS:-127.0.0.1}:3000:3000"
     depends_on:
       api:
         condition: service_healthy
@@ -129,6 +175,16 @@ services:
       timeout: 5s
       retries: 10
       start_period: 20s
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 1G
+          pids: 200
+        reservations:
+          cpus: "0.25"
+          memory: 256M
+    logging: *default-logging
     networks: [attendance]
 
   # Daily retention lifecycle runner. State is shared with the API so
@@ -137,8 +193,12 @@ services:
     build: .
     container_name: attendance-cleanup
     restart: unless-stopped
+    init: true
+    stop_grace_period: 20s
+    security_opt: ["no-new-privileges:true"]
     env_file: .env
     environment:
+      APP_ENV: ${APP_ENV:-development}
       <<: *evidence-environment
       DATABASE_URL: postgresql+asyncpg://attendance:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@postgres:5432/attendance
       REDIS_URL: redis://:${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}@redis:6379/0
@@ -152,6 +212,16 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 512M
+          pids: 100
+        reservations:
+          cpus: "0.1"
+          memory: 128M
+    logging: *default-logging
     networks: [attendance]
     command: >
       sh -c "while true; do python -m app.jobs.run_cleanup || true; sleep 86400; done"
@@ -161,6 +231,8 @@ services:
     image: python:3.12-slim
     container_name: attendance-model-downloader
     profiles: ["models"]
+    security_opt: ["no-new-privileges:true"]
+    logging: *default-logging
     volumes:
       - ./models:/models
     command:

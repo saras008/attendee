@@ -195,3 +195,121 @@ def test_position_directory_is_read_only_for_supervisors_and_hidden_from_clients
     permissions = client.get("/api/v1/auth/permissions", headers=client_headers).json()
     assert permissions["permissions"]["positions.read"] is False
     assert permissions["permissions"]["departments.read"] is False
+
+
+def test_department_directory_matches_position_read_roles(client, seed):
+    admin_headers = auth_headers(client)
+    department = client.post(
+        f"/api/v1/departments?organization_id={seed['org'].id}",
+        headers=admin_headers,
+        json={"name": "Engineering", "code": "ENG"},
+    ).json()
+
+    supervisor_headers = secondary_headers(
+        client, seed, email="department-supervisor@example.com", roles=["supervisor"]
+    )
+    assert client.get("/api/v1/departments", headers=supervisor_headers).status_code == 200
+    assert client.get(f"/api/v1/departments/{department['id']}", headers=supervisor_headers).status_code == 200
+
+    for email, role in (
+        ("department-client@example.com", "client_viewer"),
+        ("department-employee@example.com", "employee"),
+    ):
+        headers = secondary_headers(client, seed, email=email, roles=[role])
+        assert client.get("/api/v1/departments", headers=headers).status_code == 403
+        assert client.get(f"/api/v1/departments/{department['id']}", headers=headers).status_code == 403
+        assert client.get("/api/v1/positions", headers=headers).status_code == 403
+
+
+def test_taxonomy_description_can_be_cleared_without_affecting_partial_updates(client, seed):
+    headers = auth_headers(client)
+    department = client.post(
+        f"/api/v1/departments?organization_id={seed['org'].id}",
+        headers=headers,
+        json={"name": "Engineering", "code": "ENG", "description": "Awal"},
+    ).json()
+    position = client.post(
+        f"/api/v1/positions?organization_id={seed['org'].id}",
+        headers=headers,
+        json={"name": "Lead", "code": "LEAD", "description": "Awal"},
+    ).json()
+
+    partial = client.patch(
+        f"/api/v1/departments/{department['id']}", headers=headers,
+        json={"name": "Engineering Baru"},
+    )
+    assert partial.status_code == 200, partial.text
+    assert partial.json()["description"] == "Awal"
+
+    cleared = client.patch(
+        f"/api/v1/departments/{department['id']}", headers=headers,
+        json={"description": None},
+    )
+    assert cleared.status_code == 200, cleared.text
+    assert cleared.json()["description"] is None
+
+    position_cleared = client.patch(
+        f"/api/v1/positions/{position['id']}", headers=headers,
+        json={"description": None},
+    )
+    assert position_cleared.status_code == 200, position_cleared.text
+    assert position_cleared.json()["description"] is None
+
+
+def test_deactivation_conflict_message_is_indonesian(client, seed):
+    headers = auth_headers(client)
+    department = client.post(
+        f"/api/v1/departments?organization_id={seed['org'].id}", headers=headers,
+        json={"name": "Engineering", "code": "ENG"},
+    ).json()
+    position = client.post(
+        f"/api/v1/positions?organization_id={seed['org'].id}", headers=headers,
+        json={"name": "Guard", "code": "GRD"},
+    ).json()
+    client.post(
+        f"/api/v1/employees?organization_id={seed['org'].id}", headers=headers,
+        json={
+            "employee_number": "CONFLICT-1",
+            "full_name": "Conflict Example",
+            "department_id": department["id"],
+            "position_id": position["id"],
+        },
+    )
+
+    department_response = client.patch(
+        f"/api/v1/departments/{department['id']}/status", headers=headers,
+        json={"status": "inactive"},
+    )
+    assert department_response.status_code == 409
+    assert "Divisi masih digunakan" in department_response.json()["detail"]
+
+    position_response = client.patch(
+        f"/api/v1/positions/{position['id']}/status", headers=headers,
+        json={"status": "inactive"},
+    )
+    assert position_response.status_code == 409
+    assert "Jabatan masih digunakan" in position_response.json()["detail"]
+
+
+def test_global_search_matches_taxonomy_code_and_respects_permission(client, seed):
+    admin_headers = auth_headers(client)
+    client.post(
+        f"/api/v1/departments?organization_id={seed['org'].id}", headers=admin_headers,
+        json={"name": "Kebersihan", "code": "CLN-99"},
+    )
+    client.post(
+        f"/api/v1/positions?organization_id={seed['org'].id}", headers=admin_headers,
+        json={"name": "Petugas Kebersihan", "code": "CLN-99"},
+    )
+
+    admin_results = client.get("/api/v1/search", headers=admin_headers, params={"q": "CLN-99"}).json()["items"]
+    types = {item["type"] for item in admin_results}
+    assert {"department", "position"}.issubset(types)
+    assert any(item["href"] == "/structure?tab=departments" for item in admin_results)
+    assert any(item["href"] == "/structure?tab=positions" for item in admin_results)
+
+    client_headers = secondary_headers(
+        client, seed, email="search-client@example.com", roles=["client_viewer"]
+    )
+    client_results = client.get("/api/v1/search", headers=client_headers, params={"q": "CLN-99"}).json()["items"]
+    assert not any(item["type"] in {"department", "position"} for item in client_results)

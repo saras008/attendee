@@ -426,10 +426,10 @@ export default function EmployeeDetailPage() {
                   <Input id="phone" disabled={!canWrite || !isHrAdmin} {...profileForm.register("phone")} />
                 </FormField>
                 <FormField label="Department" htmlFor="department_id" hint={employee.department_name ? `Current: ${employee.department_name}` : "Optional"}>
-                  <DepartmentPicker value={watchedDepartmentId} onChange={(v) => profileForm.setValue("department_id", v, { shouldDirty: true })} ariaLabel="Department" placeholder="Select department" disabled={!canWrite} />
+                  <DepartmentPicker value={watchedDepartmentId} valueLabel={employee.department_name} onChange={(v) => profileForm.setValue("department_id", v, { shouldDirty: true })} ariaLabel="Department" placeholder="Select department" disabled={!canWrite} />
                 </FormField>
                 <FormField label="Position" htmlFor="position_id" hint={employee.position_name ? `Current: ${employee.position_name}` : "Optional"}>
-                  <PositionPicker value={watchedPositionId} onChange={(v) => profileForm.setValue("position_id", v, { shouldDirty: true })} ariaLabel="Position" placeholder="Select position" disabled={!canWrite} />
+                  <PositionPicker value={watchedPositionId} valueLabel={employee.position_name} onChange={(v) => profileForm.setValue("position_id", v, { shouldDirty: true })} ariaLabel="Position" placeholder="Select position" disabled={!canWrite} />
                 </FormField>
                 <FormField label="Lini layanan" htmlFor="service_line" hint="Menentukan menu kerja di aplikasi mobile." required>
                   <Select id="service_line" disabled={!canWrite} {...profileForm.register("service_line")}>

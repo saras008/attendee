@@ -82,6 +82,28 @@ class Settings(BaseSettings):
     attendance_default_timezone: str = "Asia/Jakarta"
 
     # Phase 7 - device binding & attendance evidence (additive, feature-flagged)
+    device_web_bff_key: str | None = Field(default=None, min_length=32, repr=False)
+    web_mfa_enabled: bool = False
+    web_mfa_origin: str = "http://localhost:3000"
+    policy_publication_orgs: list[str] | None = None
+    policy_push_url: str = ""
+    policy_push_token: str = Field(default="", repr=False)
+    device_notifications_enabled: bool = False
+    device_smtp_host: str = ""
+    device_smtp_port: int = 465
+    device_smtp_from: str = ""
+    device_smtp_username: str = ""
+    device_smtp_password: str = Field(default="", repr=False)
+    apk_security_mode: Literal["off", "observe", "enforce"] = "off"
+    apk_signer_sha256: str = ""
+    apk_artifact_sha256: str = ""
+    apk_min_version_code: int = Field(default=1, ge=1)
+    apk_attestation_roots_file: str = ""
+    apk_revocations_file: str = ""
+    apk_revocations_max_age_seconds: int = Field(default=86400, ge=60, le=86400)
+    device_proofs_enabled: bool = False
+    device_registration_enabled: bool = False
+    device_replacement_enabled: bool = False
     device_binding_required: bool = False
     device_binding_enforce_on_refresh: bool = False
     attendance_evidence_enabled: bool = False
@@ -119,9 +141,25 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def validate_production_readiness(self) -> "Settings":
+        for digests in (self.apk_signer_sha256, self.apk_artifact_sha256):
+            if digests and not all(re.fullmatch(r"[0-9a-f]{64}", d.strip()) for d in digests.split(",")):
+                raise ValueError("APK digests must be comma-separated lowercase SHA-256 hex")
+        if self.apk_security_mode != "off" and not self.device_proofs_enabled:
+            raise ValueError("APK evaluation requires DEVICE_PROOFS_ENABLED")
+        if self.apk_security_mode == "enforce" and not all((
+            self.apk_signer_sha256, self.apk_artifact_sha256,
+            self.apk_attestation_roots_file, self.apk_revocations_file,
+        )):
+            raise ValueError("APK enforcement requires signer and artifact pins, roots and revocation data")
+        if self.device_notifications_enabled and not (self.device_smtp_host and self.device_smtp_from):
+            raise ValueError("Device notifications require an SMTP host and sender")
+        if self.web_mfa_enabled and not self.device_web_bff_key:
+            raise ValueError("Web MFA requires the private BFF credential")
         if self.app_env.strip().lower() not in {"prod", "production"}:
             return self
 
+        if self.web_mfa_enabled and not self.web_mfa_origin.startswith("https://"):
+            raise ValueError("Web MFA requires an HTTPS origin in production")
         if len(self.secret_key) < 32 or self._is_placeholder(self.secret_key):
             raise ValueError("Production SECRET_KEY must be a non-placeholder value of at least 32 characters")
         if len(self.bootstrap_admin_password) < 16 or self._is_placeholder(

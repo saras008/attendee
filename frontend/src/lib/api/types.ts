@@ -16,6 +16,13 @@ export type PermissionKey =
   | "employees.import"
   | "accounts.manage"
   | "reports.read"
+  | "reports.export"
+  | "reports.personal_detail"
+  | "reports.payroll"
+  | "reports.approve"
+  | "reports.lock"
+  | "reports.reopen"
+  | "reports.governance"
   | "audit.read"
   | "users.read"
   | "roles.read"
@@ -36,6 +43,8 @@ export interface PermissionsPayload {
   is_auditor: boolean;
   can_read_all: boolean;
   permissions: Record<PermissionKey, boolean>;
+  reports_modes?: ReportMode[];
+  reports_monitoring_source?: "summary" | "client_portal" | null;
 }
 
 export interface AuditLogItem {
@@ -404,6 +413,7 @@ export interface AttendanceRecord {
   attendance_date: string | null;
   attendance_status: string;
   approval_status: string;
+  verification_status?: "terverifikasi" | "perlu_tinjauan" | "ditolak" | "bukti_tidak_lengkap" | null;
   exception_codes?: string[];
   office_name?: string | null;
   location_review?: {
@@ -916,12 +926,120 @@ export interface RosterAssignment {
   notes: string | null;
 }
 
+export type ReportMode = "monitoring" | "rekap" | "tata-kelola";
+
+export interface SummaryKpis {
+  pemenuhan_shift_berjalan: number | null;
+  kekurangan_personel: number;
+  hadir_tercatat: number;
+  belum_check_in: number;
+  belum_check_in_melewati_toleransi: number;
+  karyawan_aktif: number;
+  terjadwal_hari_ini: number;
+  terlambat: number;
+  izin_sakit_cuti: number;
+  hadir_vs_aktif: number | null;
+}
+
+export interface SummarySiteAttendance {
+  overdue?: number;
+  id: string;
+  name: string;
+  need: number;
+  filled: number;
+  shortfall: number;
+  coverage_pct: number | null;
+  basis: "staffing_target" | "scheduled_shift";
+  status: string;
+  status_label: string;
+  present: number;
+  late: number;
+  pending_review: number;
+}
+
+export interface SummaryAlert {
+  id: string;
+  severity: "kritis" | "tinggi" | "sedang" | "informasi";
+  title: string;
+  detail: string | null;
+  office_id: string | null;
+  href: string | null;
+}
+
+export interface DashboardSummaryData {
+  is_historical: boolean;
+  final_day: {scheduled:number; filled:number; shortfall:number; coverage_pct:number|null; pending_review:number; on_leave:number; absent:number} | null;
+  attendance: Array<{date:string; scheduled:number; coverage_pct:number|null}>;
+  roster_rows: Array<{employee_name:string; office_id:string; starts_at:string; ends_at:string; timezone:string; status:string}>;
+  roster_pages: number;
+  roster: {present:number; scheduled:number; pending_review:number; not_checked_in:number; not_started:number; absent:number; on_leave:number};
+
+  generated_at: string;
+  snapshot_date: string;
+  snapshot_timezone: string;
+  sites: Array<{ id: string; name: string; organization_id: string }>;
+  organizations: Array<{ id: string; name: string }>;
+  site_attendance: SummarySiteAttendance[];
+  running_shift: {
+    timezone: string;
+    local_date: string;
+    need: number;
+    filled: number;
+    shortfall: number;
+    coverage_pct: number | null;
+    basis: "staffing_target" | "scheduled_shift" | "mixed";
+    pending_review: number;
+    on_leave: number;
+    not_checked_in: number;
+    not_checked_in_overdue: number;
+    target_sites: number;
+    fallback_sites: number;
+  } | null;
+  kpis: SummaryKpis | null;
+  alerts: SummaryAlert[];
+  unavailable_signals: string[];
+  has_unfinished_shifts: boolean;
+  sites_with_different_local_date: number;
+}
+
+export interface ReportEntry {
+  record_id?: string;
+  assignment_id?: string | null;
+  review?: boolean;
+  eligible?: boolean;
+  extra?: number | null;
+  requested?: number | null;
+  approved?: number | null;
+  payroll?: number | null;
+  decision?: "pending" | "approved" | "rejected" | null;
+  approver?: string | null;
+  person: string; date: string; code: string; office: string | null; zone: string;
+  shift: string | null; start: string | null; end: string | null;
+  check_in: string | null; check_out: string | null; approval: string | null;
+  work: number | null; late: number | null; early: number | null; overtime: number | null;
+}
+
+export interface PersonalReport {
+  days: string[];
+  legend: Record<string, string>;
+  entries: ReportEntry[];
+  people: Array<{
+    id: string; number: string; name: string; organization: string; division: string | null;
+    position: string | null; service: string; cells: Record<string, number[]>;
+    present: number; late: number; early: number; absent: number; leave: number;
+    expected: number | null; repeated: boolean; rate: number | null;
+  }>;
+  late_people: number;
+  repeated: number;
+}
+
 export interface ReportData {
+  detail?: PersonalReport | null;
   group_by: string;
   date_from: string;
   date_to: string;
   rows: Array<{ key: string; label: string; metrics: Record<string, number> }>;
-  summary: Record<string, number>;
+  summary: Record<string, number | null>;
   metric_definitions?: Record<string, string>;
   generated_at: string;
 }
@@ -1021,6 +1139,11 @@ export interface WorkSchedule {
   updated_at?: string;
 }
 
+export interface ShiftReferenceSummary {
+  type: string;
+  count: number;
+}
+
 export interface Shift {
   id: string;
   organization_id: string;
@@ -1030,15 +1153,20 @@ export interface Shift {
   end_time: string;
   crosses_midnight: boolean;
   break_duration_minutes: number;
+  inherit_grace: boolean;
   grace_period_minutes: number;
   status: string;
-  assigned_employee_count: number;
+  assigned_employee_count?: number;
   created_at: string;
   updated_at?: string;
 }
 
+export interface ShiftDetail extends Shift {
+  references: ShiftReferenceSummary[];
+}
+
 export interface ShiftTemplate extends Shift {
-  assigned_employee_count: number;
+  assigned_employee_count?: number;
 }
 
 export interface Rotation {

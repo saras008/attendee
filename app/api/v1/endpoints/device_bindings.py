@@ -5,7 +5,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
-from app.models.entities import Employee, User, UserDevice
+from app.models.entities import PersonalBinding, User
 from app.permissions.context import TenantContext
 from app.permissions.dependencies import get_tenant_context
 from app.schemas import DeviceBindingResponse, DeviceResetRequest, MessageResponse
@@ -27,6 +27,18 @@ async def get_user_device(
     if not ctx.can_manage_organization(user.organization_id):
         from app.core.exceptions import ForbiddenError
         raise ForbiddenError("HR or super admin permission required")
+    if user.binding_migrated_at is not None:
+        binding = await db.scalar(select(PersonalBinding).where(
+            PersonalBinding.user_id == user.id, PersonalBinding.organization_id == user.organization_id,
+            PersonalBinding.ended_at.is_(None),
+        ))
+        if binding is None:
+            return None
+        return DeviceBindingResponse(
+            verified=True, id=binding.id, user_id=user.id, device_platform="mobile", device_label=None,
+            status=binding.state, bound_at=binding.activated_at, last_seen_at=None,
+            revoked_at=None, revoke_reason=None,
+        )
     device = await get_active_device(db, user.id)
     if device is None:
         return None

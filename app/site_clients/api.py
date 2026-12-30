@@ -15,7 +15,7 @@ from app.site_clients.schemas import (
     SiteClientUpdate,
 )
 
-router = APIRouter(prefix="/site-clients", tags=["Site & Client"])
+router = APIRouter(prefix="/site-clients", tags=["Lokasi operasional & Klien"])
 
 
 @router.get("", response_model=SiteClientListResponse)

@@ -16,6 +16,8 @@ from app.core.logging_config import configure_logging, request_id_ctx
 from app.core.metrics import metrics
 from app.core.rate_limit import close_rate_limit_pool
 from app.jobs.apply_cleaning_standards import run_periodically
+from app.phase6 import report_files
+from app.services import apk_security, device_notices
 from app.core.versioning import API_VERSION, API_VERSION_HEADER, DEPRECATED_ROUTES
 from app.schemas.errors import ValidationErrorResponse
 
@@ -26,12 +28,36 @@ settings = get_settings()
 
 
 @asynccontextmanager
-async def lifespan(_: FastAPI):
+async def lifespan(application: FastAPI):
+    from app.core.database import get_db
+    from app.attendance.services import policy_notices
     task = asyncio.create_task(run_periodically())
+    retention = None if get_db in application.dependency_overrides else asyncio.create_task(apk_security.purge())
+    notices = (asyncio.create_task(device_notices.run())
+               if settings.device_notifications_enabled and get_db not in application.dependency_overrides else None)
+    policies = None if get_db in application.dependency_overrides else asyncio.create_task(policy_notices.run_periodically())
+    exports = None if get_db in application.dependency_overrides else asyncio.create_task(report_files.run_periodically())
     try:
         yield
     finally:
+        if policies:
+            policies.cancel()
+            with suppress(asyncio.CancelledError):
+                await policies
+        if retention:
+            retention.cancel()
+            with suppress(asyncio.CancelledError):
+                await retention
+        if notices:
+            notices.cancel()
+            with suppress(asyncio.CancelledError):
+                await notices
+        if exports:
+            exports.cancel()
         task.cancel()
+        with suppress(asyncio.CancelledError):
+            if exports:
+                await exports
         with suppress(asyncio.CancelledError):
             await task
         await close_rate_limit_pool()

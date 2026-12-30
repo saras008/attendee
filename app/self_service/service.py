@@ -6,7 +6,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.attendance.repositories import primary_office_id
-from app.attendance.services.policy import resolve_policy
+from app.attendance.services.policy import employee_policy
 from app.biometrics.services._common import require_self_employee, utcnow
 from app.core.exceptions import ConflictError, NotFoundError
 from app.models.entities import (
@@ -114,9 +114,9 @@ async def effective_policy(
     employee = await require_self_employee(db, ctx)
     target = on_date or await _local_today(db, employee.organization_id)
     office_id = await primary_office_id(db, employee.id)
-    return await resolve_policy(
+    return await employee_policy(
         db,
-        organization_id=employee.organization_id,
+        employee=employee,
         office_id=office_id,
         on_date=target,
         now=utcnow(),

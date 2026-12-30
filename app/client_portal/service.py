@@ -861,6 +861,11 @@ async def overview(
                     }
                 )
 
+    for metric in service_metrics_by_code.values():
+        scheduled = metric["scheduled_count"]
+        metric["coverage_pct"] = (
+            min(100, round(100 * metric["on_duty_count"] / scheduled, 1)) if scheduled else None
+        )
     now = datetime.now(UTC)
     payload = {
         "summary": {
@@ -881,9 +886,9 @@ async def overview(
             service_metrics_by_code[code] for code in active_service_codes
         ],
         "sites": sites,
-        "on_duty": on_duty,
-        "roster": roster_rows,
-        "patrol_logs": patrol_logs,
+        "on_duty": [] if ctx.is_client_viewer else on_duty,
+        "roster": [] if ctx.is_client_viewer else roster_rows,
+        "patrol_logs": [] if ctx.is_client_viewer else patrol_logs,
         "billing_reports": billing_reports,
         "access": {
             "scope": "client_contract" if ctx.is_client_viewer else "scoped",

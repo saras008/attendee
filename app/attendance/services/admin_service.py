@@ -6,9 +6,11 @@ from sqlalchemy import or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.attendance.services import policy_versions
 from app.core.exceptions import ConflictError, ForbiddenError, NotFoundError, ValidationError
 from app.models.entities import (
     AttendancePolicy,
+    AttendancePolicyVersion,
     CompanyHoliday,
     Employee,
     LeaveAbsence,
@@ -90,6 +92,14 @@ async def _attach_office_names(
         policy.office_name = names.get(policy.office_id) if policy.office_id else None
 
 
+async def _guard_legacy_write(db, org_id):
+    if await db.scalar(select(AttendancePolicyVersion.id).where(
+        AttendancePolicyVersion.organization_id == org_id,
+        AttendancePolicyVersion.legacy.is_(False),
+    ).limit(1)):
+        raise ConflictError("Gunakan editor versi dan alur persetujuan kebijakan.")
+
+
 async def create_policy(
     db: AsyncSession,
     ctx: TenantContext,
@@ -102,6 +112,9 @@ async def create_policy(
     ctx.assert_org_manage(org_id)
     ctx.assert_read_only()
     await tenant_repo.require_active_organization(db, org_id)
+    await policy_versions.lock_organization(db, org_id)
+    await _guard_legacy_write(db, org_id)
+    await policy_versions.check_code(db, org_id, payload.code.upper())
     await _validate_office(db, org_id, payload.office_id)
     if payload.effective_until < payload.effective_from:
         raise ValidationError("effective_until must be on or after effective_from")
@@ -140,6 +153,7 @@ async def create_policy(
         await db.flush()
     except IntegrityError as exc:
         raise ConflictError("Attendance policy code already exists in this organization") from exc
+    await policy_versions.record_legacy(db, policy, "Legacy API creation")
     await _attach_office_names(db, [policy])
     await log_audit(
         db, ctx, action="attendance_policy.created", resource_type="attendance_policy",
@@ -208,6 +222,11 @@ async def update_policy(
     policy = await _load_policy(db, ctx, policy_id)
     ctx.assert_org_manage(policy.organization_id)
     ctx.assert_read_only()
+    await policy_versions.lock_organization(db, policy.organization_id)
+    await _guard_legacy_write(db, policy.organization_id)
+    await db.refresh(policy)
+    if payload.code and payload.code.upper() != policy.code.upper():
+        raise ConflictError("Policy codes are immutable across versions")
     data = payload.model_dump(exclude_unset=True)
     data.pop("organization_id", None)
     if "outside_geofence_action" in data and data["outside_geofence_action"] is None:
@@ -239,7 +258,9 @@ async def update_policy(
         raise ConflictError("Attendance policy update conflicts with existing data") from exc
     # onupdate=func.now() expires updated_at on flush; refresh before snapshot
     # so audit serialization never triggers a sync lazy-load.
+    await _guard_legacy_write(db, policy.organization_id)
     await db.refresh(policy)
+    await policy_versions.record_legacy(db, policy, "Legacy API update")
     await _attach_office_names(db, [policy])
     await log_audit(
         db, ctx, action="attendance_policy.updated", resource_type="attendance_policy",

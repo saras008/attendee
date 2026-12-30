@@ -9,6 +9,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from app.core.dependencies import require_attendance_session
 from app.attendance import repositories
 from app.attendance.schemas import (
     AttendanceApprovalResponse,
@@ -254,6 +255,7 @@ async def list_record_attempts(record_id: UUID, ctx: TenantContext = Depends(get
         AttendanceRecord.employee_id == record.employee_id,
         AttendanceRecord.office_id == record.office_id,
         AttendanceRecord.attendance_date == record.attendance_date,
+        AttendanceRecord.roster_assignment_id == record.roster_assignment_id,
         AttendanceRecord.attendance_status == "rejected",
         AttendanceRecord.id != record.id,
     ).order_by(AttendanceRecord.received_at.desc(), AttendanceRecord.id.desc())
@@ -331,6 +333,7 @@ async def my_attendance_summary(ctx: TenantContext = Depends(get_tenant_context)
 
 @router.post(
     "/sessions",
+    dependencies=[Depends(require_attendance_session)],
     response_model=AttendanceSessionResponse,
     status_code=201,
     responses=RATE_LIMITED_RESPONSES,
@@ -354,14 +357,14 @@ async def create_attendance_session(
     )
 
 
-@router.delete("/sessions/{session_id}", status_code=204, response_class=Response)
+@router.delete("/sessions/{session_id}", dependencies=[Depends(require_attendance_session)], status_code=204, response_class=Response)
 async def cancel_attendance_session(session_id: UUID, ctx: TenantContext = Depends(get_tenant_context), db: AsyncSession = Depends(get_db)):
     await session_service.cancel_employee_session(db, ctx, session_id)
     await db.commit()
     return Response(status_code=204)
 
 
-@router.post("/check-in", response_model=AttendanceSubmitResponse, responses=RATE_LIMITED_RESPONSES)
+@router.post("/check-in", dependencies=[Depends(require_attendance_session)], response_model=AttendanceSubmitResponse, responses=RATE_LIMITED_RESPONSES)
 async def check_in(
     payload: CheckInRequest,
     ctx: TenantContext = Depends(get_tenant_context),
@@ -374,7 +377,7 @@ async def check_in(
     return _submit_response(result)
 
 
-@router.post("/check-out", response_model=AttendanceSubmitResponse, responses=RATE_LIMITED_RESPONSES)
+@router.post("/check-out", dependencies=[Depends(require_attendance_session)], response_model=AttendanceSubmitResponse, responses=RATE_LIMITED_RESPONSES)
 async def check_out(
     payload: CheckOutRequest,
     ctx: TenantContext = Depends(get_tenant_context),
@@ -392,21 +395,21 @@ async def list_breaks(attendance_id: UUID | None = Query(default=None), ctx: Ten
     return await break_service.list_breaks(db, ctx, attendance_id=attendance_id)
 
 
-@router.post("/breaks/start", response_model=AttendanceBreakResponse, status_code=201)
+@router.post("/breaks/start", dependencies=[Depends(require_attendance_session)], response_model=AttendanceBreakResponse, status_code=201)
 async def start_break(payload: BreakStartRequest, ctx: TenantContext = Depends(get_tenant_context), db: AsyncSession = Depends(get_db)):
     item = await break_service.start_break(db, ctx, attendance_id=payload.attendance_id, idempotency_key=payload.idempotency_key)
     await db.commit()
     return item
 
 
-@router.post("/breaks/end", response_model=AttendanceBreakResponse)
+@router.post("/breaks/end", dependencies=[Depends(require_attendance_session)], response_model=AttendanceBreakResponse)
 async def end_break(payload: BreakEndRequest, ctx: TenantContext = Depends(get_tenant_context), db: AsyncSession = Depends(get_db)):
     item = await break_service.end_break(db, ctx, break_id=payload.break_id, idempotency_key=payload.idempotency_key)
     await db.commit()
     return item
 
 
-@router.post("/sync/batches", response_model=SyncBatchResponse, responses=RATE_LIMITED_RESPONSES)
+@router.post("/sync/batches", dependencies=[Depends(require_attendance_session)], response_model=SyncBatchResponse, responses=RATE_LIMITED_RESPONSES)
 async def submit_sync_batch(
     payload: SyncBatchRequest,
     ctx: TenantContext = Depends(get_tenant_context),

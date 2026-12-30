@@ -12,7 +12,7 @@ import { useSession } from "@/hooks/use-session";
 import { api } from "@/lib/api/client";
 import { endpoints } from "@/lib/api/endpoints";
 import type { SearchResultItem } from "@/lib/api/types";
-import { flattenNavItems, NAV_SECTIONS } from "@/lib/auth/permissions";
+import { canAccessNavHref, flattenNavItems, NAV_SECTIONS } from "@/lib/auth/permissions";
 
 export function GlobalSearch() {
   const { session } = useSession();
@@ -21,7 +21,7 @@ export function GlobalSearch() {
   const [q, setQ] = useState("");
   const debounced = useDebouncedValue(q.trim(), 300);
   const pageItems = useMemo(() => {
-  const allowed = flattenNavItems(NAV_SECTIONS.flatMap((s) => s.items)).filter((i) => session?.permissions.permissions[i.permission]);
+  const allowed = flattenNavItems(NAV_SECTIONS.flatMap((s) => s.items)).filter((i) => canAccessNavHref(i.href, session?.permissions));
     const query = q.trim().toLowerCase();
     if (!query) return allowed.slice(0, 6);
     return allowed.filter((i) => `${i.label} ${i.keywords ?? ""} ${i.href}`.toLowerCase().includes(query));
@@ -52,7 +52,7 @@ export function GlobalSearch() {
         <DialogContent>
           <DialogHeader>
             <DialogTitle>Pencarian</DialogTitle>
-            <DialogDescription>Cari halaman, personel, lokasi, organisasi, departemen, atau jabatan dalam cakupan Anda.</DialogDescription>
+            <DialogDescription>Cari halaman, personel, lokasi, organisasi, divisi, atau jabatan dalam cakupan Anda.</DialogDescription>
           </DialogHeader>
           <Input autoFocus value={q} onChange={(e) => setQ(e.target.value)} placeholder="Cari nama, nomor, atau kode..." aria-label="Pencarian global" />
           <div className="max-h-80 overflow-auto -mx-1 px-1 space-y-3">

@@ -189,3 +189,50 @@ def test_contract_end_before_start_is_rejected(client, seed):
 def test_employee_cannot_read_or_create_site_clients(client, seed, employee):
     assert client.get(URL, headers=employee["headers"]).status_code == 403
     assert client.post(URL, json=_payload(), headers=employee["headers"]).status_code == 403
+
+
+def test_create_and_patch_accept_merged_office_fields(client, seed):
+    admin = auth_headers(client)
+    created = client.post(
+        URL,
+        json=_payload(
+            code="jkt-sud",
+            geofence_override_enabled=True,
+            timezone="Asia/Makassar",
+            weekly_scheduled_minutes_limit=2400,
+            status="inactive",
+        ),
+        headers=admin,
+    )
+    assert created.status_code == 201, created.text
+    row = created.json()
+    assert row["code"] == "JKT-SUD"
+    assert row["geofence_override_enabled"] is True
+    assert row["timezone"] == "Asia/Makassar"
+    assert row["weekly_scheduled_minutes_limit"] == 2400
+    assert row["status"] == "inactive"
+    assert row["contract_status"] == "aktif"
+
+    duplicate = client.post(URL, json=_payload(site_name="Gedung Lain", code="jkt-sud"), headers=admin)
+    assert duplicate.status_code == 409, duplicate.text
+
+    patched = client.patch(
+        f"{URL}/{row['id']}",
+        json={
+            "code": "jkt-bar",
+            "geofence_override_enabled": False,
+            "timezone": "Asia/Jayapura",
+            "weekly_scheduled_minutes_limit": 1800,
+            "status": "active",
+        },
+        headers=admin,
+    )
+    assert patched.status_code == 200, patched.text
+    updated = patched.json()
+    assert updated["code"] == "JKT-BAR"
+    assert updated["geofence_override_enabled"] is False
+    assert updated["timezone"] == "Asia/Jayapura"
+    assert updated["weekly_scheduled_minutes_limit"] == 1800
+    assert updated["status"] == "active"
+    assert updated["contract_status"] == "aktif"
+    assert updated["client_name"] == "PT Maju Bersama"

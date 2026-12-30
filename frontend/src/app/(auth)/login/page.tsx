@@ -12,7 +12,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Input } from "@/components/ui/input";
 import { useSession } from "@/hooks/use-session";
 import { endpoints } from "@/lib/api/endpoints";
-import type { SessionPayload } from "@/lib/api/types";
+import { answerPasskey, type PasskeyPrompt } from "@/lib/auth/passkeys";
 
 const loginSchema = z.object({
   email: z.email("Enter a valid email address"),
@@ -24,6 +24,8 @@ type LoginValues = z.infer<typeof loginSchema>;
 export default function LoginPage() {
   const router = useRouter();
   const { session, isLoading, refresh } = useSession();
+  const [onboarding, setOnboarding] = useState(false);
+  const [code, setCode] = useState("");
   const [serverError, setServerError] = useState("");
   const [nextPath] = useState(() => {
     if (typeof window === "undefined") return "/dashboard";
@@ -43,23 +45,47 @@ export default function LoginPage() {
   async function onSubmit(values: LoginValues) {
     setServerError("");
     try {
-      const response = await fetch(endpoints.auth.login, {
+      const submit = (extra: object) => fetch(endpoints.auth.login, {
         method: "POST",
         headers: { "Content-Type": "application/json", Accept: "application/json" },
         credentials: "same-origin",
-        body: JSON.stringify(values),
+        body: JSON.stringify({ ...values, ...extra }),
       });
-      if (!response.ok) {
-        const body = (await response.json().catch(() => ({}))) as { error?: string };
-        setServerError(body.error ?? "Unable to sign in with those credentials.");
+      let extra: object = onboarding ? { onboarding_code: code } : {};
+      let response = await submit(extra);
+      for (let turn = 0; response.status === 202 && turn < 4; turn++) {
+        const prompt = await response.json() as PasskeyPrompt | { action: "onboarding" | "registered" };
+        if (prompt.action === "onboarding") {
+          setOnboarding(true);
+          return;
+        }
+        if (prompt.action === "registered") {
+          setOnboarding(false);
+          setCode("");
+          extra = {};
+          response = await submit(extra);
+          continue;
+        }
+        if (!("options" in prompt)) throw new Error("Invalid passkey prompt");
+        const proof = await answerPasskey(prompt);
+        response = await submit({ ...extra, proof });
+      }
+      if (response.status !== 200) {
+        const body = await response.json().catch(() => ({}));
+        const messages: Record<string, string> = {
+          independent_onboarding_required: "Contact your administrator to set up a verified security address and passkey.",
+          onboarding_code_invalid: "The setup code is invalid or expired. Request a new code.",
+          passkey_invalid: "Passkey verification failed. Try again.",
+          web_challenge_expired: "Verification expired. Sign in again.",
+        };
+        setServerError(messages[body.error] ?? "Unable to sign in with those credentials.");
         return;
       }
-      await response.json() as SessionPayload;
       await refresh();
       router.replace(nextPath);
       router.refresh();
     } catch {
-      setServerError("The authentication service is unavailable. Try again shortly.");
+      setServerError("Sign-in was interrupted. Use a passkey-compatible browser and try again.");
     }
   }
 
@@ -141,9 +167,15 @@ export default function LoginPage() {
                 ) : null}
               </div>
 
+              {onboarding && <div className="space-y-2">
+                <label htmlFor="setup-code" className="text-sm font-medium">One-time setup code</label>
+                <Input id="setup-code" type="password" autoComplete="one-time-code" maxLength={128}
+                  value={code} onChange={event => setCode(event.target.value)} />
+                <p className="text-xs text-muted-foreground">Enter the code from your administrator, then create and verify your passkey.</p>
+              </div>}
               <Button type="submit" className="w-full" disabled={isSubmitting}>
                 {isSubmitting ? <LoaderCircle className="animate-spin" /> : null}
-                {isSubmitting ? "Signing in…" : "Sign in"}
+                {isSubmitting ? "Signing in…" : onboarding ? "Set up passkey" : "Sign in"}
               </Button>
             </form>
           </CardContent>

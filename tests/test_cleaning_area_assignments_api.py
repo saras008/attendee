@@ -146,6 +146,10 @@ def test_area_assignment_response_includes_worker_and_supervisor_names(client, s
         },
     )
     assert created.status_code == 201, created.text
+    blocked = client.patch(f"/api/v1/cleaning/areas/{area.json()['id']}", headers=headers, json={
+        **area.json(), "expected_checklist_version": 1, "status": "inactive",
+    })
+    assert blocked.status_code == 409 and "pekerjaan aktif" in blocked.text
     assert created.json()["employee_name"] == "Budi Cleaning"
     assert created.json()["employee_number"] == "CLN-W1"
     assert created.json()["supervisor_name"] == "Iyus Supervisor"
@@ -253,6 +257,11 @@ def test_area_assignment_response_includes_worker_and_supervisor_names(client, s
     assert resolved.status_code == 200, resolved.text
     assert resolved.json()["handled_by_name"] == "Iyus Supervisor"
     assert client.get(status_url, headers=supervisor_headers).json()["open_issue_count"] == 0
+    archived = client.patch(f"/api/v1/cleaning/areas/{area.json()['id']}", headers=headers, json={
+        **area.json(), "expected_checklist_version": 1, "status": "inactive",
+    })
+    assert archived.status_code == 200, archived.text
+    assert archived.json()["status"] == "inactive"
 
 
 def test_checklist_and_issue_photos_are_stored_with_metadata(client, seed, tmp_path, monkeypatch):
@@ -473,6 +482,10 @@ def test_published_shift_drives_area_assignment_and_checklist_progress(client, s
         "area_assignment_id": assignment["id"], "completed_item_codes": ["FLOOR"], "idempotency_key": str(uuid4()),
     })
     assert completed.status_code == 201, completed.text
+    report = client.get("/api/v1/reports/operations", params={"office_id": office_id}, headers=admin)
+    assert report.status_code == 200, report.text
+    cleaning = next(row for row in report.json()["services"] if row["line"] == "cleaning")
+    assert (cleaning["areas"], cleaning["checklist"], cleaning["rework"]) == (2, 1, 0)
     progress = client.get(board_url, params=query, headers=lead).json()["assignments"]
     assert {row["area_id"]: row["work_status"] for row in progress} == {
         lobby: "completed", corridor: "not_started",
@@ -602,7 +615,7 @@ def test_published_shift_drives_area_assignment_and_checklist_progress(client, s
     pantry = area("PANTRY")
     assert client.patch(f"/api/v1/cleaning/areas/{pantry}", headers=admin, json={
         "office_id": office_id, "code": "PANTRY", "name": "Pantry",
-        "is_priority": True, "expected_checklist_version": 1, "checklist_items": [],
+        "is_priority": True, "expected_checklist_version": 1, "checklist_items": [{"code": "A", "label": "Lantai"}],
     }).status_code == 200
     for index in range(2):
         finding = client.post("/api/v1/cleaning/issues", headers=replacement_headers, json={
@@ -786,6 +799,21 @@ def test_shared_floor_packages_keep_progress_and_contributors_after_replacement(
                for event in records)
     assert client.get(f"{base}/area-assignments/{task_id}/history", headers=staff[2]).status_code == 403
 
+    lobby = area("LOBI", checklist_items=checklist)
+    solo = assign(lobby, "11:00", "12:00", employees[0])
+    assert solo.status_code == 201, solo.text
+    solo_id = solo.json()["id"]
+    started = client.post(f"{base}/checklists", headers=staff[0], json={
+        "area_assignment_id": solo_id, "completed_item_codes": ["A"], "idempotency_key": str(uuid4()),
+    })
+    assert started.status_code == 201, started.text
+    expanded = client.patch(f"{path}/{solo_id}/members", headers=lead, json={
+        "lead_employee_id": employees[0], "coworker_ids": [employees[1]],
+        "expected_employee_ids": [employees[0]], "reason": "Bantu selesaikan lobi",
+    })
+    assert expanded.status_code == 200, expanded.text
+    assert tasks(staff[1])[solo_id]["completed_item_codes"] == ["A"]
+
 
 def test_area_template_preview_preserves_local_changes_and_rejects_stale_copy(client, seed):
     admin = auth_headers(client)
@@ -807,7 +835,7 @@ def test_area_template_preview_preserves_local_changes_and_rejects_stale_copy(cl
     floor = make(source, "F1", is_floor=True)["id"]
     make(source, "GATE", parent_area_id=floor, workers_required=2, inspection_required=True,
          checklist_items=[{"code": "GLASS", "label": "Kaca"}])
-    make(target, "GATE", name="Paket lokal")
+    make(target, "GATE", name="Paket lokal", checklist_items=[{"code": "A", "label": "Lantai"}])
     created = client.post(f"{base}/area-templates", headers=admin, json={
         "source_office_id": source, "name": "Kantor", "category": "Gedung",
     })
@@ -868,7 +896,7 @@ def test_week_pattern_waits_for_roster_and_preserves_daily_assignments(client, s
 
     floor = package("PAT-F", is_floor=True)
     shared = package("PAT-P", parent_area_id=floor, workers_required=2, checklist_items=[{"code": "A", "label": "Tugas"}])
-    manual = package("PAT-M", parent_area_id=floor)
+    manual = package("PAT-M", parent_area_id=floor, checklist_items=[{"code": "A", "label": "Pel"}])
     for employee in people:
         response = client.put("/api/v1/shift-matrix/cell", headers=admin, json={
             "office_id": office, "employee_id": employee, "work_date": day.isoformat(), "shift_id": shift,
@@ -975,7 +1003,7 @@ def test_cleaning_standard_rollout_guards_contract_checklist_and_reports_site(cl
         return response.json()["preview_token"]
 
     token = preview(args)
-    area(target, "LOCAL")
+    area(target, "LOCAL", [{"code": "A", "label": "Lantai"}])
     stale = client.post(schedule, headers=admin, json={**args, "preview_token": token})
     assert stale.status_code == 409, stale.text
     confirmed = client.post(schedule, headers=admin, json={**args, "preview_token": preview(args)})
@@ -1015,3 +1043,25 @@ def test_cleaning_standard_rollout_guards_contract_checklist_and_reports_site(cl
     response = client.get(f"{base}/standards/site", headers=admin, params={"office_id": future_site})
     assert response.status_code == 200, response.text
     assert response.json()[0]["status"] == "active"
+
+
+def test_area_names_and_activation(client, seed):
+    headers = auth_headers(client)
+    path = "/api/v1/cleaning/areas"
+    data = {"office_id": _office(client, seed), "code": "WC1", "name": "Toilet",
+            "floor_label": "Lantai 1", "checklist_items": [{"code": "A", "label": "Pel"}]}
+    assert client.post(path, headers=headers, json={**data, "checklist_items": []}).status_code == 422
+    area = client.post(path, headers=headers, json=data).json()
+    second = {**data, "code": "WC2", "name": " toilet "}
+    assert client.post(path, headers=headers, json=second).status_code == 409
+    assert client.post(path, headers=headers, json={**second, "floor_label": "Lantai 2"}).status_code == 201
+    url = f"{path}/{area['id']}"
+    for version, status in enumerate(("inactive", "active"), start=1):
+        response = client.patch(url, headers=headers, json={
+            **data, "expected_checklist_version": version, "status": status,
+        })
+        assert response.status_code == 200, response.text
+        assert response.json()["status"] == status
+        listed = client.get(path, headers=headers).json()
+        assert any(row["id"] == area["id"] for row in listed) == (status == "active")
+        assert len(client.get(path, headers=headers, params={"include_inactive": True}).json()) == 2

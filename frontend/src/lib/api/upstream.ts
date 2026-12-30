@@ -24,6 +24,7 @@ const HOP_BY_HOP_HEADERS = new Set([
   "sec-fetch-site",
   "upgrade",
   "x-csrf-token",
+  "x-device-bff-key",
 ]);
 
 function forwardHeaders(request: NextRequest, token?: string): Headers {

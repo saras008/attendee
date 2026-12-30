@@ -2,7 +2,7 @@ from fastapi import APIRouter
 from app.api.v1 import auth, admin, config
 from app.api.v1.endpoints import (
     organizations, offices, departments, positions, employees,
-    employee_accounts, employee_imports, audit, saved_views, search, device_bindings,
+    employee_accounts, employee_imports, audit, saved_views, search, device_bindings, device_management, web_security,
 )
 from app.phase6.api import router as phase6_router
 from app.client_portal.api import router as client_portal_router
@@ -41,6 +41,8 @@ api_router.include_router(audit.router)
 api_router.include_router(saved_views.router)
 api_router.include_router(search.router)
 api_router.include_router(device_bindings.router)
+api_router.include_router(device_management.router)
+api_router.include_router(web_security.router)
 api_router.include_router(client_portal_router)
 api_router.include_router(billing_router)
 api_router.include_router(guard_router)

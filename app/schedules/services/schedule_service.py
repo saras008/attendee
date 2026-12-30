@@ -322,7 +322,7 @@ def _window(
 
 
 async def resolve_work_window(
-    db: AsyncSession, employee, workday: date, now: datetime
+    db: AsyncSession, employee, workday: date, now: datetime, *, site_timezone: str | None = None
 ) -> WorkWindow:
     """Resolve the UTC work window for one employee and workday."""
     # `now` is part of the resolver contract; the window itself is anchored to
@@ -358,6 +358,8 @@ async def resolve_work_window(
         )
 
     tz, tz_name = _tz_for_schedule(schedule, org_timezone)
+    if site_timezone:
+        tz, tz_name = ZoneInfo(site_timezone), site_timezone
     weekday = workday.weekday()
 
     if schedule.schedule_type == "fixed":

@@ -60,6 +60,7 @@ class CleaningAreaCreate(BaseModel):
 
 
 class CleaningAreaUpdate(CleaningAreaCreate):
+    status: Literal["active", "inactive"] | None = None
     expected_checklist_version: int = Field(ge=1)
 
 

@@ -5,7 +5,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.database import get_db
 from app.core.exceptions import ValidationError
 from app.models.entities import Department, Employee, Office, Organization, Position
-from app.permissions.context import TenantContext
+from app.permissions.context import POSITION_READ_ROLES, TenantContext
 from app.permissions.dependencies import get_tenant_context
 from app.phase6.services import scoped_employee_ids
 from app.repositories import tenant
@@ -54,18 +54,20 @@ async def global_search(
     for o in (await db.scalars(org_stmt.limit(limit))).all():
         results.append({"type": "organization", "id": str(o.id), "label": o.name, "description": o.code, "href": "/organizations"})
 
-    # Departments/Positions (scoped by org, RBAC read by employees.read/admin)
-    if ctx.permissions if False else True:
-        pass
-    dep_stmt = select(Department).where(Department.deleted_at.is_(None), func.lower(Department.name).like(like))
-    pos_stmt = select(Position).where(Position.deleted_at.is_(None), func.lower(Position.name).like(like))
-    if not ctx.is_super_admin:
-        dep_stmt = dep_stmt.where(Department.organization_id.in_(org_ids))
-        pos_stmt = pos_stmt.where(Position.organization_id.in_(org_ids))
-    for d in (await db.scalars(dep_stmt.limit(limit))).all():
-        results.append({"type": "department", "id": str(d.id), "label": d.name, "description": d.code, "href": "/departments"})
-    for p in (await db.scalars(pos_stmt.limit(limit))).all():
-        results.append({"type": "position", "id": str(p.id), "label": p.name, "description": p.code, "href": "/positions"})
+    # Departments/Positions (scoped by org and taxonomy read permission)
+    if ctx.roles.intersection(POSITION_READ_ROLES):
+        def name_or_code(model):
+            return or_(func.lower(model.name).like(like), func.lower(model.code).like(like))
+
+        dep_stmt = select(Department).where(Department.deleted_at.is_(None), name_or_code(Department))
+        pos_stmt = select(Position).where(Position.deleted_at.is_(None), name_or_code(Position))
+        if not ctx.is_super_admin:
+            dep_stmt = dep_stmt.where(Department.organization_id.in_(org_ids))
+            pos_stmt = pos_stmt.where(Position.organization_id.in_(org_ids))
+        for d in (await db.scalars(dep_stmt.limit(limit))).all():
+            results.append({"type": "department", "id": str(d.id), "label": d.name, "description": d.code, "href": "/structure?tab=departments"})
+        for p in (await db.scalars(pos_stmt.limit(limit))).all():
+            results.append({"type": "position", "id": str(p.id), "label": p.name, "description": p.code, "href": "/structure?tab=positions"})
 
     # Stable order: employees, offices, organizations, departments, positions
     order = {"employee": 0, "office": 1, "organization": 2, "department": 3, "position": 4}

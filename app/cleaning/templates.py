@@ -62,7 +62,28 @@ async def save_template(db, ctx, payload, request):
     return describe(template)
 
 
+def area_conflicts(items, existing):
+    """Compare names across sites where automatically generated codes differ."""
+    floors = {row.id: row.name for row in existing if row.is_floor}
+    names = {(row.name.strip().casefold(), (floors.get(row.parent_area_id) or row.floor_label or "").strip().casefold()): row.code
+             for row in existing if not row.is_floor}
+    labels = {item["code"]: item["name"] for item in items if item["is_floor"]}
+    conflicts = {}
+    for item in items:
+        if item["is_floor"]:
+            continue
+        code = item["code"]
+        floor = labels.get(item["parent_code"]) or item["floor_label"] or ""
+        key = (item["name"].strip().casefold(), floor.strip().casefold())
+        if not item["checklist_items"]:
+            conflicts[code] = "Checklist area kosong."
+        elif names.setdefault(key, code) != code:
+            conflicts[code] = "Nama area sudah digunakan di lokasi dan lantai ini."
+    return conflicts
+
+
 def _plan_for_site(items, snapshot, existing):
+    conflicts = area_conflicts(items, existing)
     by_code = {row["code"]: row for row in snapshot}
     available_floors = {row.code for row in existing if row.is_floor and row.status == "active"}
     existing_codes = {row.code for row in existing}
@@ -73,8 +94,10 @@ def _plan_for_site(items, snapshot, existing):
         if code in existing_codes:
             status = "skip" if by_code.get(code) == item else "review"
             reason = "Sudah ada" if status == "skip" else "Konfigurasi site berbeda. Pertahankan konfigurasi lokal."
+        elif code in conflicts:
+            status, reason = "review", conflicts[code]
         elif parent and parent not in available_floors:
-            status, reason = "review", "Lantai induk belum tersedia atau kodenya bentrok."
+            status, reason = "review", "Lantai belum tersedia atau kodenya bentrok."
         else:
             status, reason = "add", None
             if item["is_floor"]:
