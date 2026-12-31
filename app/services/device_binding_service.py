@@ -14,6 +14,8 @@ from app.services.personal_bindings import lock_owner
 
 def hash_device_id(device_id: str) -> str:
     settings = get_settings()
+    if not settings.secret_key:
+        raise RuntimeError("Device binding requires the API identity")
     # HMAC-like hash with server secret as pepper; never persist raw device ID.
     payload = f"{settings.secret_key}:{device_id}".encode("utf-8")
     return hashlib.sha256(payload).hexdigest()

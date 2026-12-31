@@ -20,6 +20,9 @@ async def get_tenant_context(
     )
     grants = [RoleGrantInfo(name=row[0], organization_id=row[1], office_id=row[2])
               for row in grants_result.all()]
+    other_grants = tuple(g for g in grants if g.name != SUPER_ADMIN and g.organization_id
+                         and g.organization_id != user.organization_id)
+    grants = [g for g in grants if g.name == SUPER_ADMIN or g.organization_id == user.organization_id]
     roles = {grant.name for grant in grants}
 
     employee = await db.scalar(
@@ -37,6 +40,7 @@ async def get_tenant_context(
         user=user,
         roles=roles,
         grants=grants,
+        other_grants=other_grants,
         employee_id=employee_id,
         employee_office_ids=office_ids,
     )

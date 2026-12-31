@@ -4,6 +4,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { KeyRound, Link2, Plus, Search, ShieldCheck, SlidersHorizontal, Smartphone, Trash2, UserCheck, UserX, Users, UsersRound } from "lucide-react";
 import { useMemo, useState, type ReactNode } from "react";
 
+import { UserMfaDialog } from "./user-mfa-dialog";
 import { ConfirmDialog } from "@/components/shared/confirm-dialog";
 import { EmployeePicker, OfficePicker, OrganizationPicker } from "@/components/shared/entity-pickers";
 import { MetricCard, metricTones } from "@/components/shared/metric-card";
@@ -47,7 +48,7 @@ type BoundDevice = {
 // Template roles map onto existing backend roles. Cleaning and Security supervisors share the
 // backend "supervisor" role; the site they are placed at distinguishes them.
 const ROLE_OPTIONS: RoleOption[] = [
-  { value: "administrator", label: "Administrator", backendRole: "super_admin", needsOffice: false },
+  { value: "administrator", label: "Super Admin", backendRole: "super_admin", needsOffice: false },
   { value: "cleaning_supervisor", label: "Cleaning Supervisor", backendRole: "supervisor", needsOffice: true },
   { value: "security_supervisor", label: "Security Supervisor", backendRole: "supervisor", needsOffice: true },
   { value: "hr_payroll", label: "HR & Payroll", backendRole: "hr_admin", needsOffice: false },
@@ -55,7 +56,7 @@ const ROLE_OPTIONS: RoleOption[] = [
 ];
 
 const ROLE_LABELS: Record<string, string> = {
-  super_admin: "Administrator",
+  super_admin: "Super Admin",
   supervisor: "Supervisor",
   office_admin: "Office Admin",
   hr_admin: "HR & Payroll",
@@ -131,9 +132,13 @@ export function UserManagement() {
   });
   const [createOpen, setCreateOpen] = useState(false);
   const [form, setForm] = useState<CreateForm>(() => defaultForm(sessionOrgId));
+  const [emailTarget, setEmailTarget] = useState<UserItem | null>(null);
+  const [loginEmail, setLoginEmail] = useState("");
+  const [globalConfirmed, setGlobalConfirmed] = useState(false);
   const [statusTarget, setStatusTarget] = useState<UserItem | null>(null);
   const [resetTarget, setResetTarget] = useState<UserItem | null>(null);
   const [newPassword, setNewPassword] = useState("");
+  const [mfaTarget, setMfaTarget] = useState<UserItem | null>(null);
   const [deviceTarget, setDeviceTarget] = useState<UserItem | null>(null);
   const [deviceResetReason, setDeviceResetReason] = useState("");
   const [deleteTarget, setDeleteTarget] = useState<UserItem | null>(null);
@@ -196,13 +201,15 @@ export function UserManagement() {
     linked: users.filter((u) => u.employee_id).length,
   }), [users, usersQuery.data?.total]);
 
-  const selectedRole = ROLE_OPTIONS.find((option) => option.value === form.role) ?? ROLE_OPTIONS[0];
+  const availableRoles = ROLE_OPTIONS.filter(option => isSuperAdmin || option.backendRole !== "super_admin");
+  const selectedRole = availableRoles.find(option => option.value === form.role) ?? availableRoles[0];
+  const creatingSuperAdmin = selectedRole.backendRole === "super_admin";
 
   const createMutation = useMutation({
     mutationFn: () => {
       const orgId = isSuperAdmin ? form.organization_id : sessionOrgId;
       if (!orgId) throw new Error("Perusahaan wajib dipilih");
-      if (!form.employee_id) throw new Error("Karyawan wajib dipilih");
+      if (!creatingSuperAdmin && !form.employee_id) throw new Error("Karyawan wajib dipilih");
       if (selectedRole.needsOffice && !form.office_id) throw new Error("Site / cabang wajib dipilih untuk supervisor");
       return api.post<UserItem>(endpoints.admin.users, {
         email: form.email.trim(),
@@ -213,11 +220,11 @@ export function UserManagement() {
         roles: [
           {
             name: selectedRole.backendRole,
-            organization_id: orgId,
+            organization_id: creatingSuperAdmin ? undefined : orgId,
             office_id: selectedRole.needsOffice ? form.office_id : undefined,
           },
         ],
-        employee_id: form.employee_id,
+        employee_id: creatingSuperAdmin ? undefined : form.employee_id,
       });
     },
     onSuccess: async () => {
@@ -227,6 +234,15 @@ export function UserManagement() {
       toast({ title: "Akun pengguna dibuat", variant: "success" });
     },
     onError: (e) => toast({ title: "Gagal membuat pengguna", description: (e as Error).message, variant: "error" }),
+  });
+
+  const emailMutation = useMutation({
+    mutationFn: (id: string) => api.patch<void>(endpoints.admin.userEmail(id), { email: loginEmail.trim() }),
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: ["admin-users"] });
+      setEmailTarget(null);
+      toast({ title: "Email login diperbarui", variant: "success" });
+    },
   });
 
   const statusMutation = useMutation({
@@ -263,7 +279,8 @@ export function UserManagement() {
     onError: (e) => toast({ title: "Gagal mereset password", description: (e as Error).message, variant: "error" }),
   });
 
-  const canSubmit = Boolean(form.full_name.trim() && form.email.trim() && form.password.length >= 12);
+  const canSubmit = Boolean(form.full_name.trim() && form.email.trim() && form.password.length >= 12
+    && (!creatingSuperAdmin || globalConfirmed));
   const canResetPassword = Boolean(
     newPassword.length >= 12
       && /[a-z]/.test(newPassword)
@@ -281,7 +298,7 @@ export function UserManagement() {
         <MetricCard stacked icon={Link2} label="Terhubung Karyawan" value={formatNumber(stats.linked)} tone={metricTones.orange} />
       </div>
 
-      {(isSuperAdmin || canBulk) && <DeviceManagement actor={session?.permissions.user_id ?? ""} />}
+      {(isSuperAdmin || canBulk) && <DeviceManagement key={session?.permissions.user_id} actor={session?.permissions.user_id ?? ""} />}
       <Card className="border-slate-200 bg-white">
         <CardContent className="space-y-3 p-4">
           <div className="flex flex-wrap items-center gap-2">
@@ -297,7 +314,7 @@ export function UserManagement() {
             </div>
             <Select aria-label="Filter peran" value={roleFilter} onChange={(e) => { setRoleFilter(e.target.value); setPage(1); }} className="w-auto bg-slate-50 lg:w-48">
               <option value="">Semua Peran</option>
-              <option value="super_admin">Administrator</option>
+              <option value="super_admin">Super Admin</option>
               <option value="supervisor">Supervisor</option>
               <option value="hr_admin">HR & Payroll</option>
               <option value="employee">Staff</option>
@@ -317,7 +334,7 @@ export function UserManagement() {
             <Button variant="outline" aria-expanded={advancedOpen} aria-controls="account-advanced-filters"
               onClick={() => setAdvancedOpen(!advancedOpen)}><SlidersHorizontal className="size-4" aria-hidden="true" /> Filter lainnya</Button>
             {canBulk && <Button variant="outline" onClick={() => setBulkOpen(true)}><UsersRound className="size-4 text-blue-700" aria-hidden="true" /> Buat akun massal</Button>}
-            <Button className="bg-blue-700 hover:bg-blue-800" onClick={() => { setForm(defaultForm(sessionOrgId)); setCreateOpen(true); }}>
+            <Button className="bg-blue-700 hover:bg-blue-800" onClick={() => { setForm(defaultForm(sessionOrgId)); setGlobalConfirmed(false); setCreateOpen(true); }}>
               <Plus className="size-4" /> Tambah Pengguna
             </Button>
             {!hasFilters && usersQuery.data && <Badge variant="default" className="gap-1.5 sm:ml-auto">
@@ -375,6 +392,9 @@ export function UserManagement() {
                   </thead>
                   <tbody className="divide-y divide-slate-200">
                     {users.map((user) => {
+                      const globalAdmin = user.roles.some(role => role.name === "super_admin");
+                      const self = user.id === session?.permissions.user_id;
+                      const protectedAdmin = globalAdmin && !isSuperAdmin;
                       const lead = user.roles.some(({ name }) => ["supervisor", "squad_leader", "korlap"].includes(name));
                       return (
                         <tr key={user.id} className="hover:bg-slate-50">
@@ -422,14 +442,28 @@ export function UserManagement() {
                           <td className="px-4 py-3">
                             <div className="flex flex-wrap justify-end gap-1">
                               <Button size="sm" variant="ghost" className="bg-indigo-100 text-indigo-900 hover:bg-indigo-200" aria-label={`Kelola peran ${user.full_name}`} onClick={() => setRoleTarget(user)}>Kelola peran</Button>
-                              <Button size="sm" variant="ghost" aria-label={user.is_active ? "Nonaktifkan" : "Aktifkan"} onClick={() => setStatusTarget(user)}>
+                              {globalAdmin && isSuperAdmin && !self && (
+                                <Button size="sm" variant="outline" aria-label={`Edit email ${user.full_name}`}
+                                  onClick={() => { emailMutation.reset(); setLoginEmail(user.email); setEmailTarget(user); }}>
+                                  Edit email
+                                </Button>
+                              )}
+                              <Button size="sm" variant="ghost" disabled={self || protectedAdmin} aria-label={user.is_active ? "Nonaktifkan" : "Aktifkan"} data-tooltip={user.is_active ? "Nonaktifkan akun" : "Aktifkan akun"} onClick={() => setStatusTarget(user)}>
                                 {user.is_active ? <UserX className="size-4" /> : <UserCheck className="size-4" />}
                               </Button>
-                              <Button size="sm" variant="ghost" aria-label="Reset password" onClick={() => { setResetTarget(user); setNewPassword(""); }}>
+                              <Button size="sm" variant="ghost" disabled={protectedAdmin} aria-label="Reset password" data-tooltip="Reset kata sandi" onClick={() => { setResetTarget(user); setNewPassword(""); }}>
                                 <KeyRound className="size-4" />
                               </Button>
-                              {(isSuperAdmin || session?.permissions.roles.includes("hr_admin")) && (
-                                <Button size="sm" variant="ghost" className="bg-indigo-100 text-indigo-900 hover:bg-indigo-200" aria-label={`Kelola perangkat ${user.full_name}`} onClick={() => {
+                              {(isSuperAdmin || canBulk) && user.is_active && !self
+                                && user.roles.some(role => role.name !== "employee")
+                                && !protectedAdmin && (
+                                <Button size="sm" variant="outline" aria-label={`Kelola 2FA ${user.full_name}`}
+                                  onClick={() => setMfaTarget(user)}>
+                                  <ShieldCheck className="size-4" /> 2FA
+                                </Button>
+                              )}
+                              {(isSuperAdmin || canBulk) && !protectedAdmin && (
+                                <Button size="sm" variant="ghost" className="bg-indigo-100 text-indigo-900 hover:bg-indigo-200" aria-label={`Kelola perangkat ${user.full_name}`} data-tooltip="Kelola perangkat" onClick={() => {
                                   resetDeviceMutation.reset();
                                   setDeviceResetReason("");
                                   setDeviceTarget(user);
@@ -437,7 +471,7 @@ export function UserManagement() {
                                   <Smartphone className="size-4" />
                                 </Button>
                               )}
-                              <Button size="sm" variant="ghost" aria-label="Hapus" onClick={() => setDeleteTarget(user)}>
+                              <Button size="sm" variant="ghost" disabled={self || protectedAdmin} aria-label="Hapus" data-tooltip="Hapus akun" onClick={() => setDeleteTarget(user)}>
                                 <Trash2 className="size-4 text-destructive" />
                               </Button>
                             </div>
@@ -465,6 +499,7 @@ export function UserManagement() {
         </CardContent>
       </Card>
 
+      {mfaTarget && <UserMfaDialog account={mfaTarget} onClose={() => setMfaTarget(null)} />}
       {roleTarget && <AccountRoleDialog key={roleTarget.id} account={roleTarget}
         canEdit={roleTarget.id !== session?.permissions.user_id && (isSuperAdmin || !roleTarget.roles.some((grant) => grant.name === "super_admin"))}
         superAdmin={isSuperAdmin} multiOrg={canFilterOrg || isSuperAdmin} onClose={() => setRoleTarget(undefined)} />}
@@ -472,6 +507,30 @@ export function UserManagement() {
         organizations={bulkOrganizations.data?.items ?? (sessionOrgId ? [{ id: sessionOrgId, name: "Organisasi Anda" }] : [])}
         initialOrganization={sessionOrgId} onClose={() => setBulkOpen(false)}
         onCreated={() => { void queryClient.invalidateQueries({ queryKey: ["admin-users"] }); void queryClient.invalidateQueries({ queryKey: ["employees"] }); }} />}
+
+      <Dialog open={!!emailTarget} onOpenChange={open => { if (!open && !emailMutation.isPending) setEmailTarget(null); }}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Edit email login Super Admin</DialogTitle>
+            <DialogDescription>{emailTarget?.full_name} · {emailTarget?.email}</DialogDescription>
+          </DialogHeader>
+          <form className="space-y-4" onSubmit={event => {
+            event.preventDefault();
+            if (emailTarget) emailMutation.mutate(emailTarget.id);
+          }}>
+            <label className="block text-sm">Email login baru
+              <Input type="email" required maxLength={255} autoComplete="off" value={loginEmail}
+                onChange={e => setLoginEmail(e.target.value)} />
+            </label>
+            <p className="text-sm">Semua sesi akun ini akan dicabut. Passkey dan alamat terverifikasi untuk pemulihan tetap sama.</p>
+            {emailMutation.isError && <p role="alert" className="text-sm text-destructive">{emailMutation.error.message}</p>}
+            <DialogFooter>
+              <Button type="button" variant="outline" disabled={emailMutation.isPending} onClick={() => setEmailTarget(null)}>Batal</Button>
+              <Button type="submit" disabled={emailMutation.isPending || !loginEmail.trim() || loginEmail.trim().toLowerCase() === emailTarget?.email}>Simpan email</Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
 
       <Dialog open={createOpen} onOpenChange={setCreateOpen}>
         <DialogContent>
@@ -495,8 +554,8 @@ export function UserManagement() {
               </Field>
             ) : null}
             <Field label="Peran">
-              <Select aria-label="Peran" value={form.role} onChange={(e) => setForm({ ...form, role: e.target.value, office_id: "" })}>
-                {ROLE_OPTIONS.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
+              <Select aria-label="Peran" value={form.role} onChange={(e) => { setGlobalConfirmed(false); setForm({ ...form, role: e.target.value, office_id: "" }); }}>
+                {availableRoles.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
               </Select>
             </Field>
             {selectedRole.needsOffice ? (
@@ -504,9 +563,14 @@ export function UserManagement() {
                 <OfficePicker ariaLabel="Site / Cabang" value={form.office_id} onChange={(value) => setForm({ ...form, office_id: value })} placeholder="Pilih site / cabang…" />
               </Field>
             ) : null}
-            <Field label="Karyawan (wajib)">
+            {creatingSuperAdmin ? (
+              <label className="flex items-start gap-2 rounded-md border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950">
+                <input className="mt-1" type="checkbox" checked={globalConfirmed} onChange={e => setGlobalConfirmed(e.target.checked)} />
+                Saya memberikan akses penuh ke semua perusahaan. Akun ini tidak terhubung ke karyawan. Saat 2FA web aktif, daftarkan Passkey melalui tombol 2FA.
+              </label>
+            ) : <Field label="Karyawan (wajib)">
               <EmployeePicker ariaLabel="Karyawan" value={form.employee_id} onChange={(value) => setForm({ ...form, employee_id: value })} placeholder="Pilih karyawan" params={{ has_account: false }} />
-            </Field>
+            </Field>}
             <label className="flex items-center gap-2 text-sm">
               <input type="checkbox" checked={form.is_active} onChange={(e) => setForm({ ...form, is_active: e.target.checked })} />
               Akun langsung aktif
@@ -617,7 +681,9 @@ export function UserManagement() {
         open={Boolean(deleteTarget)}
         onOpenChange={(open) => !open && setDeleteTarget(null)}
         title="Hapus akun pengguna"
-        description={deleteTarget ? `Hapus ${deleteTarget.full_name} (${deleteTarget.email})? Karyawan yang terhubung tidak akan dihapus, hanya tautannya.` : ""}
+        description={deleteTarget?.roles.some(role => role.name === "super_admin")
+          ? `Hapus Super Admin ${deleteTarget.email}? Seluruh akses dan sesi akan dicabut. Riwayat audit dipertahankan.`
+          : deleteTarget ? `Hapus ${deleteTarget.full_name} (${deleteTarget.email})? Karyawan yang terhubung tidak akan dihapus, hanya tautannya.` : ""}
         confirmLabel="Hapus akun"
         destructive
         onConfirm={() => deleteTarget && deleteMutation.mutate(deleteTarget.id)}

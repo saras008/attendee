@@ -1,7 +1,7 @@
 """PostgreSQL row-level security for direct, non-owner reporting access.
 
-The application continues to connect as the table owner and remains the
-primary authorization boundary. A dedicated NOLOGIN/NOBYPASSRLS role is used
+The API authorizes its requests before querying with a dedicated service
+login. The reporting pilot has a separate, restricted policy. A dedicated NOLOGIN/NOBYPASSRLS role is used
 by reporting clients that are given a finite database session: they must set
 `app.organization_id` and can then only read rows in that tenant.
 """
@@ -20,15 +20,25 @@ def ensure_reporting_role(connection, role: str = REPORTING_ROLE) -> None:
             BEGIN
               IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '{role}') THEN
                 CREATE ROLE {role} NOLOGIN NOBYPASSRLS;
-              ELSE
-                ALTER ROLE {role} NOLOGIN NOBYPASSRLS;
+              ELSIF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '{role}'
+                            AND (rolcanlogin OR rolbypassrls OR rolsuper OR rolcreaterole)) THEN
+                RAISE EXCEPTION 'Unsafe reporting role';
               END IF;
             END $$;
             """
         )
     )
-    connection.execute(sa.text(f"GRANT USAGE ON SCHEMA public TO {role}"))
-    connection.execute(sa.text(f"GRANT SELECT ON ALL TABLES IN SCHEMA public TO {role}"))
+    if connection.scalar(sa.text("SELECT current_user = 'attendance_migration'")):
+        # The migration login cannot create roles or grant rights on PostGIS.
+        tables = connection.scalars(sa.text(
+            "SELECT quote_ident(relname) FROM pg_class WHERE relkind='r' "
+            "AND relnamespace='public'::regnamespace AND relowner=current_user::regrole"
+        ))
+        targets = ", ".join(f"public.{name}" for name in tables)
+        connection.execute(sa.text(f"GRANT SELECT ON {targets} TO {role}"))
+    else:
+        connection.execute(sa.text(f"GRANT USAGE ON SCHEMA public TO {role}"))
+        connection.execute(sa.text(f"GRANT SELECT ON ALL TABLES IN SCHEMA public TO {role}"))
     connection.execute(
         sa.text(
             f"ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT ON TABLES TO {role}"

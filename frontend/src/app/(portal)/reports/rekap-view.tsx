@@ -1,7 +1,9 @@
 "use client";
 
+import { stepUp } from "@/lib/auth/passkeys";
 import { Operations, Overtime } from "./operations";
 import { PersonnelExport } from "./personnel-export";
+import { PhotoExport } from "./photo-export";
 import { Editions } from "./editions";
 import { useSession } from "@/hooks/use-session";
 import { PersonalViews } from "./personal-views";
@@ -201,6 +203,7 @@ export function RekapView({
     setExportError(null);
     try {
       const filename = `laporan-kehadiran-${filters.dateFrom || "terbaru"}-${filters.dateTo || "terbaru"}.${format}`;
+      if (roles.includes("client_viewer")) await stepUp(true);
       await apiDownload(
         endpoints.reports.attendanceExport,
         format === "xlsx" ? { ...params, format } : params,
@@ -352,6 +355,7 @@ export function RekapView({
                 </div>
                 {canExport && (
                   <div className="flex flex-wrap gap-2">
+                    {allowDetails && filters.officeId && <PhotoExport key={filters.officeId} office={filters.officeId} anchor={data.date_from} />}
                     {allowDetails && <PersonnelExport filters={filters} />}
                     <Button
                       disabled={exporting}

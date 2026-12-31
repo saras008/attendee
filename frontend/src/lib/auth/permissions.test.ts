@@ -1,11 +1,12 @@
 import { describe, expect, it } from "vitest";
 
 import type { PermissionsPayload } from "@/lib/api/types";
-import { canAccessNavHref, findActiveNavHref, flattenNavItems, hasAnyPermission, hasPermission, NAV_SECTIONS, visibleNavigation } from "@/lib/auth/permissions";
+import { moduleHref, moduleTabs, canAccessNavHref, findActiveNavHref, flattenNavItems, hasAnyPermission, hasPermission, NAV_SECTIONS, visibleNavigation } from "@/lib/auth/permissions";
 
 function payload(permissions: Partial<PermissionsPayload["permissions"]>): PermissionsPayload {
   return {
     user_id: "u1",
+    release_features: { client_portal: true },
     email: "admin@example.com",
     full_name: "Admin",
     organization_id: "org1",
@@ -35,6 +36,19 @@ describe("backend-authoritative permission mapping", () => {
   it("returns false without a permissions payload", () => {
     expect(hasPermission(null, "dashboard.read")).toBe(false);
     expect(hasAnyPermission(undefined, ["dashboard.read"])).toBe(false);
+  });
+
+  it("checks dedicated activation and grants even on direct portal links", () => {
+    const client = payload({ "client_portal.read": true });
+    for (const features of [undefined, { billing: true, roster: true, client_portal: false }]) {
+      const actor = { ...client, release_features: features };
+      expect(canAccessNavHref("/client-portal", actor)).toBe(false);
+      expect(visibleNavigation(actor).flatMap(s => s.items).map(i => i.href)).not.toContain("/client-portal");
+    }
+    expect(canAccessNavHref("/client-portal", client)).toBe(true);
+    expect(canAccessNavHref("/client-portal", payload({ "client_portal.read": false }))).toBe(false);
+    expect(canAccessNavHref("/billing", client)).toBe(false);
+    expect(canAccessNavHref("/roster", client)).toBe(false);
   });
 
   it("reads explicit grants only", () => {
@@ -170,4 +184,77 @@ describe("Lokasi operasional navigation", () => {
     expect(canAccessNavHref("/offices", hr)).toBe(true);
     expect(canAccessNavHref("/offices", supervisor)).toBe(false);
   });
+});
+
+it("requires an explicit Driver admin entitlement and HR role", () => {
+  const session = payload({"employees.write": true});
+  expect(canAccessNavHref("/driver", session)).toBe(false);
+  expect(canAccessNavHref("/driver", {...session, driver_admin:true})).toBe(true);
+  expect(canAccessNavHref("/driver", {...session, driver_admin:true, roles:["employee"]})).toBe(false);
+});
+
+it("limits Driver monitoring to active operational entitlements", () => {
+  const session = { ...payload({"driver.monitor": true}), roles: ["supervisor"] };
+  expect(canAccessNavHref("/driver/monitor", session)).toBe(true);
+  expect(canAccessNavHref("/driver/monitor", {...session, roles:["client_viewer"]})).toBe(false);
+  expect(canAccessNavHref("/driver/monitor", {...payload({}), roles:["supervisor"]})).toBe(false);
+});
+
+it("membatasi laporan Driver dengan izin khusus termasuk tampilan klien", () => {
+  const session = {...payload({"driver.reports": true}), roles:["client_viewer"]};
+  expect(canAccessNavHref("/driver/reports", session)).toBe(true);
+  expect(canAccessNavHref("/driver/reports", payload({"reports.read":true}))).toBe(false);
+});
+
+it("uses workforce navigation only after outsourcing activation",()=>{
+  const original={...payload({"driver.monitor":true,"employees.write":true}),driver_admin:true};
+  const active={...original,driver_outsourcing:true};
+  for(const path of ["/driver/vehicles","/driver/journeys"]){
+    expect(canAccessNavHref(path,original)).toBe(true);
+    expect(canAccessNavHref(path,active)).toBe(false);
+  }
+  const menu=visibleNavigation(active).find(s=>s.title==="Driver");
+  expect(menu?.items.map(i => i.label)).toEqual(["Monitoring"]);
+});
+
+it("groups Driver pages with their modules and keeps old URLs permission checked", () => {
+  const hr = { ...payload({
+    "offices.read": true, "employees.write": true, "driver.monitor": true, "driver.reports": true,
+  }), driver_admin: true };
+  const driver = visibleNavigation(hr).find(section => section.title === "Driver");
+  expect(driver?.items.map(item => item.href)).toEqual(["/driver/monitor"]);
+  for (const [parent, child] of [
+    ["/offices", "/offices/placements"], ["/employees", "/driver"], ["/reports", "/driver/reports"],
+  ]) {
+    expect(moduleTabs(parent, hr).map(item => item.href)).toEqual([parent, child]);
+    expect(moduleTabs(child, hr)).toEqual(moduleTabs(parent, hr));
+    expect(moduleTabs(parent, payload({}))).toEqual([]);
+  }
+  expect(moduleHref("/driver/placements")).toBe("/offices");
+  expect(moduleHref("/driver/scheduling")).toBe("/schedules");
+  expect(canAccessNavHref("/driver/placements", { ...hr, driver_admin: false })).toBe(false);
+  expect(canAccessNavHref("/offices/placements", { ...hr, roles: ["auditor"] })).toBe(false);
+});
+
+it("requires the separate backup permission", () => {
+  expect(canAccessNavHref("/photo-backups", payload({"reports.photo_export": true}))).toBe(false);
+  expect(canAccessNavHref("/photo-backups", payload({"reports.photo_backup": true}))).toBe(true);
+});
+
+it("limits the database archive menu and direct page access to Super Admin", () => {
+  const hr = payload({ "system_health.read": true, "reports.photo_backup": true });
+  const admin = { ...hr, roles: ["super_admin"], is_super_admin: true };
+  for (const session of [hr, admin]) {
+    expect(canAccessNavHref("/database-backups", session)).toBe(session.is_super_admin);
+    const links = visibleNavigation(session).flatMap((section) => section.items);
+    expect(links.some((link) => link.href === "/database-backups")).toBe(session.is_super_admin);
+  }
+});
+
+it("limits mobile configuration navigation to organization and platform administrators", () => {
+  const admin = payload({"users.read":true});
+  expect(canAccessNavHref("/mobile-config", admin)).toBe(true);
+  for (const role of ["supervisor","office_admin","employee","auditor"]) {
+    expect(canAccessNavHref("/mobile-config", {...admin, roles:[role]})).toBe(false);
+  }
 });

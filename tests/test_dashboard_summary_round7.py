@@ -67,7 +67,7 @@ def test_office_id_filter_scopes_site_details_running_and_alerts(client, seed):
     now = datetime.now(JAKARTA)
     start, end = now - timedelta(hours=1), now + timedelta(hours=2)
     day = now.date()
-    shift = _add_shift(org_id, start, end)
+    shift = _add_shift(org_id, office_a, start, end)
 
     emp_a, assignment_a, _ = _make_running_shift(client, headers, org_id, office_a, shift, start, end)
     _seed_attendance(org_id, emp_a["id"], office_a["id"], day)
@@ -77,6 +77,7 @@ def test_office_id_filter_scopes_site_details_running_and_alerts(client, seed):
     ]}))
 
     # Emp B tetap berjalan tanpa check-in; lokasi C sengaja tanpa shift aktif.
+    shift = _add_shift(org_id, office_b, start, end)
     _make_running_shift(client, headers, org_id, office_b, shift, start, end)
     asyncio.run(_set_policy(UUID(office_b["id"]), {"staffing_targets": [
         {"service_line": "security", "shift_id": str(shift), "minimum_people": 1},
@@ -125,7 +126,7 @@ def test_destination_specific_slot_not_consumed_by_unrelated_present_worker(clie
     now = datetime.now(JAKARTA)
     start, end = now - timedelta(hours=1), now + timedelta(hours=2)
     day = now.date()
-    shift_id = _add_shift(org_id, start, end)
+    shift_id = _add_shift(org_id, office, start, end)
     post_generic, post_destination = [_post(client, headers, office) for _ in range(2)]
     employees = [_create_employee(client, headers, org_id) for _ in range(2)]
     for employee in employees:
@@ -174,8 +175,8 @@ def test_belum_check_in_distinguishes_overdue_subset(client, seed):
     now = datetime.now(JAKARTA)
     start, end = now - timedelta(minutes=10), now + timedelta(hours=2)
     day = now.date()
-    shift_grace = _add_shift(org_id, start, end, grace=30)
-    shift_overdue = _add_shift(org_id, start, end, grace=0)
+    shift_grace = _add_shift(org_id, office, start, end, grace=30)
+    shift_overdue = _add_shift(org_id, office, start, end, grace=0)
     emp_grace = _create_employee(client, headers, org_id)
     emp_overdue = _create_employee(client, headers, org_id)
     for employee in (emp_grace, emp_overdue):
@@ -192,6 +193,12 @@ def test_belum_check_in_distinguishes_overdue_subset(client, seed):
     assert data["kpis"]["belum_check_in"] == 2
     assert data["kpis"]["belum_check_in_melewati_toleransi"] == 1
     alert = next(alert for alert in data["alerts"] if alert["id"] == "not-checked-in")
+    assert alert["roster_status"] == "not_checked_in_overdue"
+    filtered = client.get(URL, headers=headers, params={
+        "office_id": office["id"], "sections": "live", "roster_status": alert["roster_status"],
+    }).json()
+    assert len(filtered["roster_rows"]) == 1
+    assert filtered["running_shift"]["not_checked_in"] == 2
     assert alert["severity"] == "tinggi"
     assert "1 shift berjalan belum check-in melewati toleransi" in alert["title"]
     assert data["unavailable_signals"] == []
@@ -232,3 +239,58 @@ def test_recent_activity_uses_each_site_local_day_boundary(client, seed):
     assert str(event_kiritimati_id) in activity_ids
     assert str(event_wib_id) in activity_ids
     assert data["unavailable_signals"] == []
+
+    snapshot = day - timedelta(days=2)
+    midnight = datetime.combine(snapshot + timedelta(days=1), time.min, kiritimati)
+    excluded = _add_event_at(org_id, UUID(employee_kiritimati["id"]), record_kiritimati, midnight)
+    included = _add_event_at(org_id, UUID(employee_wib["id"]), record_wib, midnight)
+    historical = client.get(URL, headers=headers, params={
+        "sections": "queue", "target_date": snapshot.isoformat(), "activity_page": 1,
+    }).json()
+    ids = {item["id"] for item in historical["recent_activity"]}
+    assert str(included) in ids
+    assert str(excluded) not in ids
+    assert historical["alerts"] == []
+    beyond = client.get(URL, headers=headers, params={
+        "sections": "queue", "target_date": snapshot.isoformat(), "activity_page": 2,
+    }).json()
+    assert beyond["recent_activity"] == []
+    assert beyond["activity_pages"] == historical["activity_pages"] == 1
+
+
+def test_rejected_activity_retains_scope_and_original_service(client, seed):
+    from urllib.parse import urlsplit, parse_qs
+    from app.models.entities import Employee
+
+    headers = auth_headers(client)
+    org = seed["org"].id
+    office = _create_office(client, headers, org)
+    employee = _create_employee(client, headers, org)
+    _place(client, headers, org, employee, office)
+    today = datetime.now(JAKARTA).date()
+    day = today - timedelta(days=2)
+    _seed_attendance(org, employee["id"], office["id"], day)
+    record = _record_uuid(UUID(office["id"]), UUID(employee["id"]), day)
+    event = _add_event_at(org, UUID(employee["id"]), record, datetime.combine(day, time(9), JAKARTA))
+
+    async def transfer():
+        async with AsyncSession(engine) as db:
+            (await db.get(Employee, UUID(employee["id"]))).service_line = "driver"
+            (await db.get(AttendanceRecord, record)).service_line_at_entry = "manpower"
+            (await db.get(AttendanceEvent, event)).rejection_reason = "Test"
+            await db.commit()
+
+    asyncio.run(transfer())
+    scope = dict(organization_id=str(org), office_id=office["id"], service_line="manpower")
+    result = client.get(URL, headers=headers, params=scope).json()
+    assert result["attendance"][-3]["present"] == 1
+    alert = next(a for a in result["alerts"] if a["id"] == "rejected-activity")
+    params = {k: v[0] for k, v in parse_qs(urlsplit(alert["href"]).query).items()}
+    assert params.items() >= scope.items()
+    assert params["date_from"] == str(today - timedelta(days=6))
+    params["date_to"] = params.pop("date")
+    records = client.get("/api/v1/attendance/records", headers=headers, params=params)
+    assert records.status_code == 200, records.text
+    assert [r["id"] for r in records.json()["items"]] == [str(record)]
+    result = client.get(URL, headers=headers, params=scope | {"service_line": "driver"}).json()
+    assert result["attendance"][-3]["present"] == 0

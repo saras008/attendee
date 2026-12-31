@@ -99,7 +99,7 @@ def test_cleaning_staff_can_report_placement_issue_without_area(client, seed):
     assert acknowledged.status_code == 200, acknowledged.text
 
 
-def test_area_assignment_response_includes_worker_and_supervisor_names(client, seed):
+def test_area_assignment_response_includes_worker_and_supervisor_names(client, seed, monkeypatch):
     headers = auth_headers(client)
     office_id = _office(client, seed)
     worker = _employee(client, seed, office_id, "CLN-W1", "Budi Cleaning")
@@ -182,6 +182,16 @@ def test_area_assignment_response_includes_worker_and_supervisor_names(client, s
     assert client.get(f"{dashboard_url}&team=true", headers=other_headers).json()["assignments"] == []
     assert client.get(f"{dashboard_url}&team=true", headers=worker_headers).status_code == 403
     assert client.get(dashboard_url, headers=worker_headers).json()["assigned_area_count"] == 1
+
+    tomorrow = duty + timedelta(days=1)
+    active_url = f"/api/v1/cleaning/dashboard?duty_date={tomorrow}&prefer_active=true"
+    with monkeypatch.context() as patch:
+        patch.setattr("app.cleaning.service._now", lambda: datetime.combine(duty, time(8), tzinfo=timezone.utc))
+        active = client.get(active_url, headers=worker_headers).json()
+        assert active["duty_date"] == str(duty) and active["assigned_area_count"] == 1
+        assert client.get(active_url, headers=other_headers).json()["duty_date"] == str(tomorrow)
+        patch.setattr("app.cleaning.service._now", lambda: datetime.combine(duty, time(15), tzinfo=timezone.utc))
+        assert client.get(active_url, headers=worker_headers).json()["duty_date"] == str(tomorrow)
 
     unrostered = _employee(client, seed, office_id, "CLN-W2", "Staf tanpa roster")
     assigned_manager = client.patch(f"/api/v1/employees/{unrostered}", headers=headers,
@@ -419,7 +429,7 @@ def test_published_shift_drives_area_assignment_and_checklist_progress(client, s
         from app.models.entities import Shift
 
         async with AsyncSession(engine, expire_on_commit=False) as db:
-            shift = Shift(organization_id=seed["org"].id, name="Malam", code="M", start_time=time(22),
+            shift = Shift(office_id=office_id, organization_id=seed["org"].id, name="Malam", code="M", start_time=time(22),
                           end_time=time(6), crosses_midnight=True)
             db.add(shift)
             await db.commit()
@@ -535,7 +545,9 @@ def test_published_shift_drives_area_assignment_and_checklist_progress(client, s
         })
         assert result.status_code == 200, result.text
     next_week = {**week, "week_start": (target - timedelta(days=target.weekday())).isoformat()}
-    assert client.post("/api/v1/shift-matrix/publish", headers=admin, json=next_week).status_code == 200
+    next_week["expected_updated_at"] = result.json()["updated_at"]
+    published = client.post("/api/v1/shift-matrix/publish", headers=admin, json=next_week)
+    assert published.status_code == 200, published.text
     manual = client.post(f"{board_url}/assignments", headers=lead, json={
         **payload, "cleaning_area_id": corridor, "duty_date": target.isoformat(),
     })
@@ -660,7 +672,7 @@ def test_shared_floor_packages_keep_progress_and_contributors_after_replacement(
     async def shift_template():
         from app.models.entities import Shift
         async with AsyncSession(engine, expire_on_commit=False) as db:
-            row = Shift(organization_id=org, name="Pagi", code="PKG-S", start_time=time(7), end_time=time(15))
+            row = Shift(office_id=office, organization_id=org, name="Pagi", code="PKG-S", start_time=time(7), end_time=time(15))
             db.add(row)
             await db.commit()
             return str(row.id)
@@ -766,6 +778,9 @@ def test_shared_floor_packages_keep_progress_and_contributors_after_replacement(
     assert original.status_code == 201, original.text
     duplicate = client.post(f"{base}/photos", headers=staff[2], json=payload)
     assert duplicate.json()["id"] == original.json()["id"]
+    assert "_request_digest" not in duplicate.text
+    changed = client.post(f"{base}/photos", headers=staff[2], json={**payload, "photo_base64": "YQ=="})
+    assert changed.status_code == 409
     requested = client.post(f"{base}/inspections", headers=lead, json={
         "area_assignment_id": task_id, "checklist_activity_id": checklist_id, "decision": "rework",
         "score": 80, "notes": "Ulangi foto sesudah", "rework_photo_phases": ["after"],
@@ -880,7 +895,7 @@ def test_week_pattern_waits_for_roster_and_preserves_daily_assignments(client, s
     async def shift_template():
         from app.models.entities import Shift
         async with AsyncSession(engine, expire_on_commit=False) as db:
-            row = Shift(organization_id=org, name="Pagi", code="PAT-S", start_time=time(7), end_time=time(15))
+            row = Shift(office_id=office, organization_id=org, name="Pagi", code="PAT-S", start_time=time(7), end_time=time(15))
             db.add(row)
             await db.commit()
             return str(row.id)

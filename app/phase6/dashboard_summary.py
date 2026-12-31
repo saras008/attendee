@@ -1,30 +1,45 @@
 import logging
+from collections import Counter
 from datetime import date, datetime, time, timedelta
 from math import ceil
 from urllib.parse import urlencode
 from uuid import UUID
 
 from pydantic import ValidationError as PydanticValidationError
-from sqlalchemy import and_, case, func, or_, select
+from sqlalchemy import and_, case, func, or_, select, true
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.attendance.repositories import record_service_filter
 from app.core.exceptions import ForbiddenError, ValidationError
-from app.core.timezones import local_date, local_now as now_in_default_zone, local_zone, zone_name
-from app.models.entities import AttendanceEvent, AttendanceRecord, Employee, EmployeeOffice, LeaveRequest, Office, Organization
-from app.permissions.context import AUDITOR, DIRECT_REPORT_REVIEW_ROLES, EMPLOYEE_READ_ROLES, HR_ADMIN, TenantContext
+from app.core.timezones import local_date, local_zone, zone_name
+from app.core.timezones import local_now as now_in_default_zone
+from app.models.entities import (
+    AttendanceEvent,
+    AttendanceRecord,
+    Employee,
+    EmployeeOffice,
+    LeaveRequest,
+    Office,
+    Organization,
+)
+from app.permissions.context import DIRECT_REPORT_REVIEW_ROLES, EMPLOYEE_READ_ROLES, TenantContext
 from app.phase6.services import accessible_organization_ids, report_employee_ids
-from app.phase6.report_modes import report_permissions
-from app.phase6.summary_roster import counts, roster_coverage
+from app.phase6.summary_roster import (
+    RosterSelection,
+    counts,
+    overdue,
+    roster_coverage,
+    roster_details,
+)
 from app.schedules.matrix_schemas import SchedulingPolicy
 
 log = logging.getLogger(__name__)
-ROSTER_PAGE_SIZE = 50
 BASE_KEYS = {"generated_at", "snapshot_date", "snapshot_timezone", "organizations", "sites",
              "sites_with_different_local_date", "is_historical"}
-LIVE_KEYS = {"active_employees", "employment", "roster", "roster_rows", "roster_pages",
+LIVE_KEYS = {"active_employees", "employment", "roster", "roster_rows", "roster_pages", "roster_details_allowed",
              "site_attendance", "running_shift", "kpis", "alerts", "unavailable_signals",
              "has_unfinished_shifts", "final_day"}
-QUEUE_KEYS = {"leave_pending", "leave_queue", "recent_activity", "activity_pages"}
+QUEUE_KEYS = {"leave_pending", "leave_queue", "recent_activity", "activity_pages", "alerts"}
 TRENDS_KEYS = {"period_start", "previous_start", "attendance", "comparison"}
 STATUS_KEYS = {1: "present", 2: "late", 3: "pending_review"}
 SEVERITY_ORDER = {"kritis": 0, "tinggi": 1, "sedang": 2, "informasi": 3}
@@ -96,6 +111,12 @@ def site_run_stats(rows: list[dict], policy: dict, now: datetime) -> dict:
                 (target.service_line, target.shift_id, target.destination_id)
                 for _ in range(target.minimum_people)
             )
+        # Replacement duties inherit a slot. Additional duties create one,
+        # already included in len(rows) when there is no configured target.
+        slots.extend(
+            (row["service_line"], row["shift_id"], row["destination_id"])
+            for row in rows if row.get("additional_bko")
+        )
         used_employees: set[UUID] = set()
         used_slots: set[int] = set()
         present_rows = sorted(
@@ -129,10 +150,17 @@ def site_run_stats(rows: list[dict], policy: dict, now: datetime) -> dict:
                     used_slots.add(index)
                     used_employees.add(row["employee_id"])
                     break
+        unfilled = {(line, shift) for index, (line, shift, _) in enumerate(slots) if index not in used_slots}
+        oldest_shortfall = min((row["starts_at"] for row in rows
+                                if (row["service_line"], row["shift_id"]) in unfilled), default=None)
+        missing = Counter(line for index, (line, _, _) in enumerate(slots) if index not in used_slots)
         filled = len(used_slots)
         need = len(slots)
         basis = "staffing_target"
     else:
+        vacant = [row for row in rows if row["status"] != "present"]
+        oldest_shortfall = min((row["starts_at"] for row in vacant), default=None)
+        missing = Counter(row["service_line"] for row in vacant)
         need = len(rows)
         filled = sum(1 for row in rows if row["status"] == "present")
         basis = "scheduled_shift"
@@ -141,6 +169,10 @@ def site_run_stats(rows: list[dict], policy: dict, now: datetime) -> dict:
         "need": need,
         "filled": filled,
         "shortfall": shortfall,
+        "shortfall_by_service": dict(missing),
+        "oldest_shortfall": oldest_shortfall,
+        "oldest_overdue": min((r["starts_at"] + timedelta(minutes=r["grace_minutes"])
+                               for r in rows if overdue(r, now)), default=None),
         "coverage_pct": round(100 * filled / need, 1) if need else None,
         "basis": basis,
         "on_leave": sum(1 for row in rows if row["status"] == "on_leave"),
@@ -148,45 +180,80 @@ def site_run_stats(rows: list[dict], policy: dict, now: datetime) -> dict:
         "not_checked_in": sum(1 for row in rows if row["status"] == "not_checked_in"),
         "not_checked_in_overdue": sum(
             1 for row in rows
-            if row["status"] == "not_checked_in"
-            and now >= row["starts_at"] + timedelta(minutes=row["grace_minutes"])
+            if overdue(row, now)
         ),
     }
 
 
-def build_alerts(site_details: dict, running: dict, today: dict, roster: dict, leave_pending: int | None,
-                 rejected_activity: int, snapshot: date, office_id: UUID | None,
+def _queue_alerts(leave_pending, rejected_activity, snapshot, start, office_id, organization_id,
+                  service_line, oldest_leave, oldest_rejection) -> list[dict]:
+    alerts = []
+    if leave_pending:
+        alerts.append({
+            "id": "leave-queue", "oldest_at": oldest_leave,
+            "severity": "sedang",
+            "title": f"{leave_pending} pengajuan cuti, izin, atau sakit menunggu persetujuan",
+            "detail": None,
+            "office_id": None,
+            "href": "/leave",
+            "target": None,
+            "roster_status": None,
+        })
+    if rejected_activity > 0:
+        alerts.append({
+            "id": "rejected-activity", "oldest_at": oldest_rejection,
+            "severity": "sedang",
+            "title": f"{rejected_activity} aktivitas ditolak",
+            "detail": "Periksa catatan absensi yang ditolak pada periode ini",
+            "office_id": None,
+            "href": "/attendance/live?" + urlencode({
+                "date": snapshot.isoformat(), "date_from": start.isoformat(), "rejected_activity": "true",
+                **({"office_id": str(office_id)} if office_id else {}),
+                **({"organization_id": str(organization_id)} if organization_id else {}),
+                **({"all_organizations": "true"} if not office_id and not organization_id else {}),
+                **({"service_line": service_line} if service_line else {}),
+            }),
+            "target": None,
+            "roster_status": None,
+        })
+    return alerts
+
+
+def build_alerts(site_details: dict, running: dict, today: dict, roster: dict, queue_alerts: list,
+                 snapshot: date, office_id: UUID | None,
                  organization_id: UUID | None, service_line: str | None) -> list[dict]:
     alerts: list[dict] = []
-    for site_id, detail in sorted(site_details.items(), key=lambda item: -item[1]["shortfall"]):
+    for site_id, detail in site_details.items():
         if detail["shortfall"] > 0:
             shortfall_detail = f"{detail['filled']} dari {detail['need']} kebutuhan shift berjalan terisi"
             if detail["pending_review"] > 0:
                 shortfall_detail += f" · {detail['pending_review']} menunggu tinjauan (belum terisi, bukan alpa)"
             alerts.append({
-                "id": f"shortfall-{site_id}",
+                "id": f"shortfall-{site_id}", "oldest_at": detail["oldest_shortfall"],
                 "severity": "kritis",
                 "title": f"{detail['shortfall']} kekurangan personel di {detail['name']}",
                 "detail": shortfall_detail,
                 "office_id": site_id,
                 "href": None,
-                "target": "roster",
+                "target": "shortfall",
+                "shortfall_by_service": detail["shortfall_by_service"],
                 "roster_status": None,
             })
     if running["not_checked_in_overdue"] > 0:
         alerts.append({
             "id": "not-checked-in",
+            "oldest_at": min(d["oldest_overdue"] for d in site_details.values() if d["oldest_overdue"]),
             "severity": "tinggi",
             "title": f"{running['not_checked_in_overdue']} shift berjalan belum check-in melewati toleransi",
             "detail": "Lihat petugas, lokasi, dan jam mulai",
             "office_id": None,
             "href": None,
             "target": "roster",
-            "roster_status": "not_checked_in",
+            "roster_status": "not_checked_in_overdue",
         })
     if today["pending_review"] > 0:
         alerts.append({
-            "id": "pending-review",
+            "id": "pending-review", "oldest_at": today.get("oldest_pending"),
             "severity": "sedang",
             "title": f"{today['pending_review']} absensi menunggu tinjauan",
             "detail": "Perlu keputusan petugas berwenang sebelum dianggap final",
@@ -201,28 +268,7 @@ def build_alerts(site_details: dict, running: dict, today: dict, roster: dict, l
             "target": None,
             "roster_status": None,
         })
-    if leave_pending:
-        alerts.append({
-            "id": "leave-queue",
-            "severity": "sedang",
-            "title": f"{leave_pending} pengajuan cuti, izin, atau sakit menunggu persetujuan",
-            "detail": None,
-            "office_id": None,
-            "href": "/leave",
-            "target": None,
-            "roster_status": None,
-        })
-    if rejected_activity > 0:
-        alerts.append({
-            "id": "rejected-activity",
-            "severity": "sedang",
-            "title": f"{rejected_activity} aktivitas ditolak",
-            "detail": "Periksa catatan absensi yang ditolak pada periode ini",
-            "office_id": None,
-            "href": "/attendance/live?" + urlencode({"date": snapshot.isoformat()}),
-            "target": None,
-            "roster_status": None,
-        })
+    alerts.extend(queue_alerts)
     if roster["not_started"] > 0:
         alerts.append({
             "id": "upcoming-shifts",
@@ -234,7 +280,9 @@ def build_alerts(site_details: dict, running: dict, today: dict, roster: dict, l
             "target": "roster",
             "roster_status": "not_started",
         })
-    return sorted(alerts, key=lambda item: SEVERITY_ORDER[item["severity"]])[:20]
+    return sorted(alerts, key=lambda item: (
+        SEVERITY_ORDER[item["severity"]], item["oldest_at"].timestamp() if item.get("oldest_at") else float("inf"),
+    ))[:20]
 
 
 async def _load_office_scope(db, ctx, office_id, organization_id):
@@ -245,8 +293,8 @@ async def _load_office_scope(db, ctx, office_id, organization_id):
     organizations = accessible_organization_ids(ctx)
     if organizations is not None:
         offices_stmt = offices_stmt.where(Office.organization_id.in_(organizations))
-    if not ctx.is_super_admin and not ctx.roles.intersection({HR_ADMIN, AUDITOR}):
-        offices_stmt = offices_stmt.where(Office.id.in_(ctx.office_ids or ctx.employee_office_ids))
+    if not ctx.organization_wide_reports:
+        offices_stmt = offices_stmt.where(Office.id.in_(ctx.report_office_ids))
     offices = await db.execute(offices_stmt.order_by(Office.name, Office.id))
     office_meta = {
         row.id: {
@@ -260,7 +308,7 @@ async def _load_office_scope(db, ctx, office_id, organization_id):
     org_query = select(Organization.id, Organization.name).where(Organization.deleted_at.is_(None))
     if organizations is not None:
         org_query = org_query.where(Organization.id.in_(organizations))
-    if not ctx.is_super_admin and not ctx.roles.intersection({HR_ADMIN, AUDITOR}):
+    if not ctx.organization_wide_reports:
         org_query = org_query.where(Organization.id.in_({site["organization_id"] for site in permitted_sites}))
     organization_options = [{"id": row.id, "name": row.name} for row in
                             await db.execute(org_query.order_by(Organization.name, Organization.id))]
@@ -277,37 +325,46 @@ def _employee_scopes(ctx, organization_id, service_line, office_id):
     employee_conditions = [Employee.id.in_(report_employee_ids(ctx))]
     if organization_id:
         employee_conditions.append(Employee.organization_id == organization_id)
-    if service_line:
-        employee_conditions.append(Employee.service_line == service_line)
+
     workforce_scope = select(Employee.id).where(*employee_conditions)
     employee_scope = workforce_scope
     if office_id is not None:
         employee_scope = select(EmployeeOffice.employee_id).where(
             EmployeeOffice.office_id == office_id, EmployeeOffice.employee_id.in_(employee_scope),
         )
-    return employee_scope, workforce_scope
+    current = select(Employee.id).where(Employee.id.in_(employee_scope), Employee.service_line == service_line) if service_line else employee_scope
+    return current, workforce_scope, employee_scope
 
 
 async def _load_employment(db, employee_scope, need_live):
-    employment = (await db.execute(
-        select(Employee.employment_status, func.count())
-        .where(Employee.id.in_(employee_scope)).group_by(Employee.employment_status)
-        .order_by(Employee.employment_status)
-    )).all() if need_live else []
-    active_employees = await db.scalar(
-        select(func.count()).select_from(Employee).where(
-            Employee.id.in_(employee_scope), Employee.status == "active",
-            Employee.employment_status == "active",
+    if not need_live:
+        return [], 0
+    # Keep headcount and active status in the same scoped database snapshot.
+    rows = await db.execute(
+        select(
+            Employee.employment_status,
+            func.count(),
+            func.count().filter(Employee.status == "active"),
         )
-    ) if need_live else 0
+        .where(Employee.id.in_(employee_scope))
+        .group_by(Employee.employment_status)
+        .order_by(Employee.employment_status)
+    )
+    employment = []
+    active_employees = 0
+    for status, count, active in rows:
+        employment.append((status, count))
+        if status == "active":
+            active_employees = active
     return employment, active_employees
 
 
-async def _load_daily_attendance(db, employee_scope, site_ids, start, snapshot, daily, need_trends, need_live):
+async def _load_daily_attendance(db, employee_scope, site_ids, start, snapshot, daily, need_trends, need_live, service_line):
     if not (need_trends or need_live):
         return daily
     attendance_start = start if need_trends else snapshot
     valid_records = (
+        record_service_filter(service_line),
         AttendanceRecord.employee_id.in_(employee_scope),
         AttendanceRecord.office_id.in_(site_ids),
         AttendanceRecord.attendance_status.in_(("present", "late", "pending_review")),
@@ -321,16 +378,19 @@ async def _load_daily_attendance(db, employee_scope, site_ids, start, snapshot, 
     )
     daily_status = select(
         AttendanceRecord.attendance_date.label("day"), func.min(rank).label("rank"),
+        func.min(AttendanceRecord.actual_check_in).label("oldest"),
     ).where(
         *valid_records, AttendanceRecord.attendance_date.between(attendance_start, snapshot),
     ).group_by(AttendanceRecord.attendance_date, AttendanceRecord.employee_id, AttendanceRecord.roster_assignment_id).subquery()
     rows = (await db.execute(
-        select(daily_status.c.day, daily_status.c.rank, func.count())
+        select(daily_status.c.day, daily_status.c.rank, func.count(), func.min(daily_status.c.oldest))
         .group_by(daily_status.c.day, daily_status.c.rank)
     )).all()
-    for day, status_rank, count in rows:
+    for day, status_rank, count, oldest in rows:
         if day in daily:
             daily[day][STATUS_KEYS[status_rank]] = count
+            if status_rank == 3:
+                daily[day]["oldest_pending"] = oldest
     return daily
 
 
@@ -369,17 +429,22 @@ async def _load_leave_queue(db, ctx, employee_scope):
     return queue[0].total if queue else 0, leave_queue
 
 
-async def _load_recent_activity(db, employee_scope, site_ids, office_meta, start, generated_at, activity_page):
-    local_day_conditions = [
-        and_(
-            AttendanceRecord.office_id == site_id,
-            AttendanceEvent.event_timestamp >= datetime.combine(
-                start, time.min, local_zone(office_meta[site_id]["timezone"]),
-            ),
+async def _load_recent_activity(db, employee_scope, site_ids, office_meta, start, end_exclusive, generated_at, activity_page, service_line):
+    # Sites in a time zone share a single range even at DST transitions.
+    sites_by_zone = {}
+    for site_id in site_ids:
+        if site_id in office_meta:
+            zone = local_zone(office_meta[site_id]["timezone"])
+            sites_by_zone.setdefault(zone, []).append(site_id)
+    local_day_conditions = []
+    for zone, zone_sites in sites_by_zone.items():
+        window = and_(
+            AttendanceRecord.office_id.in_(zone_sites),
+            AttendanceEvent.event_timestamp >= datetime.combine(start, time.min, zone),
         )
-        for site_id in site_ids
-        if site_id in office_meta
-    ]
+        if end_exclusive is not None:
+            window = and_(window, AttendanceEvent.event_timestamp < datetime.combine(end_exclusive, time.min, zone))
+        local_day_conditions.append(window)
     events_stmt = (
         select(
             AttendanceEvent.id, AttendanceEvent.event_type, AttendanceEvent.event_timestamp,
@@ -392,25 +457,39 @@ async def _load_recent_activity(db, employee_scope, site_ids, office_meta, start
         .where(
             AttendanceEvent.organization_id == AttendanceRecord.organization_id,
             AttendanceEvent.employee_id == AttendanceRecord.employee_id,
+            record_service_filter(service_line),
             AttendanceRecord.employee_id.in_(employee_scope),
             AttendanceRecord.office_id.in_(site_ids),
             or_(*local_day_conditions) if local_day_conditions else False,
             AttendanceEvent.event_timestamp <= generated_at,
         )
     )
-    rejected_activity = await db.scalar(select(func.count()).select_from(
-        events_stmt.where(AttendanceEvent.rejection_reason.is_not(None)).subquery(),
-    )) or 0
-    limit = 5
-    activity_pages = 0
+    activity = events_stmt.subquery()
+    rejected = activity.c.rejection_reason.is_not(None)
+    counters = select(
+        func.count().filter(rejected),
+        func.min(activity.c.event_timestamp).filter(rejected),
+        func.count(),
+    ).select_from(activity)
+    if activity_page is None:
+        # Preserve the selective rejection predicate on the default first view.
+        counters = counters.where(rejected)
+    # Keep the aggregate row even for empty or out-of-range pages. Limit the
+    # page before joining so the rejection count never expands the result.
+    limit = 5 if activity_page is None else 20
     if activity_page is not None:
-        limit = 20
-        total_events = await db.scalar(select(func.count()).select_from(events_stmt.subquery()))
-        activity_pages = ceil((total_events or 0) / limit)
         events_stmt = events_stmt.offset((activity_page - 1) * limit)
-    events = (await db.execute(events_stmt.order_by(
+    page = events_stmt.order_by(
         AttendanceEvent.event_timestamp.desc(), AttendanceEvent.id.desc(),
-    ).limit(limit))).all()
+    ).limit(limit).subquery()
+    totals = counters.subquery()
+    rows = (await db.execute(
+        select(totals, page).select_from(totals.outerjoin(page, true()))
+        .order_by(page.c.event_timestamp.desc(), page.c.id.desc())
+    )).all()
+    rejected_activity, oldest_rejection, total_events = rows[0][:3]
+    activity_pages = ceil(total_events / limit) if activity_page is not None else 0
+    events = (row for row in rows if row.id is not None)
     recent_activity = [{
         "id": str(row.id), "event_type": row.event_type, "employee_name": row.full_name,
         "office_name": row.office_name,
@@ -419,11 +498,12 @@ async def _load_recent_activity(db, employee_scope, site_ids, office_meta, start
                    else row.attendance_status),
         "occurred_at": row.event_timestamp.isoformat(),
     } for row in events]
-    return recent_activity, activity_pages, rejected_activity
+    return recent_activity, activity_pages, rejected_activity, oldest_rejection
 
 
-async def _load_snapshot_grouped(db, employee_scope, site_ids, snapshot, grouped):
+async def _load_snapshot_grouped(db, employee_scope, site_ids, snapshot, grouped, service_line):
     valid_records = (
+        record_service_filter(service_line),
         AttendanceRecord.employee_id.in_(employee_scope),
         AttendanceRecord.office_id.in_(site_ids),
         AttendanceRecord.attendance_status.in_(("present", "late", "pending_review")),
@@ -572,9 +652,11 @@ async def summary(
     organization_id: UUID | None = None, service_line: str | None = None,
     activity_page: int | None = None, target_date: date | None = None,
     section: str = "all", sections: str | None = None, roster_page: int | None = None,
+    roster_status: RosterSelection = "scheduled",
 ) -> dict:
-    if ctx.is_client_viewer:
-        raise ForbiddenError("Client users must use the contract-scoped client portal")
+    ctx = ctx.for_report(organization_id)
+    if not ctx.can_read_dashboard:
+        raise ForbiddenError("Dashboard access required")
 
     requested = parse_sections(sections, section)
     need_live = requested is None or "live" in requested
@@ -592,15 +674,16 @@ async def summary(
     snapshot = target_date or local_now.date()
     if snapshot > local_now.date() or snapshot < local_now.date() - timedelta(days=92):
         raise ValidationError("Tanggal ringkasan harus dalam 92 hari terakhir dan tidak melebihi hari ini")
+    is_historical = snapshot < local_now.date()
     start = snapshot - timedelta(days=days - 1)
     previous_start = start - timedelta(days=days)
     site_ids = {office_id} if office_id is not None else allowed_ids
-    employee_scope, workforce_scope = _employee_scopes(ctx, organization_id, service_line, office_id)
+    employee_scope, workforce_scope, history = _employee_scopes(ctx, organization_id, service_line, office_id)
     employment, active_employees = await _load_employment(db, employee_scope, need_live)
 
     daily = {start + timedelta(days=index): attendance_counts() for index in range(days)}
     daily = await _load_daily_attendance(
-        db, employee_scope, site_ids, start, snapshot, daily, need_trends, need_live,
+        db, history, site_ids, start, snapshot, daily, need_trends, need_live, service_line,
     )
     grouped = {key: attendance_counts() for key in site_ids}
     if need_live or need_trends:
@@ -615,17 +698,17 @@ async def summary(
         roster_rows, running_rows = [], []
 
     leave_pending, leave_queue = await _load_leave_queue(db, ctx, employee_scope) if need_queue else (None, [])
-    recent_activity, activity_pages, rejected_activity = await _load_recent_activity(
-        db, employee_scope, site_ids, office_meta, start, generated_at, activity_page,
-    ) if need_queue else ([], 0, 0)
+    recent_activity, activity_pages, rejected_activity, oldest_rejection = await _load_recent_activity(
+        db, history, site_ids, office_meta, start,
+        snapshot + timedelta(days=1) if is_historical else None, generated_at, activity_page, service_line,
+    ) if need_queue else ([], 0, 0, None)
     if need_live:
-        grouped = await _load_snapshot_grouped(db, employee_scope, site_ids, snapshot, grouped)
+        grouped = await _load_snapshot_grouped(db, history, site_ids, snapshot, grouped, service_line)
 
     running_by_site: dict[UUID, list[dict]] = {}
     for row in running_rows:
         running_by_site.setdefault(row["office_id"], []).append(row)
     selected_sites = [site for site in all_sites if site["id"] in site_ids]
-    is_historical = snapshot < local_now.date()
     if need_live and not is_historical:
         site_details = _live_site_details(selected_sites, office_meta, running_by_site, grouped, generated_at)
     elif need_live:
@@ -642,23 +725,31 @@ async def summary(
     roster = with_rate(coverage.get(snapshot, counts()))
     kpis = None
     final_day = None
-    alerts = []
+    alerts = [] if is_historical else _queue_alerts(
+        leave_pending, rejected_activity, snapshot, start, office_id, organization_id, service_line,
+        leave_queue[0]["queued_at"] if leave_queue else None, oldest_rejection,
+    )
     if need_live and not is_historical:
         kpis = _live_kpis(today, running, roster, active_employees)
         alerts = build_alerts(
-            site_details, running, today, roster, leave_pending, rejected_activity, snapshot,
+            site_details, running, today, roster, alerts, snapshot,
             office_id, organization_id, service_line,
         )
     elif need_live:
         final_day = _final_day(today, roster)
+    for day in daily.values():
+        day.pop("oldest_pending", None)
 
     site_attendance = [{
         **site, **grouped[site["id"]],
         "overdue": site_details.get(site["id"], {}).get("not_checked_in_overdue", 0),
         "scheduled_today": site_coverage[(site["id"], snapshot)]["scheduled"],
         "comparison": comparison_for(
-            (day, site_coverage[(site["id"], day)])
-            for day in (previous_start + timedelta(days=i) for i in range(2 * days))
+            (
+                (day, site_coverage[(site["id"], day)])
+                for day in (previous_start + timedelta(days=i) for i in range(2 * days))
+            ),
+            start,
         ) if need_trends else comparison_for(iter(()), start),
         "latitude": office_meta[site["id"]]["latitude"],
         "longitude": office_meta[site["id"]]["longitude"],
@@ -668,14 +759,11 @@ async def summary(
         row["status"] != "on_leave" and row["ends_at"] > generated_at
         for row in roster_rows
     ))
-    roster_pages = ceil(len(roster_rows) / ROSTER_PAGE_SIZE) if need_live else 0
-    page_index = (roster_page or 1) - 1
-    visible_roster_rows = roster_rows[page_index * ROSTER_PAGE_SIZE: (page_index + 1) * ROSTER_PAGE_SIZE]
-    if "squad_leader" in ctx.roles and not report_permissions(ctx)["reports.personal_detail"]:
-        visible_roster_rows = []
-        roster_pages = 0
+    details = roster_details(
+        ctx, roster_rows, [] if is_historical else running_rows,
+        roster_status, roster_page or 1, generated_at,
+    ) if need_live else {}
     if not can_read_employee_names:
-        visible_roster_rows = [{**row, "employee_name": "Petugas"} for row in visible_roster_rows]
         leave_queue = [{**item, "employee_name": "Petugas"} for item in leave_queue]
         recent_activity = [{**item, "employee_name": "Petugas"} for item in recent_activity]
 
@@ -690,8 +778,7 @@ async def summary(
         "leave_queue": leave_queue,
         "organizations": organization_options,
         "roster": roster,
-        "roster_rows": visible_roster_rows,
-        "roster_pages": roster_pages,
+        **details,
         "comparison": comparison_for(coverage.items(), start) if need_trends else comparison_for(iter(()), start),
         "sites": all_sites,
         "employment": [{"status": key, "count": count} for key, count in employment],

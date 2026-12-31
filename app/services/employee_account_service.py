@@ -1,3 +1,4 @@
+from app.services.independent_review import account_review, creation_review, role_review
 from datetime import datetime, timezone
 from secrets import token_urlsafe
 from uuid import UUID
@@ -11,15 +12,16 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import ConflictError, ForbiddenError, NotFoundError, ValidationError
 from app.core.security import hash_password
-from app.models.entities import Employee, EmployeeOffice, Office, RefreshToken, Role, User, UserRole
+from app.models.entities import Employee, EmployeeOffice, Office, Organization, RefreshToken, Role, User, UserRole
 from app.permissions.context import HR_ADMIN, SUPER_ADMIN, TenantContext
 from app.schemas.account import (
     AccountCreate, AccountEmailUpdate, AccountResponse, AccountStatusUpdate, BulkAccountRequest,
     BulkAccountResultItem, PasswordReset, RoleGrant,
 )
 from app.services._utils import snapshot
+from app.services.employment_access import invalidate, scheduled
 from app.services.audit_service import log_audit
-from app.services.role_scope import SITE_REQUIRED, validate_role_scope
+from app.services.role_scope import SITE_REQUIRED, protect_super_admin, validate_role_scope
 
 
 async def _employee(db: AsyncSession, employee_id: UUID) -> Employee:
@@ -84,6 +86,57 @@ async def _account_response(db: AsyncSession, employee: Employee, user: User) ->
     )
 
 
+def require_eligible_employee(employee: Employee) -> None:
+    if employee.deleted_at or employee.status != "active" or employee.employment_status == "terminated":
+        raise ValidationError("Aktifkan kembali karyawan sebelum mengaktifkan akun.")
+
+
+async def require_eligible_profile(db, employee):
+    require_eligible_employee(employee)
+    org = await db.scalar(select(Organization.id).where(
+        Organization.id == employee.organization_id, Organization.deleted_at.is_(None),
+        Organization.status == "active",
+    ).with_for_update(read=True))
+    if not org:
+        raise ValidationError("Organisasi karyawan tidak aktif.")
+    primary = await db.scalar(select(EmployeeOffice.office_id).where(
+        EmployeeOffice.employee_id == employee.id, EmployeeOffice.organization_id == employee.organization_id,
+        EmployeeOffice.is_primary.is_(True),
+    ))
+    if primary:
+        await _active_site(db, employee, employee.organization_id, primary, assigned=True)
+
+
+async def _active_site(db, employee, org, office_id, *, assigned):
+    stmt = select(Office.id).where(
+        Office.id == office_id, Office.organization_id == org,
+        Office.deleted_at.is_(None), Office.status == "active",
+    )
+    if assigned:
+        stmt = stmt.join(EmployeeOffice, EmployeeOffice.office_id == Office.id).where(
+            EmployeeOffice.employee_id == employee.id, EmployeeOffice.organization_id == org,
+        )
+    if not await db.scalar(stmt.with_for_update(read=True)):
+        raise ValidationError("Periksa lokasi aktif dan penempatan karyawan.")
+
+
+async def _creation_roles(db, ctx, employee, roles):
+    grants = await _validate_roles(db, ctx, employee, roles)
+    return await check_creation_grants(db, employee, grants)
+
+
+async def check_creation_grants(db, employee, grants):
+    for role, org, site in grants:
+        if role.name == SUPER_ADMIN and await db.scalar(scheduled(employee)):
+            raise ConflictError("Batalkan jadwal penghentian sebelum menetapkan Super Admin")
+        validate_role_scope(role.name, site)
+        if role.name == SUPER_ADMIN and (site or org not in (None, employee.organization_id)):
+            raise ValidationError("Super Admin berlaku global tanpa batasan lokasi.")
+        if site:
+            await _active_site(db, employee, org, site, assigned=role.name in SITE_REQUIRED)
+    return grants
+
+
 async def create_account(
     db: AsyncSession, ctx: TenantContext, employee_id: UUID,
     payload: AccountCreate, request: Request | None = None,
@@ -96,12 +149,14 @@ async def create_account(
     )
     if not employee:
         raise NotFoundError("Employee not found")
+    await require_eligible_profile(db, employee)
     if employee.user_id:
         raise ConflictError("Employee already has a user account")
     email = str(payload.email).lower()
-    if await db.scalar(select(User.id).where(User.email == email)):
+    if await db.scalar(select(User.id).where(func.lower(User.email) == email)):
         raise ConflictError("Email already registered")
-    validated_roles = await _validate_roles(db, ctx, employee, payload.roles)
+    validated_roles = await _creation_roles(db, ctx, employee, payload.roles)
+    await creation_review(db, ctx, employee.organization_id, payload, validated_roles)
     user = User(
         organization_id=employee.organization_id,
         email=email,
@@ -173,8 +228,10 @@ async def create_bulk_accounts(
             result.status = "skipped"
             result.reason = "Profil sudah memiliki akun."
             continue
-        if employee.status != "active" or employee.employment_status == "terminated":
-            result.reason = "Profil karyawan tidak aktif."
+        try:
+            await require_eligible_profile(db, employee)
+        except ValidationError as exc:
+            result.reason = exc.detail
             continue
         try:
             email = str(email_adapter.validate_python(item.email or employee.email or "")).lower()
@@ -189,26 +246,14 @@ async def create_bulk_accounts(
             result.reason = "Email login sudah dipakai."
             continue
         roles = [RoleGrant(name="employee")]
-        requires_site = item.role in SITE_REQUIRED
-        if requires_site:
-            site = await db.scalar(
-                select(Office.id).join(EmployeeOffice, EmployeeOffice.office_id == Office.id).where(
-                    Office.id == item.office_id, Office.organization_id == payload.organization_id,
-                    Office.deleted_at.is_(None), Office.status == "active",
-                    EmployeeOffice.employee_id == employee.id,
-                )
-            )
-            if not site:
-                result.reason = "Pilih lokasi aktif yang ditugaskan pada profil karyawan."
-                continue
-        elif item.office_id is not None:
+        if item.role not in SITE_REQUIRED and item.office_id is not None:
             result.reason = "Peran ini tidak menerima cakupan lokasi."
             continue
         if item.role != "employee":
             roles.append(RoleGrant(name=item.role, office_id=item.office_id))
         try:
             if payload.dry_run:
-                await _validate_roles(db, ctx, employee, roles)
+                await _creation_roles(db, ctx, employee, roles)
                 result.status = "ready"
             else:
                 password = f"Aa1!{token_urlsafe(18)}"
@@ -221,8 +266,8 @@ async def create_bulk_accounts(
             seen_emails.add(email)
         except ConflictError:
             result.reason = "Akun atau email baru saja digunakan. Periksa kembali."
-        except ValidationError:
-            result.reason = "Peran akun tidak tersedia atau tidak valid."
+        except ValidationError as exc:
+            result.reason = exc.detail
     return results
 
 
@@ -252,6 +297,7 @@ async def update_email(
         return account
     if await db.scalar(select(User.id).where(func.lower(User.email) == email, User.id != user.id)):
         raise ConflictError("Email already registered")
+    await account_review(db, ctx, user, "Ubah email", [user.email, email])
     user.email = email
     try:
         await db.flush()
@@ -273,10 +319,17 @@ async def update_status(
     _assert_admin(ctx, employee.organization_id)
     if not employee.user_id:
         raise NotFoundError("Employee has no user account")
-    user = await db.get(User, employee.user_id)
-    if not user:
+    user = await db.get(User, employee.user_id, with_for_update=True)
+    if not user or user.deleted_at or user.organization_id != employee.organization_id:
         raise NotFoundError("User account not found")
+    if payload.is_active:
+        await db.refresh(employee)
+        await require_eligible_profile(db, employee)
+    elif user.id == ctx.user.id:
+        raise ForbiddenError("Anda tidak dapat menonaktifkan akun sendiri.")
+    await protect_super_admin(db, ctx, user, removing_access=not payload.is_active)
     before = snapshot(user)
+    await account_review(db, ctx, user, "Status akun", [user.is_active, payload.is_active])
     user.is_active = payload.is_active
     if not payload.is_active:
         user.token_version += 1
@@ -303,9 +356,11 @@ async def reset_password(
     _assert_admin(ctx, employee.organization_id)
     if not employee.user_id:
         raise NotFoundError("Employee has no user account")
-    user = await db.get(User, employee.user_id)
-    if not user:
+    user = await db.get(User, employee.user_id, with_for_update=True)
+    if not user or user.deleted_at:
         raise NotFoundError("User account not found")
+    await protect_super_admin(db, ctx, user)
+    await account_review(db, ctx, user, "Reset kata sandi", payload.new_password)
     user.password_hash = hash_password(payload.new_password)
     user.token_version += 1
     await db.execute(
@@ -352,7 +407,7 @@ async def replace_roles(
     if not employee.user_id:
         raise NotFoundError("Employee has no user account")
     user = await _lock_role_target(db, ctx, employee.user_id)
-    validated = await _validate_roles(db, ctx, employee, roles)
+    validated = await _creation_roles(db, ctx, employee, roles)
     existing = (await db.execute(select(UserRole, Role.name).join(Role, Role.id == UserRole.role_id)
                                  .where(UserRole.user_id == employee.user_id))).all()
     for grant, name in existing:
@@ -366,6 +421,7 @@ async def replace_roles(
             if office_id and (await db.get(Office, office_id)).status != "active":
                 raise ValidationError("Pilih lokasi pemberian peran yang aktif.")
     before = [_role_snapshot(name, grant.organization_id, grant.office_id) for grant, name in existing]
+    await role_review(db, ctx, user, validated)
     for grant, _ in existing:
         await db.delete(grant)
     await db.flush()
@@ -375,6 +431,7 @@ async def replace_roles(
             organization_id=org_id, office_id=office_id,
         ))
     await db.flush()
+    await invalidate(db, user)
     await log_audit(
         db, ctx, action="account.roles_changed", resource_type="user_account",
         resource_id=employee.user_id, organization_id=employee.organization_id,
@@ -393,7 +450,7 @@ async def add_role(
         raise NotFoundError("Employee has no user account")
     user = await _lock_role_target(db, ctx, employee.user_id)
     validate_role_scope(payload.name, payload.office_id)
-    validated = await _validate_roles(db, ctx, employee, [payload])
+    validated = await _creation_roles(db, ctx, employee, [payload])
     role, org_id, office_id = validated[0]
     if office_id and (await db.get(Office, office_id)).status != "active":
         raise ValidationError("Pilih lokasi pemberian peran yang aktif.")
@@ -403,6 +460,7 @@ async def add_role(
     ))
     if existing:
         raise ConflictError("Role already assigned")
+    await account_review(db, ctx, user, "Tambah peran", [role.name, org_id, office_id], proposed=[role.name])
     db.add(UserRole(user_id=employee.user_id, role_id=role.id, organization_id=org_id, office_id=office_id))
     await db.flush()
     await log_audit(db, ctx, action="account.role_added", resource_type="user_account", resource_id=employee.user_id,
@@ -426,8 +484,10 @@ async def remove_role(
     if role_name == SUPER_ADMIN:
         raise ForbiddenError("Gunakan Akun & Hak Akses untuk mengubah peran Super Admin.")
     before = {"role": role_name, "organization_id": str(grant.organization_id) if grant.organization_id else None, "office_id": str(grant.office_id) if grant.office_id else None}
+    await account_review(db, ctx, user, "Cabut peran", grant.id)
     await db.delete(grant)
     await db.flush()
+    await invalidate(db, user)
     await log_audit(db, ctx, action="account.role_removed", resource_type="user_account", resource_id=employee.user_id,
                     organization_id=employee.organization_id, before=before, request=request)
     return await _account_response(db, employee, user)

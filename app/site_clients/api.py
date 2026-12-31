@@ -1,3 +1,4 @@
+from typing import Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, Request
@@ -24,13 +25,15 @@ async def list_site_clients(
     page_size: int = Query(default=20, ge=1, le=100),
     search: str | None = Query(default=None, max_length=100),
     region: str | None = Query(default=None, max_length=50),
+    sort: Literal["site_name", "-site_name", "-personnel_count"] = "site_name",
+    office_id: UUID | None = None,
     contract_status: ContractStatus | None = Query(default=None),
     ctx: TenantContext = Depends(get_tenant_context),
     db: AsyncSession = Depends(get_db),
 ):
     return await service.list_site_clients(
         db, ctx, page=page, page_size=page_size,
-        search=search, region=region, contract_status=contract_status,
+        sort=sort, office_id=office_id, search=search, region=region, contract_status=contract_status,
     )
 
 

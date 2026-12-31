@@ -16,6 +16,7 @@ import {
 import { useState, type FormEvent } from "react";
 
 import { MapPreviewAction } from "@/components/shared/map-preview";
+import { ListControls, useListPage } from "@/components/shared/list-controls";
 import { PageHeader } from "@/components/shared/page-header";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -34,16 +35,18 @@ import { Input } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
 import { useToast } from "@/components/ui/toast";
 import { useSession } from "@/hooks/use-session";
-import { api } from "@/lib/api/client";
+import { useOptions } from "@/components/layout/workspace";
+import { api, ApiError } from "@/lib/api/client";
 import { endpoints } from "@/lib/api/endpoints";
 import type { Employee, Paginated } from "@/lib/api/types";
 import { DEFAULT_TIMEZONE } from "@/lib/timezone";
 import { cn } from "@/lib/utils";
 
 type ContractStatus = "aktif" | "perpanjangan" | "tanpa_kontrak";
-type ServiceLine = "security" | "cleaning" | "manpower";
+type ServiceLine = "security" | "cleaning" | "manpower" | "driver";
 
 type SiteRow = {
+  version: string;
   id: string;
   code: string;
   site_name: string;
@@ -120,6 +123,7 @@ const SERVICE_LINES: Array<{ value: ServiceLine; label: string }> = [
   { value: "security", label: "Security" },
   { value: "cleaning", label: "Cleaning" },
   { value: "manpower", label: "Manpower" },
+  { value: "driver", label: "Driver" },
 ];
 
 const TIMEZONES = [
@@ -274,14 +278,22 @@ export default function OfficesPage() {
 
   const [search, setSearch] = useState("");
   const [region, setRegion] = useState("");
-  const [contractStatus, setContractStatus] = useState<"" | ContractStatus>("");
-  const [page, setPage] = useState(1);
+  const options = useOptions();
+  const [contractOverride, setContractStatus] = useState<"" | ContractStatus>();
+  const contractStatus = contractOverride ?? options?.contract ?? "";
+  const [allSites, setAllSites] = useState(false);
+  const office = allSites ? undefined : options?.office_id;
+  const {page,setPage,size,setSize} = useListPage(PAGE_SIZE);
+  const [sort, setSort] = useState("site_name");
+
   const [dialog, setDialog] = useState<DialogState>(null);
 
   const listQuery = useQuery({
-    queryKey: ["site-clients", { page, search: search.trim(), region, contractStatus }],
+    queryKey: ["site-clients", session?.permissions, { page, size, sort, office, search: search.trim(), region, contractStatus }],
     queryFn: () => {
-      const params: Record<string, unknown> = { page, page_size: PAGE_SIZE };
+      const params: Record<string, unknown> = { page, page_size: size };
+      if (sort !== "site_name") params.sort = sort;
+      if (office) params.office_id = office;
       if (search.trim()) params.search = search.trim();
       if (region) params.region = region;
       if (contractStatus) params.contract_status = contractStatus;
@@ -302,6 +314,7 @@ export default function OfficesPage() {
         : api.patch<SiteRow>(endpoints.siteClients.update(input.id), input.payload),
     onSuccess: (_row, input) => {
       queryClient.invalidateQueries({ queryKey: ["site-clients"] });
+      queryClient.invalidateQueries({ queryKey: ["driver-monitor"] });
       toast({
         title: input.mode === "create" ? "Lokasi operasional ditambahkan" : "Lokasi operasional diperbarui",
         variant: "success",
@@ -312,7 +325,8 @@ export default function OfficesPage() {
       toast({ title: "Gagal menyimpan lokasi operasional", description: (error as Error).message, variant: "error" }),
   });
 
-  const data = listQuery.data;
+  const denied = listQuery.error instanceof ApiError && [401, 403].includes(listQuery.error.status);
+  const data = denied ? undefined : listQuery.data;
   const rangeStart = data && data.total > 0 ? (data.page - 1) * data.page_size + 1 : 0;
   const rangeEnd = data ? Math.min(data.page * data.page_size, data.total) : 0;
 
@@ -321,6 +335,8 @@ export default function OfficesPage() {
   }
 
   function clearFilters() {
+    setSort("site_name");
+    setAllSites(true);
     setSearch("");
     setRegion("");
     setContractStatus("");
@@ -336,8 +352,9 @@ export default function OfficesPage() {
 
       {listQuery.isError ? (
         <Alert variant="destructive">
-          <p className="font-medium">Data lokasi operasional belum bisa dimuat.</p>
+          <p className="font-medium">{denied ? "Akses lokasi ditolak." : data ? "Data lokasi tertinggal. Pembaruan gagal." : "Data lokasi operasional belum bisa dimuat."}</p>
           <p className="mt-1 text-muted-foreground">{(listQuery.error as Error).message}</p>
+          <Button variant="outline" onClick={() => void listQuery.refetch()}>Coba lagi</Button>
         </Alert>
       ) : null}
 
@@ -376,7 +393,7 @@ export default function OfficesPage() {
             />
           </>
         ) : (
-          Array.from({ length: 4 }, (_, index) => (
+          listQuery.isPending && Array.from({ length: 4 }, (_, index) => (
             <Card key={index} className="h-24 animate-pulse border-slate-200 bg-slate-50 shadow-sm" />
           ))
         )}
@@ -440,13 +457,19 @@ export default function OfficesPage() {
             ) : null}
           </div>
 
-          {listQuery.isPending ? (
+          <ListControls size={size} sort={sort} reset={clearFilters}
+            choices={{site_name:"Nama A–Z","-site_name":"Nama Z–A","-personnel_count":"Personel terbanyak"}}
+            onSort={value => { setSort(value); resetPage(); }}
+            onSize={value => { setSize(value); resetPage(); }}>
+            {office && <span>Lokasi pilihan</span>}
+          </ListControls>
+          {listQuery.isError && !data ? null : listQuery.isPending ? (
             <LoadingBlock label="Memuat lokasi operasional…" />
           ) : data && data.items.length ? (
-            <div className="w-full overflow-x-auto">
+            <div role="region" aria-label="Tabel lokasi" tabIndex={0} className="max-h-[65vh] w-full overflow-auto">
               <table className="w-full border-collapse text-left">
                 <caption className="sr-only">Daftar lokasi operasional dan klien</caption>
-                <thead>
+                <thead className="sticky top-0 z-10 bg-slate-50">
                   <tr className="border-b border-slate-200 text-xs text-slate-500">
                     <th scope="col" className="py-3 pr-2 font-medium">Lokasi operasional &amp; Klien</th>
                     <th scope="col" className="px-2 py-3 font-medium">Jenis Layanan</th>
@@ -475,7 +498,7 @@ export default function OfficesPage() {
                               {row.site_name} <span className="font-mono text-xs text-slate-500">{row.code}</span>
                             </p>
                             <p className="whitespace-nowrap text-xs text-slate-500">
-                              {row.client_name ?? "Belum ada kontrak klien"} · {row.region ?? "Wilayah belum diisi"}
+                              {row.client_name ?? "Belum ada kontrak klien"}{!options?.hide_region && <> · {row.region ?? "Wilayah belum diisi"}</>}
                             </p>
                           </div>
                         </div>
@@ -546,7 +569,7 @@ export default function OfficesPage() {
                               size="icon"
                               className="size-8"
                               aria-label={`Edit ${row.site_name}`}
-                              onClick={() => setDialog({ mode: "edit", row })}
+                              disabled={listQuery.isError} onClick={() => { saveMutation.reset(); setDialog({ mode: "edit", row }); }}
                             >
                               <Pencil aria-hidden="true" />
                             </Button>
@@ -560,15 +583,15 @@ export default function OfficesPage() {
             </div>
           ) : (
             <EmptyState
-              kind={search || region || contractStatus ? "filtered" : "no_data"}
-              title={search || region || contractStatus ? "Tidak ada lokasi atau klien yang cocok" : "Belum ada lokasi operasional"}
+              kind={office || search || region || contractStatus ? "filtered" : "no_data"}
+              title={office || search || region || contractStatus ? "Tidak ada lokasi atau klien yang cocok" : "Belum ada lokasi operasional"}
               description={
-                search || region || contractStatus
+                office || search || region || contractStatus
                   ? "Coba ubah kata kunci, wilayah, atau status kontrak."
                   : "Tambahkan lokasi operasional beserta klien dan kontraknya untuk mulai memantau penempatan."
               }
               action={
-                search || region || contractStatus ? (
+                office || search || region || contractStatus ? (
                   <Button variant="outline" size="sm" onClick={clearFilters}>
                     Hapus filter
                   </Button>
@@ -623,7 +646,7 @@ export default function OfficesPage() {
               employees={employeesQuery.data?.items ?? []}
               employeesLoading={employeesQuery.isPending}
               isSaving={saveMutation.isPending}
-              errorMessage={saveMutation.isError ? (saveMutation.error as Error).message : null}
+              errorMessage={employeesQuery.isError ? "Daftar PIC gagal dimuat." : saveMutation.isError ? (saveMutation.error as Error).message : null}
               onCancel={() => setDialog(null)}
               onSubmit={(form) => {
                 if (dialog.mode === "create") {
@@ -632,7 +655,7 @@ export default function OfficesPage() {
                   saveMutation.mutate({
                     mode: "edit",
                     id: dialog.row.id,
-                    payload: buildUpdatePayload(form, dialog.row),
+                    payload: { ...buildUpdatePayload(form, dialog.row), expected_version: dialog.row.version },
                   });
                 }
               }}
@@ -878,7 +901,7 @@ function OfficesForm({
               ) : null}
             </div>
             <p className="text-xs text-muted-foreground">
-              Status kontrak (Aktif / Perpanjangan / Tanpa kontrak) dihitung otomatis dari kontrak aktif dan tanggal berakhirnya.
+              Status kontrak (Aktif / Perpanjangan / Tanpa kontrak) dihitung dari tanggal mulai dan akhir kontrak menurut zona waktu lokasi.
               Untuk mengubahnya, perbarui data kontrak di bawah atau nonaktifkan kontrak.
             </p>
             {isEdit ? (

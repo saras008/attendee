@@ -1,9 +1,12 @@
 "use client";
+import { canAccessNavHref } from "@/lib/auth/permissions";
+import { DriverRoster } from "../driver/scheduling/roster";
+import { usePathname } from "next/navigation";
 
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useIsMutating, useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { CalendarMinus, CalendarRange, ChevronLeft, ChevronRight, ClipboardCheck, Clock3, RotateCw, Search, Send, Users } from "lucide-react";
 import Link from "next/link";
-import { useState } from "react";
+import { useRef, useState } from "react";
 
 import { MetricCard, metricTones } from "@/components/shared/metric-card";
 import { PageHeader } from "@/components/shared/page-header";
@@ -15,35 +18,25 @@ import { Alert, LoadingBlock } from "@/components/ui/feedback";
 import { Select } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { useSession } from "@/hooks/use-session";
+import { CalendarGrid, type GridActions } from "./calendar-grid";
+import { shiftHours } from "./shift-cell";
+import { addDays, calendarDates, minutesLabel, monday, shiftPeriod, type Period } from "./calendar-period";
+import { SwapReview } from "./swap-review";
+import { BkoOfficeSelector, BkoPanel } from "./bko-panel";
+import { SimulationPanel } from "./simulation-panel";
+import { RotationPlanner } from "./rotation-planner";
+import { PublicationResponses } from "./publication-responses";
+import { Shortages } from "./shortages";
 import { SchedulingAdmin } from "./scheduling-admin";
 import { useToast } from "@/components/ui/toast";
 import { api, ApiError } from "@/lib/api/client";
 import { endpoints } from "@/lib/api/endpoints";
 import { formatNumber } from "@/lib/utils";
 import { DEFAULT_TIMEZONE, localDateIn, timestampIn, zoneLabel } from "@/lib/timezone";
-import type { Office, ShiftMatrixResponse, ShiftMatrixRow, ShiftMatrixShift } from "@/lib/api/types";
+import type { Office, ShiftMatrixResponse } from "@/lib/api/types";
 
 const DAYS = ["Sen", "Sel", "Rab", "Kam", "Jum", "Sab", "Min"];
-const SERVICES: Record<string, string> = { security: "Sekuriti", cleaning: "Kebersihan", manpower: "Tenaga kerja" };
-const SHIFT_COLORS = [
-  "bg-sky-50 text-sky-900 hover:bg-sky-100",
-  "bg-amber-50 text-amber-900 hover:bg-amber-100",
-  "bg-violet-50 text-violet-900 hover:bg-violet-100",
-  "bg-teal-50 text-teal-900 hover:bg-teal-100",
-];
-
-function addDays(isoDate: string, days: number): string {
-  const date = new Date(`${isoDate}T00:00:00Z`);
-  date.setUTCDate(date.getUTCDate() + days);
-  return date.toISOString().slice(0, 10);
-}
-
-function currentWeek() {
-  const today = localDateIn(DEFAULT_TIMEZONE);
-  const weekday = new Date(`${today}T00:00:00Z`).getUTCDay();
-  return addDays(today, -((weekday + 6) % 7));
-}
-
+const SERVICES: Record<string, string> = { security: "Sekuriti", cleaning: "Kebersihan", manpower: "Tenaga kerja", driver: "Driver" };
 const periodFormatter = new Intl.DateTimeFormat("id-ID", {
   day: "numeric", month: "short", year: "numeric", timeZone: "UTC",
 });
@@ -52,35 +45,39 @@ function weekLabel(start: string) {
   return periodFormatter.formatRange(new Date(start), new Date(addDays(start, 6)));
 }
 
-function minutesLabel(minutes: number) {
-  const hours = Math.floor(minutes / 60);
-  const rest = minutes % 60;
-  return rest ? `${hours}j ${rest}m` : `${hours}j`;
-}
-
-function shiftHours(shift: ShiftMatrixShift) {
-  const overnight = shift.crosses_midnight || shift.end_time <= shift.start_time;
-  return `${shift.start_time.slice(0, 5)}–${shift.end_time.slice(0, 5)}${overnight ? " +1" : ""}`;
-}
-
 function errorMessage(error: unknown) {
   return error instanceof ApiError ? error.message : "Terjadi kesalahan. Coba lagi.";
 }
 
 export default function SchedulesPage() {
+  const { session } = useSession();
+  if (!session) return <LoadingBlock label="Memuat hak akses…" />;
+  const { user_id, organization_id, roles, office_ids, organization_ids } = session.permissions;
+  const scope = JSON.stringify([user_id, organization_id, roles, office_ids, organization_ids]);
+  return <ScheduleWorkspace key={scope} scope={scope} />;
+}
+
+function ScheduleWorkspace({ scope }: { scope: string }) {
   const { toast } = useToast();
   const { session } = useSession();
   const canManagePolicy = session?.permissions.roles.some((role) => role === "hr_admin" || role === "super_admin");
+  const rosterEnabled = session?.permissions.release_features?.roster === true;
+  const independentBko = rosterEnabled && session?.permissions.roles.some(role => ["korlap", "bujp_admin"].includes(role));
+  const canRequestBko = rosterEnabled && !!session?.permissions.roles.some(role =>
+    ["super_admin", "hr_admin", "office_admin", "bujp_admin", "squad_leader", "supervisor"].includes(role));
   const queryClient = useQueryClient();
   const [officeId, setOfficeId] = useState("");
-  const [weekStart, setWeekStart] = useState(currentWeek);
-  const [selectedEmployees, setSelectedEmployees] = useState<string[]>([]);
+  const [anchorDate, setAnchorDate] = useState<string>();
+  const [period, setPeriod] = useState<Period>("week");
+  const [destination, setDestination] = useState("");
+  const [employeeSelection, setEmployeeSelection] = useState<{ key: string; ids: string[] }>();
+  const grid = useRef<GridActions>(null);
   const [page, setPage] = useState(1);
   const [search, setSearch] = useState("");
   const [searchInput, setSearchInput] = useState("");
-  const [serviceLine, setServiceLine] = useState("");
-  const [cell, setCell] = useState<{ row: ShiftMatrixRow; date: string } | null>(null);
-  const [selectedShift, setSelectedShift] = useState("");
+  const path = usePathname();
+  const [serviceLine, setServiceLine] = useState(path === "/driver/scheduling" ? "driver" : "");
+  const [reviewVersion, setReviewVersion] = useState<string | null>(null);
   const [showGenerate, setShowGenerate] = useState(false);
   const [copyPrevious, setCopyPrevious] = useState(false);
   const [generationShift, setGenerationShift] = useState("");
@@ -90,42 +87,47 @@ export default function SchedulesPage() {
   const [reviewPage, setReviewPage] = useState(1);
 
   const offices = useQuery({
-    queryKey: ["shift-matrix-offices"],
+    queryKey: ["shift-matrix-offices", scope],
     queryFn: () => api.get<Office[]>(endpoints.shiftMatrix.offices),
   });
   const activeOfficeId = officeId || offices.data?.[0]?.id || "";
+  const currentOffice = offices.data?.find(office => office.id === activeOfficeId);
+  const zone = currentOffice?.timezone ?? DEFAULT_TIMEZONE;
+  const anchor = anchorDate ?? localDateIn(zone);
+  const dates = calendarDates(anchor, period);
+  const weeks = [...new Set(dates.map(monday))];
+  const weekStart = monday(anchor);
   const week = { office_id: activeOfficeId, week_start: weekStart };
   const filter = { search: search || undefined, service_line: serviceLine || undefined };
-  const matrix = useQuery({
-    queryKey: ["shift-matrix", activeOfficeId, weekStart, search, serviceLine, page],
+  const queryWeek = (start: string) => ({
+    queryKey: ["shift-matrix", scope, activeOfficeId, start, search, serviceLine, page, destination],
     enabled: Boolean(activeOfficeId),
     queryFn: () => api.get<ShiftMatrixResponse>(endpoints.shiftMatrix.matrix, {
-      params: { ...week, ...filter, page, page_size: 10 },
+      params: { ...week, week_start: start, ...filter, destination_id: destination || undefined, page, page_size: 10 },
     }),
   });
-  const data = matrix.data;
+  const matrix = useQuery(queryWeek(weekStart));
+  const otherWeeks = useQueries({ queries: weeks.filter(start => start !== weekStart).map(queryWeek) });
+  const allWeeks = [matrix, ...otherWeeks];
+  const calendars = allWeeks.flatMap(result => result.isSuccess ? [result.data] : [])
+    .sort((a, b) => a.week_start.localeCompare(b.week_start));
+  const data = matrix.isError || offices.isError ? undefined : matrix.data;
+  const selectionKey = JSON.stringify([activeOfficeId, weekStart, destination, search, serviceLine, data?.updated_at]);
+  const selectedEmployees = employeeSelection?.key === selectionKey ? employeeSelection.ids : [];
+  const setSelectedEmployees = (ids: string[]) => setEmployeeSelection({ key: selectionKey, ids });
   const activeShifts = data?.shifts.filter((shift) => shift.active) ?? [];
-  const dates = DAYS.map((_, day) => addDays(weekStart, day));
-  const shiftById = new Map(data?.shifts.map((shift, index) => [shift.id, { shift, index }]));
-  const invalidateMatrix = () => queryClient.invalidateQueries({ queryKey: ["shift-matrix"] });
+  const invalidateMatrix = () => Promise.all([
+    queryClient.invalidateQueries({ queryKey: ["shift-matrix"] }),
+    queryClient.invalidateQueries({ queryKey: [`shift-matrix/exceptions/${activeOfficeId}`] }),
+  ]);
   const mutationError = (error: unknown) => toast({
     title: "Perubahan gagal", description: errorMessage(error), variant: "error",
   });
 
-  const cellMutation = useMutation({
-    mutationFn: (body: { employee_id: string; work_date: string; shift_id: string | null }) =>
-      api.put(endpoints.shiftMatrix.cell, { office_id: activeOfficeId, ...body }),
-    onSuccess: async () => {
-      await invalidateMatrix();
-      setCell(null);
-    },
-    onError: mutationError,
-  });
-
-  const generation = { ...week, ...filter, shift_id: copyPrevious ? undefined : generationShift, workdays, copy_previous: copyPrevious,
+  const generation = { ...week, ...filter, expected_updated_at: data?.updated_at, shift_id: copyPrevious ? undefined : generationShift, workdays, copy_previous: copyPrevious,
     employee_ids: selectedEmployees.length ? selectedEmployees : undefined };
   const preview = useQuery({
-    queryKey: ["shift-matrix", "generate-preview", generation],
+    queryKey: ["shift-matrix", scope, "generate-preview", generation],
     enabled: showGenerate && (copyPrevious || Boolean(generationShift)) && workdays.length > 0,
     staleTime: 0,
     queryFn: () => api.post<{ filled: number }>(endpoints.shiftMatrix.generate, { ...generation, preview: true }),
@@ -146,7 +148,7 @@ export default function SchedulesPage() {
   });
 
   const review = useQuery({
-    queryKey: ["shift-matrix", "publish-review", activeOfficeId, weekStart, reviewPage],
+    queryKey: ["shift-matrix", scope, "publish-review", activeOfficeId, weekStart, reviewPage],
     enabled: showReview,
     staleTime: 0,
     queryFn: () => api.get<ShiftMatrixResponse>(endpoints.shiftMatrix.matrix, {
@@ -155,7 +157,7 @@ export default function SchedulesPage() {
   });
   const publishMutation = useMutation({
     mutationFn: () => api.post<{ status: string }>(endpoints.shiftMatrix.publish, {
-      ...week, expected_updated_at: review.data?.updated_at, reason: exceptionReason.trim() || undefined,
+      ...week, expected_updated_at: reviewVersion, reason: exceptionReason.trim() || undefined,
     }),
     onSuccess: async ({ status }) => {
       await invalidateMatrix();
@@ -168,13 +170,20 @@ export default function SchedulesPage() {
     },
     onError: async (error) => {
       mutationError(error);
+      if (error instanceof ApiError && error.status === 409) setShowReview(false);
       await invalidateMatrix();
     },
   });
 
-  const busy = cellMutation.isPending || generateMutation.isPending || publishMutation.isPending;
+  const editing = useIsMutating({ mutationKey: ["calendar-edit", activeOfficeId] }) > 0;
+  const pages = Math.max(1, ...calendars.map(item => item.pages));
+  const rotating = useIsMutating({ mutationKey: ["rotation-edit", activeOfficeId] }) > 0;
+  const busy = editing || rotating || generateMutation.isPending || publishMutation.isPending;
   const published = data?.status === "published";
-  const reviewData = review.data;
+  const reviewData = review.isError ? undefined : review.data;
+  const reviewChanged = reviewVersion !== data?.updated_at || (reviewData && reviewVersion !== reviewData.updated_at);
+  const shortages = reviewData?.coverage?.filter(target => target.shortage > 0) ?? [];
+  const blocked = shortages.some(item => item.critical);
   const reviewRows = reviewData?.rows.filter((row) => Object.keys(row.warnings).length > 0) ?? [];
   const statistics = data ? [
     { label: "Karyawan", value: formatNumber(data.kpi.total_employees), icon: Users, tone: metricTones.blue },
@@ -183,16 +192,12 @@ export default function SchedulesPage() {
     { label: "Karyawan perlu diperiksa", value: formatNumber(data.kpi.review_employees), icon: ClipboardCheck, tone: metricTones.orange },
   ] : [];
 
-  function moveWeek(delta: number) {
-    setWeekStart(addDays(weekStart, delta * 7));
+  function navigate(date: string) {
+    setAnchorDate(date);
     setSelectedEmployees([]);
     setPage(1);
   }
-
-  function openCell(row: ShiftMatrixRow, date: string) {
-    setSelectedShift(row.cells[date] ?? (Object.hasOwn(row.cells, date) ? "off" : ""));
-    setCell({ row, date });
-  }
+  const periodName = period === "week" ? "Minggu" : period === "day" ? "Hari" : "Bulan";
 
   return (
     <div className="flex min-w-0 flex-col gap-5">
@@ -200,13 +205,19 @@ export default function SchedulesPage() {
 
       <section aria-label="Filter jadwal" className="flex flex-wrap items-center gap-2">
         <Select aria-label="Lokasi" value={activeOfficeId} disabled={busy} className="w-auto max-w-full"
-          onChange={(event) => { setOfficeId(event.target.value); setPage(1); setSelectedEmployees([]); }}>
+          onChange={(event) => { setOfficeId(event.target.value); setDestination(""); setPage(1); setSelectedEmployees([]); }}>
           {offices.data?.map((office) => <option key={office.id} value={office.id}>{office.name}</option>)}
         </Select>
         <Select aria-label="Jenis jasa" value={serviceLine} disabled={busy} className="w-auto"
-          onChange={(event) => { setServiceLine(event.target.value); setPage(1); setSelectedEmployees([]); }}>
+          onChange={(event) => { setServiceLine(event.target.value); setDestination(""); setPage(1); setSelectedEmployees([]); }}>
           <option value="">Semua jenis jasa</option>
           {Object.entries(SERVICES).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+        </Select>
+        <Select aria-label="Pos atau area" value={destination} disabled={busy} className="w-auto"
+          onChange={event => { setDestination(event.target.value); setPage(1); setSelectedEmployees([]); }}>
+          <option value="">Semua pos dan area</option>
+          {data?.destinations?.filter(item => !serviceLine || item.service_line === serviceLine).map(item =>
+            <option key={item.id} value={item.id}>{item.name}</option>)}
         </Select>
         <form className="flex min-w-0 items-center gap-1" onSubmit={(event) => {
           event.preventDefault(); setSearch(searchInput.trim()); setPage(1); setSelectedEmployees([]);
@@ -218,24 +229,35 @@ export default function SchedulesPage() {
         </form>
       </section>
 
+      {rosterEnabled && serviceLine === "driver" && currentOffice && canAccessNavHref("/driver/scheduling", session?.permissions) && (
+        <DriverRoster key={activeOfficeId + weekStart} office={currentOffice} week={weekStart} />
+      )}
+
       <section aria-label="Minggu dan penerbitan" className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-2">
+          <Select aria-label="Tampilan kalender" value={period} disabled={busy} className="w-auto"
+            onChange={event => { setPeriod(event.target.value as Period); navigate(anchor); }}>
+            <option value="day">Harian</option><option value="week">Mingguan</option><option value="month">Bulanan</option>
+          </Select>
+          <input className="rounded-md border p-1.5 text-sm" aria-label="Tanggal kalender" type="date"
+            min="1901-01-01" max="9998-12-31" value={anchor} disabled={busy}
+            onChange={event => { if (event.target.value && event.target.validity.valid) navigate(event.target.value); }} />
           <div className="flex items-center rounded-lg border border-slate-200 bg-white">
-            <Button variant="ghost" size="icon" aria-label="Minggu sebelumnya" disabled={busy} onClick={() => moveWeek(-1)}>
+            <Button variant="ghost" size="icon" aria-label={periodName + " sebelumnya"} disabled={busy} onClick={() => navigate(shiftPeriod(anchor, period, -1))}>
               <ChevronLeft />
             </Button>
             <span className="flex items-center gap-2 px-2 text-sm font-medium tabular-nums">
-              <CalendarRange className="size-4 text-slate-500" aria-hidden="true" />{weekLabel(weekStart)}
+              <CalendarRange className="size-4 text-slate-500" aria-hidden="true" />{periodFormatter.formatRange(new Date(dates[0]), new Date(dates.at(-1)!))}
             </span>
-            <Button variant="ghost" size="icon" aria-label="Minggu berikutnya" disabled={busy} onClick={() => moveWeek(1)}>
+            <Button variant="ghost" size="icon" aria-label={periodName + " berikutnya"} disabled={busy} onClick={() => navigate(shiftPeriod(anchor, period, 1))}>
               <ChevronRight />
             </Button>
           </div>
-          {data && <Badge variant={published ? "success" : "warning"}>
+          {data && period === "week" && <Badge variant={published ? "success" : "warning"}>
             {published ? "Terbit" : data.published_at ? "Draf revisi" : "Draf"}
           </Badge>}
         </div>
-        <div className="flex flex-wrap gap-2">
+        {period === "week" && !destination ? <div className="flex flex-wrap gap-2">
           <Button variant="outline" disabled={busy || !data?.total || !activeShifts.length}
             onClick={() => {
               setCopyPrevious(false);
@@ -246,125 +268,69 @@ export default function SchedulesPage() {
             <RotateCw /> Isi otomatis
           </Button>
           <Button disabled={busy || !data?.updated_at || published}
-            onClick={() => { setReviewPage(1); setExceptionReason(""); setShowReview(true); }}>
+            onClick={() => { setReviewVersion(data?.updated_at ?? null); setReviewPage(1); setExceptionReason(""); setShowReview(true); }}>
             <Send /> Periksa dan terbitkan
           </Button>
-        </div>
+        </div> : <p className="text-sm text-slate-600">Untuk mengisi otomatis atau menerbitkan, buka tampilan mingguan dengan semua pos dan area.</p>}
       </section>
 
       {offices.isError && <Alert variant="destructive">Daftar lokasi gagal dimuat.</Alert>}
-      {offices.isSuccess && !activeOfficeId && <Alert variant="info">Tambahkan lokasi untuk menyusun jadwal.</Alert>}
+      {offices.isSuccess && !activeOfficeId && !independentBko && <Alert variant="info">Tambahkan lokasi untuk menyusun jadwal.</Alert>}
       {matrix.isError && <Alert variant="destructive">{errorMessage(matrix.error)}</Alert>}
       {matrix.isLoading && <LoadingBlock label="Memuat jadwal…" />}
 
       {data && (
         <>
-          {data.published_at && (
+          {period === "week" && data.published_at && (
             <p className="text-sm text-slate-600">
-              Terakhir terbit {timestampIn(DEFAULT_TIMEZONE).format(new Date(data.published_at))} {zoneLabel(DEFAULT_TIMEZONE)}.
+              Terakhir terbit {timestampIn(zone).format(new Date(data.published_at))} {zoneLabel(zone)}.
               {!published && " Karyawan masih melihat versi terbit selama revisi disusun."}
             </p>
           )}
-          <section aria-label="Ringkasan jadwal" className="grid grid-cols-2 gap-3 md:grid-cols-4">
+          {period === "week" && !!data.follow_up?.length &&
+            <section aria-label="Tindak lanjut jadwal terbit" className="space-y-2 rounded-md border border-amber-300 bg-amber-50 p-4">
+              <h2 className="font-medium">Cari pengganti untuk jadwal terbit</h2>
+              <p className="text-sm">Tindak lanjut tetap terbuka selama revisi masih berupa draf.</p>
+              <Shortages items={data.follow_up} shifts={data.shifts} />
+            </section>}
+          {period === "week" && <section aria-label="Ringkasan jadwal" className="grid grid-cols-2 gap-3 md:grid-cols-4">
             {statistics.map((statistic) => (
               <MetricCard stacked key={statistic.label} {...statistic} />
             ))}
-          </section>
+          </section>}
 
           <Card className="gap-0 overflow-hidden border-slate-200 p-0 shadow-none">
             <div className="flex flex-wrap items-center justify-between gap-2 border-b px-4 py-3">
               <div className="flex flex-wrap items-center gap-2">
-                <h2 className="font-semibold">Jadwal mingguan</h2>
+                <h2 className="font-semibold">Jadwal {period === "week" ? "mingguan" : period === "day" ? "harian" : "bulanan"}</h2>
                 {selectedEmployees.length > 0 && <Button variant="ghost" size="sm"
                   onClick={() => setSelectedEmployees([])}>{selectedEmployees.length} dipilih · Hapus pilihan</Button>}
               </div>
-              <p className="text-sm text-slate-600">
+              {period === "week" && <p className="text-sm text-slate-600">
                 {data.kpi.attendance_rate === null
                   ? "Belum ada shift terbit yang sudah mulai"
                   : `${Math.round(data.kpi.attendance_rate * 100)}% hadir · ${data.kpi.attended_past} dari ${data.kpi.scheduled_past} shift terbit yang sudah mulai`}
-              </p>
+              </p>}
             </div>
             {!activeShifts.length && (
               <div className="p-4">
                 <Alert variant="warning">
-                  Belum ada template aktif. <Link className="underline" href="/shift-templates">Buka template shift</Link>
+                  Lokasi ini belum memiliki template shift aktif. {canManagePolicy && <Link className="underline" href={`/shift-templates?office_id=${activeOfficeId}`}>Buka template shift</Link>}
                 </Alert>
               </div>
             )}
-            {!data.rows.length ? (
-              <p className="p-8 text-center text-sm text-slate-600">Tidak ada karyawan dalam pilihan ini.</p>
-            ) : (
-              <div role="region" aria-label="Tabel jadwal mingguan" tabIndex={0}
-                className="max-h-[65vh] overflow-auto focus-visible:outline focus-visible:outline-blue-500">
-                <table className="w-full min-w-[63rem] table-fixed border-separate border-spacing-0 text-sm">
-                  <caption className="sr-only">Jadwal {data.office_name}, {weekLabel(weekStart)}</caption>
-                  <thead className="sticky top-0 z-20">
-                    <tr className="text-slate-700">
-                      <th scope="col" className="sticky left-0 z-10 w-48 border-b border-r bg-slate-50 px-4 py-3 text-left">
-                        Karyawan
-                      </th>
-                      {dates.map((date, index) => (
-                        <th key={date} scope="col" aria-current={date === data.today ? "date" : undefined}
-                          className={`border-b py-2 ${date === data.today ? "bg-blue-100 text-blue-900" : index > 4 ? "bg-slate-100" : "bg-slate-50"}`}>
-                          {DAYS[index]} <span className="block tabular-nums">{date.slice(8)}</span>
-                        </th>
-                      ))}
-                      <th scope="col" className="w-24 border-b bg-slate-50 px-4 text-right">Total</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {data.rows.map((row) => (
-                      <tr key={row.employee_id}>
-                        <th scope="row" className="sticky left-0 z-10 border-b border-r bg-white px-4 py-3 text-left font-medium">
-                          <label className="flex items-center gap-2">
-                            <input type="checkbox" aria-label={`Pilih ${row.full_name} untuk pengisian`}
-                              checked={selectedEmployees.includes(row.employee_id)}
-                              disabled={busy || (selectedEmployees.length >= 500 && !selectedEmployees.includes(row.employee_id))}
-                              onChange={(event) => setSelectedEmployees((current) => event.target.checked
-                                ? [...current, row.employee_id] : current.filter((id) => id !== row.employee_id))} />
-                            {row.full_name}
-                          </label>
-                          <span className="block text-xs font-normal text-slate-600">
-                            {row.employee_number}{row.position_name && ` · ${row.position_name}`}
-                          </span>
-                        </th>
-                        {dates.map((date, index) => {
-                          const entry = shiftById.get(row.cells[date] ?? "");
-                          const onLeave = row.leave_dates.includes(date);
-                          const label = onLeave ? "Cuti disetujui" : entry?.shift.code ||
-                            (Object.hasOwn(row.cells, date) ? "Libur" : "Belum diisi");
-                          const issues = row.warnings[date] ?? [];
-                          const color = onLeave ? "bg-emerald-50 text-emerald-900 hover:bg-emerald-100"
-                            : entry ? SHIFT_COLORS[entry.index % SHIFT_COLORS.length]
-                              : "bg-slate-100 text-slate-700 hover:bg-slate-200";
-                          return (
-                            <td key={date} className={`border-b p-1.5 ${index > 4 ? "bg-slate-50/80" : ""}`}>
-                              <button type="button" disabled={busy} onClick={() => openCell(row, date)}
-                                aria-label={`${row.full_name}, ${periodFormatter.format(new Date(date))}, ${label}${issues.length ? `, ${issues.join(", ")}` : ""}`}
-                                className={`flex min-h-11 w-full flex-col items-center justify-center rounded-md px-1 text-xs font-medium focus-visible:outline focus-visible:outline-blue-600 ${color}`}>
-                                {label}
-                                {entry && <span className="font-normal tabular-nums">{shiftHours(entry.shift)}</span>}
-                                {issues.some((issue) => issue !== "Jadwal belum diisi") && (
-                                  <span className="text-[10px] underline decoration-dotted">Periksa</span>
-                                )}
-                              </button>
-                            </td>
-                          );
-                        })}
-                        <td className="border-b px-4 text-right font-medium tabular-nums">{minutesLabel(row.total_minutes)}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
-            {data.pages > 1 && (
+            {otherWeeks.some(item => item.isError) ? <Alert variant="destructive">Sebagian minggu gagal dimuat. Coba kembali.</Alert>
+              : calendars.length !== weeks.length ? <LoadingBlock label="Memuat kalender…" />
+                : <CalendarGrid ref={grid} key={JSON.stringify([activeOfficeId, dates, search, serviceLine, destination, page])}
+                  calendars={calendars} dates={dates} period={period} enabled={!busy && !allWeeks.some(item => item.isFetching)}
+                  selected={selectedEmployees} setSelected={setSelectedEmployees} invalidate={invalidateMatrix} />}
+            {pages > 1 && (
               <div className="flex items-center justify-between gap-2 p-3 text-sm text-slate-600">
-                <span>Halaman {page} dari {data.pages} · {data.total} karyawan</span>
+                <span>Halaman {page} dari {pages}{period !== "month" && ` · ${data.total} karyawan`}</span>
                 <div className="flex gap-1">
                   <Button variant="outline" size="icon" aria-label="Halaman sebelumnya" disabled={busy || page <= 1}
                     onClick={() => setPage(page - 1)}><ChevronLeft /></Button>
-                  <Button variant="outline" size="icon" aria-label="Halaman berikutnya" disabled={busy || page >= data.pages}
+                  <Button variant="outline" size="icon" aria-label="Halaman berikutnya" disabled={busy || page >= pages}
                     onClick={() => setPage(page + 1)}><ChevronRight /></Button>
                 </div>
               </div>
@@ -373,41 +339,26 @@ export default function SchedulesPage() {
         </>
       )}
 
-      {canManagePolicy && activeOfficeId && data && <SchedulingAdmin key={activeOfficeId} office={activeOfficeId} shifts={activeShifts} />}
+      {period === "week" && data?.published_at &&
+        <PublicationResponses key={JSON.stringify([activeOfficeId, weekStart, data.published_at])}
+          office={activeOfficeId} week={weekStart} scope={scope} zone={zone} published={data.published_at} />}
 
-      <Dialog open={Boolean(cell)} onOpenChange={(open) => { if (!open && !busy) setCell(null); }}>
-        <DialogContent>
-          {cell && (
-            <>
-              <DialogTitle>Pilih shift</DialogTitle>
-              <DialogDescription>{cell.row.full_name} · {periodFormatter.format(new Date(cell.date))}</DialogDescription>
-              {cell.row.leave_dates.includes(cell.date) && <Alert variant="info">Cuti disetujui pada tanggal ini.</Alert>}
-              {cell.row.warnings[cell.date]?.map((issue) => <p key={issue} className="text-sm text-amber-800">{issue}</p>)}
-              <Select aria-label="Shift atau libur" disabled={busy} value={selectedShift}
-                onChange={(event) => setSelectedShift(event.target.value)}>
-                <option value="" disabled>Pilih shift atau libur</option>
-                {shiftById.get(selectedShift)?.shift.active === false && (
-                  <option value={selectedShift} disabled>{shiftById.get(selectedShift)?.shift.name} · Tidak aktif</option>
-                )}
-                <option value="off">Libur</option>
-                {activeShifts.map((shift) => (
-                  <option key={shift.id} value={shift.id}>{shift.name} · {shiftHours(shift)}</option>
-                ))}
-              </Select>
-              <DialogFooter>
-                <Button disabled={busy || (selectedShift !== "off" && !activeShifts.some((s) => s.id === selectedShift))}
-                  onClick={() => cellMutation.mutate({
-                    employee_id: cell.row.employee_id,
-                    work_date: cell.date,
-                    shift_id: selectedShift === "off" ? null : selectedShift,
-                  })}>
-                  Simpan ke draf
-                </Button>
-              </DialogFooter>
-            </>
-          )}
-        </DialogContent>
-      </Dialog>
+      {period === "week" && data && <SwapReview key={"swap:" + activeOfficeId + weekStart}
+        scope={scope} office={activeOfficeId} week={weekStart} />}
+      {independentBko ? <BkoOfficeSelector scope={scope} canRequest={canRequestBko} />
+        : data && serviceLine !== "driver" && canRequestBko &&
+          <BkoPanel key={"bko:" + activeOfficeId + anchor} canRequest canRelieve scope={scope}
+            office={activeOfficeId} date={anchor} zone={zone} />}
+
+      {canManagePolicy && activeOfficeId && <SchedulingAdmin key={activeOfficeId} scope={scope}
+        office={activeOfficeId} members={rosterEnabled ? data?.rows : undefined} shifts={activeShifts} />}
+
+      {data && period === "week" && !destination && <fieldset disabled={busy || matrix.isFetching}><RotationPlanner
+        key={JSON.stringify([activeOfficeId, weekStart, serviceLine, search])}
+        office={activeOfficeId} week={weekStart} matrix={data} selected={selectedEmployees} scope={scope} /></fieldset>}
+
+      {data && period === "week" && <SimulationPanel matrix={data} scope={scope}
+        busy={busy || matrix.isFetching} canSeeCost={!!canManagePolicy} />}
 
       <Dialog open={showGenerate} onOpenChange={(open) => { if (!busy) setShowGenerate(open); }}>
         <DialogContent>
@@ -442,7 +393,7 @@ export default function SchedulesPage() {
             ))}
           </fieldset>
           <p className="text-sm text-slate-600">
-            Hanya sel kosong yang diisi. Cuti disetujui dilewati. {!copyPrevious && "Hari yang tidak dipilih diisi sebagai libur."}
+            Hanya sel kosong yang diisi. OFF, cuti, sakit dan izin disetujui dilewati. {!copyPrevious && "Hari yang tidak dipilih diisi sebagai libur."}
           </p>
           {preview.isError && <Alert variant="destructive">{errorMessage(preview.error)}</Alert>}
           <p aria-live="polite" className="text-sm font-medium">
@@ -450,18 +401,23 @@ export default function SchedulesPage() {
               : preview.isFetching ? "Menghitung sel kosong…" : preview.data && `${preview.data.filled} sel akan diisi.`}
           </p>
           <DialogFooter>
-            <Button disabled={busy || preview.isFetching || preview.isError || !preview.data?.filled}
+            <Button disabled={busy || !data || matrix.isFetching || preview.isFetching || preview.isError || !preview.data?.filled}
               onClick={() => generateMutation.mutate()}>Isi ke draf</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
 
-      <Dialog open={showReview} onOpenChange={(open) => { if (!busy) setShowReview(open); }}>
-        <DialogContent>
+      <Dialog open={showReview} onOpenChange={(open) => {
+        if (busy) return;
+        setShowReview(open);
+        if (!open && reviewChanged) void invalidateMatrix();
+      }}>
+        <DialogContent className="max-h-[85vh] overflow-auto">
           <DialogTitle>Periksa sebelum terbit</DialogTitle>
           <DialogDescription>
-            {data?.office_name} · {weekLabel(weekStart)}. Penerbitan berlaku untuk jadwal dalam cakupan akses Anda pada minggu ini.
+            {data?.office_name} · {weekLabel(weekStart)}. Penerbitan mencakup seluruh perubahan dalam kewenangan Anda minggu ini, termasuk yang tersembunyi oleh filter.
           </DialogDescription>
+          {reviewChanged && <Alert variant="warning">Draf berubah. Tutup dan periksa ulang versi terbaru sebelum menerbitkan.</Alert>}
           {review.isFetching && <LoadingBlock label="Memeriksa jadwal…" />}
           {review.isError && <Alert variant="destructive">{errorMessage(review.error)}</Alert>}
           {reviewData && (
@@ -469,7 +425,14 @@ export default function SchedulesPage() {
               <p className="text-sm">
                 {reviewData.affected_employees} karyawan terdampak · {reviewData.kpi.incomplete_employees} belum lengkap · {reviewData.kpi.review_employees} perlu diperiksa
               </p>
-              {reviewData.coverage_warnings.length > 0 && (
+              {!!shortages.length && <>
+                <Alert variant={blocked ? "destructive" : "warning"}>
+                  {blocked ? "Target kritis belum terpenuhi. Lengkapi jadwal sebelum menerbitkan."
+                    : "Kekurangan memerlukan alasan dan persetujuan HR lain. Setelah terbit, cari pengganti untuk posisi yang masih kosong."}
+                </Alert>
+                <Shortages items={shortages} shifts={reviewData.shifts} />
+              </>}
+              {!shortages.length && reviewData.coverage_warnings.length > 0 && (
                 <details className="rounded-md border p-2 text-sm">
                   <summary>Kekurangan personel · {reviewData.coverage_warnings.length} shift</summary>
                   <ul className="ml-4 list-disc">
@@ -486,9 +449,9 @@ export default function SchedulesPage() {
                       <ul className="ml-4 mt-1 list-disc">
                         {Object.entries(row.warnings).map(([date, issues]) => (
                           <li key={date}>
-                            <button type="button" className="text-left text-blue-700 hover:underline" disabled={busy}
-                              onClick={() => { setShowReview(false); openCell(row, date); }}>
-                              {periodFormatter.format(new Date(date))} · {issues.join(" · ")}
+                            <button type="button" className="text-left text-blue-700 hover:underline" disabled={busy || reviewChanged || matrix.isFetching || review.isFetching}
+                              onClick={() => { setShowReview(false); grid.current?.open(row, date); }}>
+                              {periodFormatter.format(new Date(date))} · {issues.join(" · ")} · Sunting
                             </button>
                           </li>
                         ))}
@@ -508,11 +471,12 @@ export default function SchedulesPage() {
               )}
             </>
           )}
-          {!canManagePolicy && <Textarea aria-label="Alasan pengecualian" placeholder="Alasan jika perlu persetujuan HR"
+          {!blocked && (!canManagePolicy || shortages.length > 0) && <Textarea maxLength={500} required={!!shortages.length}
+            aria-label="Alasan pengecualian" placeholder={shortages.length ? "Alasan kekurangan personel (3–500 karakter)" : "Alasan jika perlu persetujuan HR"}
             value={exceptionReason} onChange={(event) => setExceptionReason(event.target.value)} />}
           <DialogFooter>
-            <Button disabled={busy || review.isFetching || review.isError || !reviewData?.updated_at || reviewData.status === "published"}
-              onClick={() => publishMutation.mutate()}>Terbitkan jadwal</Button>
+            <Button disabled={busy || blocked || (!!shortages.length && exceptionReason.trim().length < 3) || reviewChanged || matrix.isFetching || review.isFetching || review.isError || !reviewData?.updated_at || reviewData.status === "published"}
+              onClick={() => publishMutation.mutate()}>{shortages.length && !blocked ? "Ajukan persetujuan HR" : "Terbitkan jadwal"}</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>

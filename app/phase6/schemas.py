@@ -4,9 +4,9 @@ from datetime import date, datetime
 from typing import Any, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, EmailStr, Field, field_validator, model_validator
 
-from app.schemas.common import ORMModel
+from app.schemas.common import ORMModel, ServiceLine
 
 
 class PermissionResponse(BaseModel):
@@ -22,11 +22,14 @@ class PermissionResponse(BaseModel):
     is_super_admin: bool
     is_auditor: bool
     can_read_all: bool
+    driver_admin: bool = False
+    driver_outsourcing: bool = False
     tenant_name: str | None = None
     site_name: str | None = None
-    service_type: Literal["security", "cleaning", "manpower"] | None = None
+    service_type: ServiceLine | None = None
     biometric_enabled: bool = False
     permissions: dict[str, bool]
+    release_features: dict[str, bool] = Field(default_factory=dict)
     reports_modes: list[Literal["monitoring", "rekap", "tata-kelola"]] = Field(default_factory=list)
     reports_monitoring_source: Literal["summary", "client_portal"] | None = None
 
@@ -156,7 +159,7 @@ class DashboardCommandCenter(BaseModel):
 
 
 class DashboardClientServiceOverview(BaseModel):
-    service_line: Literal["security", "cleaning", "manpower"]
+    service_line: ServiceLine
     active_clients: int
     active_contracts: int
     active_offices: int
@@ -295,14 +298,16 @@ class SummaryKpis(BaseModel):
 
 
 class SummaryAlert(BaseModel):
+    oldest_at: datetime | None = None
     id: str
     severity: Literal["kritis", "tinggi", "sedang", "informasi"]
     title: str
     detail: str | None = None
     office_id: UUID | None = None
     href: str | None = None
-    target: Literal["roster"] | None = None
+    target: Literal["roster", "shortfall"] | None = None
     roster_status: str | None = None
+    shortfall_by_service: dict[str, int] = Field(default_factory=dict)
 
 
 class DashboardSummaryResponse(BaseModel):
@@ -318,6 +323,7 @@ class DashboardSummaryResponse(BaseModel):
     roster: SummaryCoverage | None = None
     roster_rows: list[SummaryRosterRow] = Field(default_factory=list)
     roster_pages: int = 0
+    roster_details_allowed: bool = False
     comparison: SummaryComparison | None = None
     sites: list[SummarySite] = Field(default_factory=list)
     employment: list[SummaryEmployment] = Field(default_factory=list)
@@ -550,13 +556,19 @@ class UserListItem(ORMModel):
 
 
 class AdminUserCreate(BaseModel):
-    email: str
+    email: EmailStr
     full_name: str = Field(min_length=1, max_length=150)
     password: str = Field(min_length=12, max_length=128)
     organization_id: UUID | None = None
     roles: list[RoleGrant] = Field(default_factory=list)
-    employee_id: UUID
+    employee_id: UUID | None = None
     is_active: bool = True
+
+    @model_validator(mode="after")
+    def require_employee(self):
+        if self.employee_id is None and not (len(self.roles) == 1 and self.roles[0].name == "super_admin"):
+            raise ValueError("Karyawan wajib dipilih untuk akun selain Super Admin.")
+        return self
 
     @field_validator("password")
     @classmethod

@@ -7,11 +7,39 @@ from sqlalchemy.ext.asyncio import AsyncSession
 import jwt
 
 from app.core.database import get_db
-from app.core.device_sessions import valid_session
+from app.core.config import get_settings
+from app.core.device_sessions import eligible_users, valid_session
 from app.core.security import decode_access_token
 from app.models.entities import User, UserRole, Role
 
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/v1/auth/login")
+
+
+# The legacy app cannot attest its platform. Never grant a web session based on
+# device_platform. Limit these password/device tokens to mobile operations.
+def mobile_route(request):
+    route = request.scope["route"].path.removeprefix(get_settings().api_v1_prefix)
+    if route in {"/photo-policy", "/photo-reviews/mine", "/photo-archive", "/photo-archive/{artifact_id}"}:
+        return request.method == "GET"
+    if route in {"/photo-reviews", "/photo-privacy"}:
+        return request.method == "POST"
+    if route.endswith(("/export", "/download")):
+        return False
+    if request.method != "GET" and route.startswith(("/employees", "/offices", "/announcements")):
+        return route.startswith("/announcements/{") and route.endswith(("/read", "/acknowledge"))
+    return route in {
+        "/auth/me", "/auth/permissions", "/auth/logout", "/config/mobile", "/config/flags", "/devices/me",
+        "/driver/sos", "/driver/my-reviews", "/driver/monitor", "/driver/activity",
+        "/driver/trips", "/driver/renewal", "/driver/organizations/{organization_id}/temporary-vehicles",
+        "/employees", "/employees/me/shift/current", "/offices", "/shift-matrix/offices",
+        "/admin/shifts/sites", "/admin/attendance-policies/notices", "/sync/presign",
+    } or route.startswith((
+        "/support/tickets", "/attendance/", "/biometrics/verification-sessions", "/shift-matrix/team/",
+        "/roster/", "/cleaning/", "/guard/", "/announcements/", "/leave/",
+        "/reports/overtime/", "/driver/dashboard", "/driver/activity/", "/driver/offline/",
+        "/driver/trips/", "/driver/sos/", "/driver/corrections/", "/driver/orders/",
+        "/employees/{", "/offices/{",
+    ))
 
 
 async def get_current_user(
@@ -36,11 +64,34 @@ async def get_current_user(
     except (jwt.InvalidTokenError, ValueError, TypeError):
         raise credentials_error
 
-    user = await db.get(User, user_id)
+    user = await db.scalar(eligible_users().where(User.id == user_id))
     if not user or not user.is_active or user.token_version != token_version:
         raise credentials_error
-    if not await valid_session(db, user, payload.get("aud"), family_id, binding_id):
+    if not await valid_session(db, user, payload.get("aud"), family_id, binding_id, request=request):
         raise credentials_error
+    request.state.audit_identity = (user.id, user.organization_id, db.bind)
+    if getattr(request.state, "monitor_only", False):
+        route = request.scope["route"].path.removeprefix(get_settings().api_v1_prefix)
+        if (request.method, route) not in {
+            ("GET", "/auth/me"), ("GET", "/auth/permissions"), ("GET", "/auth/web/monitor"),
+            ("POST", "/auth/web/step-up"), ("POST", "/auth/logout"),
+        }:
+            raise HTTPException(403, "monitor_only")
+    mobile_only = (payload.get("aud") is None and family_id) or (
+        get_settings().web_mfa_enabled and payload.get("aud") != "web"
+    )
+    if payload.get("aud") == "mobile" and request.scope["route"].path.removeprefix(
+        get_settings().api_v1_prefix
+    ).startswith(("/devices/", "/admin/devices", "/admin/device-requests/")):
+        mobile_only = False
+    if mobile_only and not mobile_route(request):
+        raise HTTPException(403, "web_session_required")
+    if payload.get("aud") == "mobile" or mobile_only:
+        from app.services.mobile_config import enforce_mobile
+        path = request.scope["route"].path.removeprefix(get_settings().api_v1_prefix)
+        if path.startswith("/admin/mobile-config"):
+            raise HTTPException(403, "web_session_required")
+        await enforce_mobile(db, user, path)
     request.state.session_scope = (payload.get("aud"), family_id, binding_id)
     return user
 
@@ -66,7 +117,8 @@ def require_roles(*allowed_roles: str):
         result = await db.execute(
             select(Role.name)
             .join(UserRole, UserRole.role_id == Role.id)
-            .where(UserRole.user_id == user.id)
+            .where(UserRole.user_id == user.id,
+                   (Role.name == "super_admin") | (UserRole.organization_id == user.organization_id))
         )
         roles = set(result.scalars().all())
         if not roles.intersection(allowed_roles):

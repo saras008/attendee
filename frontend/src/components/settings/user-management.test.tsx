@@ -6,8 +6,9 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { UserManagement } from "@/components/settings/user-management";
 import { api } from "@/lib/api/client";
 
+const actor = vi.hoisted(() => ({ is_super_admin: false, organization_id: "org-1", user_id: "actor", roles: ["hr_admin"] }));
 vi.mock("@/hooks/use-session", () => ({
-  useSession: () => ({ session: { permissions: { is_super_admin: false, organization_id: "org-1", roles: ["hr_admin"] } } }),
+  useSession: () => ({ session: { permissions: actor } }),
 }));
 vi.mock("@/components/ui/toast", () => ({ useToast: () => ({ toast: vi.fn() }) }));
 vi.mock("@/components/shared/entity-pickers", () => ({
@@ -111,6 +112,7 @@ describe("UserManagement", () => {
     await user.type(screen.getByLabelText("Nama Lengkap"), "Budi Santoso");
     await user.type(screen.getByLabelText("Email"), "budi@example.com");
     await user.type(screen.getByLabelText("Password sementara"), "Sup3r-Secret-Pass");
+    expect(within(screen.getByLabelText("Peran")).queryByText("Super Admin")).toBeNull();
     await user.selectOptions(screen.getByLabelText("Peran"), "cleaning_supervisor");
     await user.click(screen.getByRole("button", { name: "Site / Cabang pilih" }));
     await user.click(screen.getByRole("button", { name: "Karyawan pilih" }));
@@ -165,7 +167,7 @@ describe("UserManagement", () => {
 it("requires a reason and sends the decision for the independent recovery only", async () => {
   const user = userEvent.setup();
   const request = { id: "a1204123", name: "Personel uji", organization: "Unit A", date: "2026-10-01T00:00:00Z",
-    state: "pending", kind: "recovery", independent: true };
+    state: "pending", kind: "recovery", identity_verified: true, independent: true };
   vi.mocked(api.get).mockImplementation(async path => path === "/admin/devices"
     ? { fresh_mfa: true, items: [request, { ...request, id: "a1204124", independent: false }], next_cursor: null } : pagedUsers);
   vi.mocked(api.post).mockResolvedValue({});
@@ -200,7 +202,7 @@ it("requests passkey verification before showing recovery actions on a stale ses
   const verify = vi.spyOn(passkeys, "stepUp").mockImplementation(async () => { verified = true; });
   vi.mocked(api.get).mockImplementation(async path => path === "/admin/devices"
     ? { fresh_mfa: verified, items: [{ id: "candidate", name: "Uji", state: "pending", kind: "recovery",
-      independent: true, date: "2026-10-01T00:00:00Z" }], next_cursor: null }
+      identity_verified: true, independent: true, date: "2026-10-01T00:00:00Z" }], next_cursor: null }
     : pagedUsers);
   try {
     renderPage();
@@ -229,4 +231,91 @@ it("shows APK risk and distinguishes observation from a blocked request", async 
   expect(await screen.findByText(/Perlu ditinjau.*Indikasi root/)).toBeVisible();
   expect(screen.getByText(/Risiko tinggi.*Diblokir.*Sertifikat aplikasi berbeda/)).toBeVisible();
   expect(screen.queryByRole("button", { name: "Cabut akses" })).not.toBeInTheDocument();
+});
+
+describe("Kelola 2FA web", () => {
+  async function openMfa(status: string) {
+    const user = userEvent.setup();
+    vi.mocked(api.get).mockImplementation(async path =>
+      path === "admin/users/u-1/mfa" ? { status, expires_at: null } : pagedUsers);
+    renderPage();
+    await user.click(await screen.findByRole("button", { name: "Kelola 2FA Sari Wulandari" }));
+    await user.type(await screen.findByLabelText("Email terverifikasi"), "verified@example.com");
+    return user;
+  }
+
+  it("requires independent verification and administrator OTP, then clears the ticket on close", async () => {
+    const user = await openMfa("inactive");
+    const issue = screen.getByRole("button", { name: "Buat kode aktivasi" });
+    expect(issue).toBeDisabled();
+    await user.click(screen.getByLabelText(/Saya sudah memverifikasi/));
+    vi.mocked(api.post).mockResolvedValueOnce({ action: "totp" })
+      .mockResolvedValueOnce({ action: "issued", ticket: "synthetic-ticket", expires_at: "2030-01-01T00:15:00Z" });
+    await user.click(issue);
+    await user.type(await screen.findByLabelText("Kode Authenticator administrator"), "123456");
+    await user.click(issue);
+    expect(api.post).toHaveBeenLastCalledWith("admin/users/u-1/mfa", expect.objectContaining({
+      operation: "issue", verified_email: "verified@example.com", identity_verified: true, otp: "123456",
+    }));
+    expect(await screen.findByText("synthetic-ticket")).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "Selesai" }));
+    expect(screen.queryByText("synthetic-ticket")).toBeNull();
+  });
+
+  it("requires a reason for resetting an active factor", async () => {
+    const user = await openMfa("active");
+    await user.click(screen.getByLabelText(/Saya sudah memverifikasi/));
+    const reset = screen.getByRole("button", { name: "Reset 2FA dan buat kode" });
+    expect(reset).toBeDisabled();
+    await user.type(screen.getByLabelText("Alasan reset"), "Ponsel hilang");
+    expect(reset).toBeEnabled();
+    expect(screen.getByText(/mencabut semua sesi web/)).toBeVisible();
+  });
+
+  it("offers reissue for an expired ticket", async () => {
+    await openMfa("expired");
+    expect(screen.getByText("Kode kedaluwarsa")).toBeVisible();
+    expect(screen.getByRole("button", { name: "Terbitkan ulang" })).toBeVisible();
+  });
+});
+
+describe("Super Admin", () => {
+  beforeEach(() => {
+    actor.is_super_admin = true;
+    actor.roles = ["super_admin"];
+    vi.mocked(api.get).mockResolvedValue({
+      ...pagedUsers,
+      items: [{ ...pagedUsers.items[0], roles: [{ name: "super_admin" }] }],
+    });
+    return () => { actor.is_super_admin = false; actor.roles = ["hr_admin"]; };
+  });
+
+  it("requires confirmation and creates a global account without an employee", async () => {
+    const user = userEvent.setup();
+    renderPage();
+    await user.click(await screen.findByRole("button", { name: /Tambah Pengguna/ }));
+    await user.type(screen.getByLabelText("Nama Lengkap"), "Test Admin");
+    await user.type(screen.getByLabelText("Email"), "second-admin@example.com");
+    await user.type(screen.getByLabelText("Password sementara"), "Test-Only-Password1!");
+    await user.selectOptions(screen.getByLabelText("Peran"), "administrator");
+    expect(screen.queryByText("Karyawan pilih")).toBeNull();
+    const save = screen.getByRole("button", { name: "Buat Akun" });
+    expect(save).toBeDisabled();
+    await user.click(screen.getByLabelText(/Saya memberikan akses penuh/));
+    await user.click(save);
+    await waitFor(() => expect(api.post).toHaveBeenCalledWith("admin/users", expect.objectContaining({
+      organization_id: "org-1", employee_id: undefined, roles: [{ name: "super_admin" }],
+    })));
+  });
+
+  it("edits the login address of another Super Admin", async () => {
+    const user = userEvent.setup();
+    renderPage();
+    await user.click(await screen.findByRole("button", { name: "Edit email Sari Wulandari" }));
+    const email = screen.getByLabelText("Email login baru");
+    await user.clear(email);
+    await user.type(email, "updated@example.com");
+    await user.click(screen.getByRole("button", { name: "Simpan email" }));
+    await waitFor(() => expect(api.patch).toHaveBeenCalledWith("admin/users/u-1/email", { email: "updated@example.com" }));
+  });
 });

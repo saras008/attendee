@@ -18,7 +18,7 @@ from app.models.entities import User, RefreshToken, WebBrowser
 from app.schemas import LoginRequest, RefreshRequest, TokenResponse, UserResponse
 from app.services.device_binding_service import enforce_or_bind_device
 from app.services.personal_bindings import lock_owner, start_session
-from app.core.device_sessions import valid_session, requires_web_mfa
+from app.core.device_sessions import allows_multiple_browsers, eligible_users, legacy_expired, valid_session, requires_web_mfa, web_roles
 from app.services.web_security import WebInput, WebPrompt, web_login
 from app.biometrics.services.pipeline import get_face_pipeline
 from app.schemas.device_proofs import Challenge, Installation, ReplacementStatus
@@ -51,7 +51,7 @@ async def _authenticate(payload, db):
         settings.login_rate_limit_window_seconds,
         fail_closed=True,
     )
-    result = await db.execute(select(User).where(User.email == payload.email.lower()))
+    result = await db.execute(eligible_users().where(User.email == payload.email.lower()))
     user = result.scalar_one_or_none()
     if not user or not user.is_active or not verify_password(payload.password, user.password_hash):
         raise HTTPException(status_code=401, detail="Invalid email or password")
@@ -88,21 +88,35 @@ async def login(payload: BrowserLogin, request: Request, db: AsyncSession = Depe
     audience = None
     device = None
     protected = await requires_web_mfa(db, user)
-    if user.binding_migrated_at is not None or protected:
-        supplied = request.headers.get("X-Device-BFF-Key", "")
-        if not settings.device_web_bff_key or not secrets.compare_digest(
-            supplied.encode(), settings.device_web_bff_key.encode()
-        ):
+    supplied = request.headers.get("X-Device-BFF-Key", "")
+    trusted_web = bool(settings.device_web_bff_key) and secrets.compare_digest(
+        supplied.encode(), settings.device_web_bff_key.encode()
+    )
+    if trusted_web and settings.web_mfa_enabled and not await web_roles(db, user):
+        raise HTTPException(403, "web_role_required")
+    legacy_mobile = (settings.web_mfa_enabled and not trusted_web and not user.binding_migrated_at
+                     and payload.device_platform in ("android", "ios") and bool(payload.device_id))
+    if settings.web_mfa_enabled and not trusted_web and not legacy_mobile:
+        raise HTTPException(403, "Verified device login required")
+    if user.binding_migrated_at is not None or (protected and not legacy_mobile):
+        if not trusted_web:
             raise HTTPException(status_code=403, detail="Verified device login required")
         if protected:
             return await web_login(db, user, payload)
         audience = "web"
+    elif trusted_web and await allows_multiple_browsers(db, user):
+        audience = "web"
     else:
+        if await legacy_expired(db, user):
+            raise HTTPException(403, "web_role_required" if trusted_web else "Verified device login required")
         device = await enforce_or_bind_device(
             db, user=user, device_id=payload.device_id,
             device_platform=payload.device_platform, device_label=payload.device_label,
         )
-    tokens = await start_session(db, user, audience=audience, legacy_device_id=device.id if device else None)
+    tokens = await start_session(
+        db, user, audience=audience, legacy_device_id=device.id if device else None,
+        trusted_dashboard=trusted_web and audience == "web", legacy_mobile=legacy_mobile,
+    )
     await db.commit()
     return tokens
 
@@ -121,7 +135,7 @@ async def refresh(payload: DeviceRefresh, db: AsyncSession = Depends(get_db)):
     stored = result.scalar_one_or_none()
     if stored:
         # Same lock order as migration, replacement and suspension.
-        user = await db.scalar(select(User).where(User.id == stored.user_id).with_for_update())
+        user = await db.scalar(eligible_users().where(User.id == stored.user_id).with_for_update())
         await db.refresh(stored, with_for_update=True)
     now = datetime.now(timezone.utc)
     if not stored:
@@ -153,7 +167,7 @@ async def refresh(payload: DeviceRefresh, db: AsyncSession = Depends(get_db)):
 
     device = None
     if not await valid_session(db, user, stored.audience,
-                               stored.family_id if stored.audience else None, stored.binding_id):
+                               stored.family_id if stored.audience or stored.mfa_method == "legacy_mobile" else None, stored.binding_id):
         raise HTTPException(status_code=401, detail="Invalid refresh token")
     if stored.audience == "mobile":
         result = await prove(db, user, payload.installation, refresh=stored)
@@ -175,13 +189,15 @@ async def refresh(payload: DeviceRefresh, db: AsyncSession = Depends(get_db)):
         token_hash=hash_token(raw_refresh),
         audience=stored.audience, binding_id=stored.binding_id,
         browser_id=stored.browser_id, mfa_at=stored.mfa_at, mfa_method=stored.mfa_method,
-        expires_at=expires, family_id=stored.family_id,
+        web_activity_at=stored.web_activity_at, monitor_only=stored.monitor_only,
+        expires_at=stored.expires_at if stored.audience == "web" else expires,
+        family_id=stored.family_id,
     ))
     await db.commit()
 
     return TokenResponse(
         access_token=create_access_token(str(user.id), user.token_version,
-                                         audience=stored.audience, family_id=stored.family_id,
+                                         audience=stored.audience, family_id=stored.family_id if stored.audience or stored.mfa_method == "legacy_mobile" else None,
                                          binding_id=stored.binding_id),
         refresh_token=raw_refresh,
         expires_in=settings.access_token_expire_minutes * 60,
@@ -197,11 +213,17 @@ async def logout(payload: RefreshRequest, db: AsyncSession = Depends(get_db)):
     )
     stored = result.scalar_one_or_none()
     if stored and not stored.revoked_at:
+        if stored.binding_id and stored.audience == "mobile":
+            from app.services.mobile_push import unregister
+            await unregister(db, stored.binding_id, stored.family_id)
         stored.revoked_at = datetime.now(timezone.utc)
         await db.commit()
     return None
 
 
 @router.get("/me", response_model=UserResponse)
-async def me(user: User = Depends(get_current_user)):
-    return user
+async def me(request: Request, user: User = Depends(get_current_user)):
+    return UserResponse.model_validate(user).model_copy(update={
+        "web_session": request.state.session_scope[0] == "web",
+        "monitor_only": getattr(request.state, "monitor_only", False),
+    })

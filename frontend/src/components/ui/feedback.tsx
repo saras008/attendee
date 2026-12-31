@@ -49,7 +49,7 @@ export function Alert({
 
 export function LoadingBlock({ label = "Loading data…" }: { label?: string }) {
   return (
-    <div className="flex min-h-40 items-center justify-center gap-2 text-sm text-muted-foreground">
+    <div aria-busy="true" className="flex min-h-40 items-center justify-center gap-2 text-sm text-muted-foreground">
       <LoaderCircle className="size-4 animate-spin" />
       {label}
     </div>

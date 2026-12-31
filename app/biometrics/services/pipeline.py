@@ -61,7 +61,7 @@ class FaceProcessingPipeline:
                 images, detections, challenge_type, challenge_response
             )
             reasons = [
-                result.rejection_reason
+                result.rejection_reason or "face_check_failed"
                 for result in (first_detection, quality, liveness)
                 if result.status != "accepted"
             ]

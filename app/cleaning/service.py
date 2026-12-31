@@ -24,6 +24,7 @@ from app.models.entities import (
     Shift,
 )
 from app.services.media_object_keys import server_photo_key
+from app.backups.receipts import fingerprint
 from app.services.photo_storage import decode_photo_base64, store_photo
 from app.services.sync_media_service import verify_direct_upload
 from app.permissions.context import (
@@ -617,7 +618,7 @@ async def _create_activity(
         )
     )
     if existing is not None:
-        if existing.activity_type != activity_type or existing.payload != payload:
+        if existing.actor_user_id != ctx.user.id or existing.activity_type != activity_type or existing.payload != payload:
             raise ConflictError("Idempotency key was already used for another activity")
         return existing, True
     if area_assignment.replaced_at is not None and activity_type != "inspection":
@@ -697,7 +698,7 @@ async def _activity_photo(
                 "idempotency_key must be a UUID for direct uploads"
             ) from exc
         metadata = await verify_direct_upload(
-            db,
+            db, expected_sha256=sha256,
             organization_id=organization_id,
             category=category,
             event_uuid=event_uuid,
@@ -752,6 +753,8 @@ async def submit_checklist(
         raise ForbiddenError("Checklist paket hanya dapat diisi oleh anggota aktif.")
     submitted_codes = set(completed_codes)
     retry = next((activity for activity in activities if activity.idempotency_key == payload.idempotency_key), None)
+    if retry and retry.payload.get("_request_digest") != fingerprint("checklist", payload):
+        raise ConflictError("Isi checklist berbeda dari pengiriman pertama.")
     if shared and retry:
         if retry.activity_type != "checklist" or retry.actor_user_id != ctx.user.id or set(retry.payload.get("submitted_item_codes", ())) != submitted_codes:
             raise ConflictError("Kunci sinkronisasi sudah digunakan untuk pengiriman lain.")
@@ -805,6 +808,7 @@ async def submit_checklist(
         area_assignment_id=payload.area_assignment_id,
         activity_type="checklist",
         payload={
+            "_request_digest": fingerprint("checklist", payload),
             "completed_item_codes": ordered_completed,
             **({"submitted_item_codes": sorted(submitted_codes), "new_item_codes": sorted(
                 submitted_codes - set(latest.payload.get("completed_item_codes", ())) if latest and not review else submitted_codes
@@ -839,7 +843,8 @@ async def submit_photo(db, ctx, payload: CleaningPhotoSubmission, request=None):
     ))
     if existing:
         if (existing.activity_type != "photo" or existing.actor_user_id != ctx.user.id
-                or existing.payload.get("photo_phase") != payload.photo_phase):
+                or existing.payload.get("photo_phase") != payload.photo_phase
+                or existing.payload.get("_request_digest") != fingerprint("photo", payload)):
             raise ConflictError("Kunci sinkronisasi sudah digunakan untuk pengiriman lain.")
         return existing, True
     if assignment.replaced_at:
@@ -858,7 +863,7 @@ async def submit_photo(db, ctx, payload: CleaningPhotoSubmission, request=None):
     )
     return await _create_activity(
         db, ctx, area_assignment_id=assignment.id, activity_type="photo",
-        payload={"photo": photo, "photo_phase": phase,
+        payload={"photo": photo, "photo_phase": phase, "_request_digest": fingerprint("photo", payload),
                  "photo_captured_at": payload.photo_captured_at.isoformat() if payload.photo_captured_at else None,
                  "rework_for": str(review.id) if review else None},
         idempotency_key=payload.idempotency_key, request=request,
@@ -936,9 +941,21 @@ async def report_issue(
     payload: CleaningIssueCreate,
     request: Request | None = None,
 ) -> tuple[CleaningActivity, bool]:
+    await db.scalar(select(CleaningAreaAssignment.id).where(
+        CleaningAreaAssignment.id == payload.area_assignment_id
+    ).with_for_update())
     assignment, _area, roster_assignment, *_ = await _authorize_area_assignment(
         db, ctx, payload.area_assignment_id
     )
+    previous = await db.scalar(select(CleaningActivity).where(
+        CleaningActivity.area_assignment_id == assignment.id,
+        CleaningActivity.idempotency_key == payload.idempotency_key,
+    ))
+    if previous:
+        if (previous.actor_user_id != ctx.user.id or previous.activity_type != "issue"
+                or previous.payload.get("_request_digest") != fingerprint("issue", payload)):
+            raise ConflictError("Isi temuan berbeda dari pengiriman pertama.")
+        return previous, True
     photo, _phase = await _activity_photo(
         db,
         organization_id=assignment.organization_id,
@@ -959,6 +976,7 @@ async def report_issue(
         area_assignment_id=payload.area_assignment_id,
         activity_type="issue",
         payload={
+            "_request_digest": fingerprint("issue", payload),
             "title": payload.title.strip(),
             "description": payload.description.strip(),
             "priority": payload.priority,
@@ -1144,6 +1162,29 @@ def _team_attendance_status(attendance, roster_status):
         return "pending_review", attendance.actual_check_in, attendance.actual_check_out
     return ("checked_out" if attendance.actual_check_out else "checked_in",
             attendance.actual_check_in, attendance.actual_check_out)
+
+
+async def active_duty_date(db: AsyncSession, ctx: TenantContext) -> date | None:
+    if not ctx.employee_id:
+        return None
+    now = _now()
+    return await db.scalar(
+        select(RosterAssignment.duty_date)
+        .join(Office, Office.id == RosterAssignment.office_id)
+        .where(
+            RosterAssignment.organization_id == ctx.organization_id,
+            RosterAssignment.employee_id == ctx.employee_id,
+            RosterAssignment.service_line == "cleaning",
+            RosterAssignment.status.in_(("assigned", "checked_in")),
+            RosterAssignment.planned_start <= now,
+            RosterAssignment.planned_end > now,
+            Office.organization_id == ctx.organization_id,
+            Office.status == "active",
+            Office.deleted_at.is_(None),
+        )
+        .order_by(RosterAssignment.planned_start.desc(), RosterAssignment.id)
+        .limit(1)
+    )
 
 
 async def dashboard(

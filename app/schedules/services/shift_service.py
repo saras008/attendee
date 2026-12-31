@@ -7,17 +7,34 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import ConflictError, ForbiddenError, NotFoundError, ValidationError
 from app.core.timezones import local_today
+from app.models.bko_request import BkoRequest
 from app.models.entities import (
-    AttendanceRecord, BkoAssignment, CleaningWeekPattern, EmployeeDailyShift,
-    EmployeeShiftAssignment, Office, PatrolRouteAssignment, PatrolWeeklyPattern,
-    PatrolWeeklyPatternRevision, RosterAssignment, Shift, ShiftRotation,
-    ShiftRotationAssignment, ShiftRotationItem, ShiftScheduleWeek,
+    AttendanceRecord,
+    BkoAssignment,
+    CleaningWeekPattern,
+    EmployeeDailyShift,
+    EmployeeShiftAssignment,
+    Office,
+    PatrolRouteAssignment,
+    PatrolWeeklyPattern,
+    PatrolWeeklyPatternRevision,
+    RosterAssignment,
+    Shift,
+    ShiftRotation,
+    ShiftRotationAssignment,
+    ShiftRotationItem,
+    ShiftScheduleWeek,
+    ShiftSiteReview,
 )
 from app.permissions.context import SHIFT_TEMPLATE_READ_ROLES, TenantContext
 from app.repositories import base, tenant
 from app.schedules import repositories
 from app.schedules.schemas import (
-    ShiftCreate, ShiftRotationCreate, ShiftRotationItemCreate, ShiftRotationUpdate, ShiftUpdate,
+    ShiftCreate,
+    ShiftRotationCreate,
+    ShiftRotationItemCreate,
+    ShiftRotationUpdate,
+    ShiftUpdate,
 )
 from app.services._utils import snapshot
 from app.services.audit_service import log_audit
@@ -26,7 +43,7 @@ from app.services.audit_service import log_audit
 def _target_organization_id(ctx: TenantContext, requested: UUID | None) -> UUID:
     if requested is None or requested == ctx.organization_id:
         return ctx.organization_id
-    if ctx.is_super_admin and requested in ctx.organization_ids:
+    if ctx.can_manage_organization(requested):
         return requested
     raise ForbiddenError("Cross-organization access is not allowed")
 
@@ -100,7 +117,11 @@ async def reference_summary(db: AsyncSession, shift: Shift) -> list[dict[str, st
         select(func.count(AttendanceRecord.id)).where(AttendanceRecord.shift_id == shift.id)
     ) or 0)
     schedule = int(await db.scalar(
-        select(func.count(EmployeeDailyShift.id)).where(EmployeeDailyShift.shift_id == shift.id)
+        select(func.count(EmployeeDailyShift.id)).where(
+            EmployeeDailyShift.organization_id == organization_id,
+            or_(EmployeeDailyShift.shift_id == shift.id,
+                EmployeeDailyShift.additional_shift_ids.contains([shift_id])),
+        )
     ) or 0)
     draft_cells = await db.scalars(
         select(ShiftScheduleWeek.draft_cells).where(
@@ -111,7 +132,10 @@ async def reference_summary(db: AsyncSession, shift: Shift) -> list[dict[str, st
         if isinstance(cells, dict):
             for days in cells.values():
                 if isinstance(days, dict):
-                    schedule += sum(1 for value in days.values() if value and str(value) == shift_id)
+                    schedule += sum(
+                        1 for value in days.values()
+                        if value == shift_id or (isinstance(value, list) and shift_id in value)
+                    )
     assignment = int(await db.scalar(
         select(func.count(EmployeeShiftAssignment.id)).where(
             EmployeeShiftAssignment.shift_id == shift.id
@@ -125,6 +149,15 @@ async def reference_summary(db: AsyncSession, shift: Shift) -> list[dict[str, st
     ) or 0)
     bko = int(await db.scalar(
         select(func.count(BkoAssignment.id)).where(BkoAssignment.shift_id == shift.id)
+    ) or 0)
+    # An additional BKO has no roster row until the last approver signs.
+    bko += int(await db.scalar(
+        select(func.count(BkoRequest.id)).where(
+            BkoRequest.organization_id == organization_id,
+            BkoRequest.office_id == shift.office_id,
+            BkoRequest.payload["shift_id"].as_string() == shift_id,
+            BkoRequest.bko_id.is_(None), BkoRequest.status != "rejected",
+        )
     ) or 0)
     patrol = 0
     for model in (PatrolRouteAssignment, PatrolWeeklyPattern, PatrolWeeklyPatternRevision):
@@ -191,12 +224,20 @@ async def create(
     if payload.status != "active":
         raise ValidationError("A new shift template must start as active")
 
+    # Legacy v1 callers can omit the site only when ownership is unambiguous.
+    if payload.office_id is None:
+        candidates = [site.id for site in await accessible_sites(db, ctx, org_id)
+                      if site.status == "active" and _site_allowed(ctx, org_id, site.id, write=True)]
+        if len(candidates) != 1:
+            raise ValidationError("Pilih office_id dari lokasi aktif yang dapat dikelola.")
+        payload = payload.model_copy(update={"office_id": candidates[0]})
+    await require_site(db, ctx, org_id, payload.office_id, write=True)
     code = payload.code.upper()
     duplicate = await db.scalar(
-        select(Shift.id).where(Shift.organization_id == org_id, Shift.code == code)
+        select(Shift.id).where(Shift.office_id == payload.office_id, Shift.code == code)
     )
     if duplicate:
-        raise ConflictError("Shift code already exists in this organization")
+        raise ConflictError("Shift code already exists in this office")
     _assert_crosses_midnight(payload.start_time, payload.end_time, payload.crosses_midnight)
     inherit_grace = (
         payload.inherit_grace if "inherit_grace" in payload.model_fields_set
@@ -208,6 +249,7 @@ async def create(
     )
 
     shift = Shift(
+        office_id=payload.office_id,
         organization_id=org_id,
         name=payload.name,
         code=code,
@@ -223,7 +265,7 @@ async def create(
     try:
         await db.flush()
     except IntegrityError as exc:
-        raise ConflictError("Shift code already exists in this organization") from exc
+        raise ConflictError("Shift code already exists in this office") from exc
     await db.refresh(shift)
     await log_audit(
         db, ctx, action="shift.created", resource_type="shift",
@@ -238,6 +280,7 @@ async def _load(db: AsyncSession, ctx: TenantContext, shift_id: UUID) -> Shift:
     if not shift:
         raise NotFoundError("Shift not found")
     ctx.assert_org_access(shift.organization_id)
+    await require_site(db, ctx, shift.organization_id, shift.office_id, active=False)
     return shift
 
 
@@ -259,11 +302,18 @@ async def list_items(
     search: str | None = None,
     sort_by: str = "created_at",
     sort_dir: str = "desc",
+    office_id: UUID | None = None,
 ) -> tuple[list[Shift], int]:
     _assert_shift_read(ctx)
     scoped_org_id = organization_id or ctx.organization_id
     ctx.assert_org_access(scoped_org_id)
-    stmt = select(Shift).where(Shift.organization_id == scoped_org_id)
+    sites = await accessible_sites(db, ctx, scoped_org_id)
+    ids = {site.id for site in sites}
+    if office_id is not None:
+        if office_id not in ids:
+            raise ForbiddenError("Office outside scope")
+        ids = {office_id}
+    stmt = select(Shift).where(Shift.organization_id == scoped_org_id, Shift.office_id.in_(ids))
     statuses = _status_filter(status)
     if statuses is not None:
         stmt = stmt.where(Shift.status.in_(statuses))
@@ -310,6 +360,8 @@ async def update(
     shift = await _load(db, ctx, shift_id)
     ctx.assert_org_manage(shift.organization_id)
     ctx.assert_read_only()
+    await require_site(db, ctx, shift.organization_id, shift.office_id, active=False, write=True)
+    await db.refresh(shift, with_for_update=True)
 
     data = payload.model_dump(exclude_unset=True)
     if "grace_period_minutes" in data:
@@ -354,13 +406,13 @@ async def update(
     if "code" in data and data["code"] != shift.code:
         duplicate = await db.scalar(
             select(Shift.id).where(
-                Shift.organization_id == shift.organization_id,
+                Shift.office_id == shift.office_id,
                 Shift.code == data["code"],
                 Shift.id != shift.id,
             )
         )
         if duplicate:
-            raise ConflictError("Shift code already exists in this organization")
+            raise ConflictError("Shift code already exists in this office")
 
     before = snapshot(shift)
     for key, value in data.items():
@@ -546,7 +598,7 @@ async def update_rotation(
     data = payload.model_dump(exclude_unset=True)
     data.pop("organization_id", None)
     data.pop("items", None)
-    if "code" in data and data["code"]:
+    if data.get("code"):
         data["code"] = data["code"].upper()
     effective_from = data.get("effective_from", rotation.effective_from)
     effective_until = data.get("effective_until", rotation.effective_until)
@@ -607,6 +659,15 @@ async def add_rotation_item(
     ctx.assert_org_access(shift.organization_id)
     if shift.organization_id != rotation.organization_id:
         raise ValidationError("Shift belongs to a different organization")
+    await require_site(db, ctx, rotation.organization_id, shift.office_id, write=True)
+    if shift.status != "active":
+        raise ValidationError("Template shift tidak aktif")
+    await db.refresh(rotation, with_for_update=True)
+    existing = await db.scalars(select(Shift).join(
+        ShiftRotationItem, ShiftRotationItem.shift_id == Shift.id
+    ).where(ShiftRotationItem.rotation_id == rotation.id))
+    if any(item.office_id != shift.office_id or item.status != "active" for item in existing):
+        raise ValidationError("Rotasi harus memakai template aktif dari satu lokasi")
     if payload.position >= rotation.cycle_length_days:
         raise ValidationError("Position must be within the rotation cycle length")
     if await repositories.get_rotation_item_by_position(db, rotation.id, payload.position):
@@ -640,3 +701,129 @@ create_shift = create
 get_shift = get
 list_shifts = list_items
 update_shift = update
+
+
+def _site_allowed(ctx, org_id, office_id, *, write=False):
+    if ctx.is_super_admin:
+        return True
+    for grant in ctx.grants:
+        if (grant.organization_id or ctx.user.organization_id) != org_id:
+            continue
+        if grant.name not in ({"hr_admin"} if write else SHIFT_TEMPLATE_READ_ROLES):
+            continue
+        if grant.office_id:
+            if grant.office_id == office_id:
+                return True
+        elif grant.name in {"hr_admin", "auditor"} or office_id in ctx.employee_office_ids:
+            return True
+    return False
+
+
+async def accessible_sites(db, ctx, org_id):
+    _assert_shift_read(ctx)
+    ctx.assert_org_access(org_id)
+    sites = await db.scalars(select(Office).where(
+        Office.organization_id == org_id, Office.deleted_at.is_(None)
+    ).order_by(Office.name, Office.id))
+    return [site for site in sites if _site_allowed(ctx, org_id, site.id)]
+
+
+async def require_site(db, ctx, org_id, office_id, *, active=True, write=False):
+    if not office_id or not _site_allowed(ctx, org_id, office_id, write=write):
+        raise ForbiddenError("Office outside scope")
+    site = await db.get(Office, office_id)
+    if not site or site.organization_id != org_id or site.deleted_at:
+        raise NotFoundError("Office not found")
+    if active and site.status != "active":
+        raise ValidationError("Lokasi tidak aktif")
+    return site
+
+
+async def copy_shifts(db, ctx, payload, request):
+    from sqlalchemy.dialects.postgresql import insert
+
+    ctx.assert_read_only()
+    source = await db.get(Office, payload.source_office_id)
+    if source is None:
+        raise NotFoundError("Office not found")
+    org = source.organization_id
+    ctx.assert_org_manage(org)
+    await tenant.require_active_organization(db, org)
+    await require_site(db, ctx, org, source.id, write=True)
+    destinations = sorted(set(payload.office_ids))
+    if source.id in destinations:
+        raise ValidationError("Lokasi tujuan harus berbeda")
+    for site in destinations:
+        await require_site(db, ctx, org, site, write=True)
+    shifts = list(await db.scalars(select(Shift).where(
+        Shift.id.in_(payload.shift_ids), Shift.office_id == source.id,
+        Shift.organization_id == org, Shift.status == "active",
+    ).order_by(Shift.code).with_for_update(read=True)))
+    if len(shifts) != len(set(payload.shift_ids)):
+        raise ValidationError("Pilih template aktif dari satu lokasi")
+    conflicts = set((await db.execute(select(Shift.office_id, Shift.code).where(
+        Shift.office_id.in_(destinations), Shift.code.in_([s.code for s in shifts])
+    ))).all())
+    fields = COPY_FIELDS
+    rows = []
+    for site in destinations:
+        for shift in shifts:
+            conflict = (site, shift.code) in conflicts
+            created = None
+            if not payload.preview and not conflict:
+                created = await db.scalar(insert(Shift).values(
+                    office_id=site, **{key: getattr(shift, key) for key in fields}
+                ).on_conflict_do_nothing(index_elements=["office_id", "code"]).returning(Shift.id))
+                conflict = created is None
+            rows.append(dict(office_id=str(site), source_id=str(shift.id), code=shift.code,
+                             created_id=str(created) if created else None,
+                             reason="Kode sudah digunakan" if conflict else None))
+    if not payload.preview:
+        await log_audit(db, ctx, action="shift.copied", resource_type="shift",
+                        organization_id=org, after={"source_office_id": str(source.id), "rows": rows},
+                        request=request)
+    return rows
+
+
+COPY_FIELDS = ("organization_id", "name", "code", "start_time", "end_time", "crosses_midnight",
+               "break_duration_minutes", "inherit_grace", "grace_period_minutes", "status")
+
+
+def _unused_query(ctx, org):
+    ctx.assert_org_manage(org)
+    ctx.assert_read_only()
+    if not ctx.is_super_admin and not any(
+        g.name == "hr_admin" and (g.organization_id or ctx.organization_id) == org and not g.office_id
+        for g in ctx.grants
+    ):
+        raise ForbiddenError("Organization-wide management required")
+    return select(Shift, ShiftSiteReview).join(
+        ShiftSiteReview, ShiftSiteReview.record_id == Shift.id
+    ).where(ShiftSiteReview.kind == "unused", ShiftSiteReview.organization_id == org,
+            Shift.organization_id == org, Shift.office_id.is_(None))
+
+
+async def unused_templates(db, ctx, org):
+    rows = await db.execute(_unused_query(ctx, org).order_by(Shift.code))
+    return [dict(id=s.id, code=s.code, name=s.name, status=s.status,
+                 start_time=s.start_time, end_time=s.end_time) for s, _ in rows]
+
+
+async def resolve_unused(db, ctx, org, shift_id, office_id, request):
+    await tenant.require_active_organization(db, org)
+    await require_site(db, ctx, org, office_id, write=True)
+    row = (await db.execute(_unused_query(ctx, org).where(Shift.id == shift_id).with_for_update())).first()
+    if not row:
+        raise NotFoundError("Template tidak lagi menunggu peninjauan")
+    source, pending = row
+    shift = Shift(office_id=office_id, **{key: getattr(source, key) for key in COPY_FIELDS})
+    db.add(shift)
+    await db.delete(pending)
+    try:
+        await db.flush()
+    except IntegrityError as exc:
+        raise ConflictError("Shift code already exists in this office") from exc
+    await log_audit(db, ctx, action="shift.migration_resolved", resource_type="shift",
+                    resource_id=shift.id, organization_id=org, before={"legacy_id":str(shift_id)},
+                    after=snapshot(shift), request=request)
+    return shift

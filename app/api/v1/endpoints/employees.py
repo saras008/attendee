@@ -3,6 +3,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Query, Request, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.schemas.common import ServiceLine
 from app.api.v1.pagination import PaginationParams
 from app.core.database import get_db
 from app.models.entities import Office
@@ -42,7 +43,7 @@ async def list_employees(
     position_id: UUID | None = Query(default=None),
     office_id: UUID | None = Query(default=None),
     organization_id: UUID | None = Query(default=None),
-    service_line: str | None = Query(default=None, pattern="^(security|cleaning|manpower)$"),
+    service_line: ServiceLine | None = Query(default=None),
     has_account: bool | None = Query(default=None),
     bulk_candidate: bool = False,
     ctx: TenantContext = Depends(get_tenant_context),

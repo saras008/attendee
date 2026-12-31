@@ -85,7 +85,7 @@ async def save_pattern(db, ctx, office_id, shift_id, payload, request):
     office = await _office(db, ctx, office_id)
     await _lock(db, office_id)
     shift = await db.get(Shift, shift_id)
-    if shift is None or shift.organization_id != office.organization_id:
+    if shift is None or shift.office_id != office.id or shift.status != "active" or shift.organization_id != office.organization_id:
         raise ValidationError("Pilih shift dari organisasi lokasi ini.")
 
     zone = service._timezone(office)
@@ -227,7 +227,7 @@ async def _preview(db, office, week_start, patterns, week):
     ))}
     ready = {route.id for route in routes.values() if route.status == "active" and await service._route_snapshot(db, route)}
     shifts = {shift.id: shift for shift in await db.scalars(select(Shift).where(
-        Shift.id.in_([shift_id for shift_id, _, _, _ in patterns]), Shift.organization_id == office.organization_id,
+        Shift.id.in_([shift_id for shift_id, _, _, _ in patterns]), Shift.organization_id == office.organization_id, Shift.office_id == office.id,
     ))}
     targets, post_duties, leave = await _post_coverage(db, office, week_start, week_end)
     rows, proposed, days_without_shift = [], {}, []
@@ -348,7 +348,7 @@ async def weekly_summary(db, ctx, payload):
         db, ctx, office_id=office.id, duty_date=payload.week_start, date_to=payload.week_start + timedelta(days=6),
     )
     shifts = {shift.id: shift.name for shift in await db.scalars(select(Shift).where(
-        Shift.organization_id == office.organization_id,
+        Shift.organization_id == office.organization_id, Shift.office_id == office.id,
         Shift.id.in_({row["shift_id"] for row in rounds if row["shift_id"]}),
     ))}
     now = service._now()

@@ -40,3 +40,38 @@ it("requires validation for the selected organization before atomic import", asy
   expect(post.mock.lastCall?.[2]?.form?.get("atomic")).toBe("true");
   expect(onImported).toHaveBeenCalledWith(1);
 });
+
+it("requires explicit partial mode and keeps the recovery file available", async () => {
+  const post = vi.mocked(api.post);
+  post.mockImplementation(async path => ({
+    total_rows: 2, valid_rows: 1, invalid_rows: 1, errors: [], preview: [],
+    created: path.endsWith("/validate") ? 0 : 1,
+    retry_csv: path.endsWith("/validate") ? null : "employee_number\nERR",
+  }) as never);
+  render(<QueryClientProvider client={new QueryClient()}>
+    <EmployeeImportDialog organizations={[{ id:"one",name:"Org" }]} initialOrganization="one" onClose={vi.fn()} onImported={vi.fn()} />
+  </QueryClientProvider>);
+  fireEvent.change(screen.getByLabelText("File karyawan"), { target: { files: [new File(["csv"],"new.csv")] } });
+  fireEvent.click(screen.getByRole("button",{ name:"Validasi CSV" }));
+  const toggle = await screen.findByRole("checkbox");
+  expect(screen.queryByText("Impor 1 karyawan")).toBeNull();
+  fireEvent.click(toggle);
+  fireEvent.click(screen.getByText("Impor 1 karyawan"));
+  expect(await screen.findByText("Unduh CSV baris gagal (1)")).toBeVisible();
+  expect(post.mock.lastCall?.[2]?.form?.get("atomic")).toBe("false");
+});
+
+it("previews a changed date from Excel without enabling an overwrite", async () => {
+  vi.mocked(api.post).mockResolvedValue({
+    total_rows:1, valid_rows:0, invalid_rows:1, errors:[], created:0,
+    preview:[{row:2, employee_number:"K1", full_name:"Uji", service_line:"security", outcome:"conflict",
+      differences:["hire_date"],changes:{ hire_date:["2031-03-31","2031-04-01"] }}],
+  });
+  render(<QueryClientProvider client={new QueryClient()}>
+    <EmployeeImportDialog organizations={[{ id:"one",name:"Org" }]} initialOrganization="one" onClose={vi.fn()} onImported={vi.fn()} />
+  </QueryClientProvider>);
+  fireEvent.change(screen.getByLabelText("File karyawan"), {target:{files:[new File(["data"],"data.xlsx")]}});
+  fireEvent.click(screen.getByText("Validasi Excel"));
+  expect(await screen.findByText(/2031-03-31 → 2031-04-01/)).toBeVisible();
+  expect(screen.queryByRole("button", {name:/Impor \d+ karyawan/})).toBeNull();
+});

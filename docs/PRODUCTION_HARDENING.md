@@ -4,12 +4,11 @@ This is an operational checklist, not a claim of legal compliance, biometric acc
 certification. Have privacy/legal, security, and operations owners approve the items that apply to
 each deployment jurisdiction and workforce.
 
-The requested deployment context is Indonesia, with a 90-day retention target and no biometric
-validation report/dataset supplied. The 90-day cap is applied to attendance selfie/evidence artifacts.
-The same period is not yet enforced for biometric templates, GPS on attendance records/events, or
-audit history; do not mark `SELFIE_RETENTION_POLICY` approved or enable production biometrics until
-those data classes and any legal holds have an implemented, tested lifecycle. No Indonesian legal
-interpretation or compliance certification is made here.
+The deployment target is Indonesia. No authorized field dataset or independent
+biometric validation report has been supplied. Follow the [privacy and validation
+protocol](mobile-privacy-validation.md). Production biometrics remain disabled
+until a written release is reviewed, the privacy lifecycle is demonstrated and
+the independent evaluation is accepted.
 
 ## Authorization and tenant boundaries
 
@@ -18,17 +17,31 @@ interpretation or compliance certification is made here.
   office grants. An office admin without a matching grant is denied.
 - Office-scoped command roles use their explicit office grants in `TenantContext`; employee office
   membership is not substituted for those grants when explicit scope exists.
-- PostgreSQL row-level security is still **not implemented**. API authorization remains the primary
-  tenant boundary. Before enabling direct database access or untrusted reporting clients, design and
-  test RLS with a non-owner runtime database role, including authentication, migrations, bootstrap,
-  background jobs, super-admin access, and cross-organization grants. Do not treat application-set
-  session variables as protection from a compromised application database credential.
+- PostgreSQL enforces role-specific object permissions and RLS policies for scoped readers.
+  Runtime logins cannot administer the schema or bypass RLS. The API and worker still
+  process multiple organizations. Service policies allow the rows their duties require,
+  so tenant authorization in the API remains mandatory. A compromised service login
+  can expose data across tenants. Do not give runtime credentials to reporting clients.
+  Review the grant inventory and rerun the isolated role drill after every schema change.
 - Preserve regression tests for cross-organization access, office-grant boundaries, and combined-role
   behavior whenever authorization rules change.
 
 ## Biometric and privacy go/no-go
 
-`APP_ENV=production` always requires non-placeholder `SECRET_KEY` and `BOOTSTRAP_ADMIN_PASSWORD`.
+Production application settings require a dedicated `APP_PROCESS`. The API alone
+receives `SECRET_KEY` and shares a separate `DEVICE_WEB_BFF_KEY` with the private
+web backend. The migration job alone receives the bootstrap password and
+explicit administrator email. Worker and monitor identities must omit these
+credentials. Use separate PostgreSQL login passwords, an independent Redis
+password and a Base64-encoded 32-byte storage key for applicable services.
+The isolated dashboard staging profile has its own database, Redis, MFA
+origin and receipt slot. Never use its credentials in production.
+
+For the API, match `CORS_ORIGINS` to the canonical HTTPS `WEB_MFA_ORIGIN`
+without a path or trailing slash. Require MFA, device binding at login and
+refresh, rate limiting and a physical receipt standby. Provision the first
+administrator's passkey through the verified onboarding process before
+opening access. Production API documentation endpoints are disabled.
 
 Biometric-specific gates apply only when `BIOMETRIC_ENABLED=true`. Keeping it `false` lets production
 start without ONNX models or a calibration attestation, provided attendance uses the non-biometric
@@ -61,21 +74,19 @@ Before collecting or retaining real employee biometrics, record and approve:
 - Human review and a non-biometric attendance path for uncertain matches, failed capture, disability,
   or unavailable devices.
 
-The application does not provide legal review, a consent workflow, a DPIA, an alternative biometric
-path, or independent accuracy/PAD certification. The configured attendance-evidence retention is
+The privacy register records references to external employee decisions. It
+does not replace an approved notice, a DPIA, legal review or independent PAD
+and accuracy evaluation. The configured attendance-evidence retention is
 enforced only when the cleanup job below is scheduled and storage deletion succeeds.
 
 ## Secrets and evidence storage
 
 - Do not use the placeholders in `.env.example`. Inject production values from the deployment's secret
   manager; do not commit `.env`, print secrets to logs, or reuse keys across environments.
-- Compose requires database and Redis credentials and defaults API publishing to loopback. Its
-  built-in S3 credentials are local-development-only; the config generator rejects them in
-  production. For production, layer `docker-compose.prod.yml` on `docker-compose.yml`: it removes
-  all host ports for PostgreSQL, Redis, API, and web, terminates HTTPS at Caddy (`docker/caddy/Caddyfile`),
-  forces `APP_ENV=production`, Secure cookies, read-only app containers, and resource limits.
-  Follow `docs/PRODUCTION_DEPLOYMENT.md` for the manual first deployment. Set
-  `API_BIND_ADDRESS=0.0.0.0` only for an intentional, firewalled deployment.
+- Follow the [approved Compose sequence](PRODUCTION_DEPLOYMENT.md). The production
+  stack isolates runtime logins from admin and bootstrap credentials. Caddy publishes
+  the public web ports. PostgreSQL replication requires private peer-only connectivity
+  through the primary TLS overlay. Do not publish Redis or the application ports.
 - The local PostgreSQL and Redis host ports default to `15432` and `16379` to avoid common local
   service conflicts. Override them with `POSTGRES_HOST_PORT` and `REDIS_HOST_PORT` when needed;
   container-to-container connections continue to use ports `5432` and `6379`.
@@ -122,19 +133,16 @@ enforced only when the cleanup job below is scheduled and storage deletion succe
   Never commit this key. Losing it makes saved S3 credentials unreadable, so re-enter them after
   rotating it. Store the key in the secret manager, separate from the database backups.
 - `python -m app.jobs.run_cleanup` runs all retention jobs (evidence, GPS, audit, and biometric
-  templates when enabled) and writes `cleanup.json`. Compose provides a `cleanup` service that runs
+  templates even when biometric capture is disabled) and writes `cleanup.json`. Compose provides a `cleanup` service that runs
   it every 24h; the API surfaces its status and age in system health.
 - `GET /api/v1/health/metrics` exposes lightweight in-process request counters and latency. Logs are
   structured JSON with `X-Request-ID` propagation.
 - Backup automation and restore drill steps are in `docs/BACKUP_RESTORE_RUNBOOK.md`.
 - `python -m app.jobs.prune_attendance_evidence` processes up to 200 expired artifacts per run.
-  Configured organization selfie-retention days may shorten, but cannot extend, the 90-day global
-  evidence maximum. Schedule the cleanup command frequently enough for the expected evidence volume
-  and monitor its output/logs; failed object deletions must be investigated. This worker currently
-  expires attendance evidence only; it does not yet expire biometric templates or scrub GPS/audit
-  records. Do not claim a complete 90-day policy until those data classes have an approved lifecycle
-  and verified cleanup job. Apply a separate object-store lifecycle only if it matches the
-  application retention and legal-hold policy.
+  New attendance photos have a 61-day maximum and may expire sooner.
+  Monitor backlog, storage failures and preservation orders. Dedicated jobs
+  cover templates, scores, attendance GPS columns and selected audit records.
+  Verify other copies, backups, embedded metadata and holds independently.
 
 ## Database and evidence backups
 
@@ -156,3 +164,20 @@ those separately, encrypt backup copies before off-host transfer, restrict acces
 retention period, and test recovery of both database metadata and referenced evidence. For production,
 automate backups using the hosting platform's supported mechanism, monitor backup age/failure, and
 record RPO/RTO targets. A successful `pg_dump` is not a restore drill.
+
+## Release check for camera image processing
+
+Before release, run `bash scripts/scan_dependencies.sh` and retain results for the
+candidate. Also audit the dependency set installed in the Python 3.12 deployment
+image. A successful local Flutter analysis covers static checks only.
+
+As of 31 December 2026 UTC, the [Pillow advisory for CVE-2026-137940](https://github.com/advisories/GHSA-rr9w-vmjp-9cg9)
+lists no patched version. The app does not call ImageMath directly. Keep camera
+decoders restricted to JPEG, PNG and WebP before opening data, including resizes,
+watermarks and backup validation. Keep branding and direct-upload restrictions
+narrower where configured. Do not rely on filename extensions or MIME claims.
+Reject incomplete images and run `scripts/test-isolated.sh tests/test_camera_formats.py`
+after dependency changes. These controls reduce exposure. The package finding
+still blocks release. Do not suppress it. Once an upstream fixed version is
+available, update the dependency floor, rebuild and audit the exact image, then
+repeat the camera and evidence tests.

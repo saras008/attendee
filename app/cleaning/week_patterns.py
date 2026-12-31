@@ -43,9 +43,9 @@ async def options(db, ctx, office_id):
         CleaningArea.status == "active", CleaningArea.is_floor.is_(False),
     ).order_by(CleaningArea.name)))
     shifts = list(await db.scalars(select(Shift).where(
-        Shift.organization_id == office.organization_id, Shift.status == "active",
+        Shift.organization_id == office.organization_id, Shift.office_id == office.id, Shift.status == "active",
     ).order_by(Shift.name)))
-    employees = matrix._employee_scope(ctx, office, service_line="cleaning").subquery()
+    employees = matrix._employee_scope(ctx, office, service_line="cleaning").with_only_columns(Employee.id, Employee.manager_id).subquery()
     manager_ids = select(employees.c.manager_id).where(employees.c.manager_id.is_not(None))
     managers = list(await db.scalars(select(Employee).where(
         Employee.id.in_(manager_ids), Employee.organization_id == office.organization_id,
@@ -122,7 +122,7 @@ async def _preview(db, ctx, office, pattern, week_start):
     by_day = defaultdict(list)
     for rule in rules:
         by_day[rule.weekday].append(rule)
-    scope = matrix._employee_scope(ctx, office, service_line="cleaning").subquery()
+    scope = matrix._employee_scope(ctx, office, service_line="cleaning").with_only_columns(Employee.id, Employee.manager_id).subquery()
     managers = dict((await db.execute(select(scope.c.id, scope.c.manager_id))).all())
     result = []
     for weekdays, daily_rules in sorted(by_day.items()):

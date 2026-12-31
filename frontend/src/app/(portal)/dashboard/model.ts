@@ -45,14 +45,16 @@ export type Kpis = {
   hadir_vs_aktif: number | null;
 };
 export type SummaryAlert = {
+  oldest_at?: string | null;
   id: string;
   severity: "kritis" | "tinggi" | "sedang" | "informasi";
   title: string;
   detail: string | null;
   office_id: string | null;
   href: string | null;
-  target: "roster" | null;
-  roster_status: string | null;
+  target: "roster" | "shortfall" | null;
+  roster_status: RosterSelection | null;
+  shortfall_by_service?: Record<string, number>;
 };
 export type Summary = {
   generated_at: string;
@@ -66,7 +68,8 @@ export type Summary = {
   roster: Coverage;
   roster_rows: Array<{ employee_name: string; office_id: string; starts_at: string; ends_at: string; status: keyof Coverage; timezone: string }>;
   roster_pages: number;
-  comparison: Comparison;
+  roster_details_allowed: boolean;
+  comparison?: Comparison;
   organizations: Site[];
   sites: Site[];
   employment: Array<{ status: string; count: number }>;
@@ -85,35 +88,44 @@ export type Summary = {
 export type SectionPayload = Partial<Summary>;
 export type RosterStatusKey = Exclude<keyof Coverage, "rate">;
 
+export type RosterSelection = RosterStatusKey | "running" | "not_checked_in_overdue";
+
+const alertPriority = { kritis: 0, tinggi: 1, sedang: 2, informasi: 3 };
+
 export function mergeSummary(live?: SectionPayload, queue?: SectionPayload, trends?: SectionPayload, compactActivity = true): Summary | undefined {
-  if (!live?.generated_at || !live.roster || !queue || !trends?.comparison || !trends.attendance) return undefined;
+  if (!live?.generated_at || !live.roster) return undefined;
+  const comparisons = new Map(trends?.site_attendance?.map((site) => [site.id, site.comparison]));
   return {
     ...live, ...queue, ...trends,
     generated_at: live.generated_at,
-    snapshot_date: live.snapshot_date ?? trends.snapshot_date ?? "",
+    snapshot_date: live.snapshot_date ?? trends?.snapshot_date ?? "",
     snapshot_timezone: live.snapshot_timezone ?? DEFAULT_TIMEZONE,
-    period_start: trends.period_start ?? "",
-    previous_start: trends.previous_start ?? "",
+    period_start: trends?.period_start ?? "",
+    previous_start: trends?.previous_start ?? "",
     active_employees: live.active_employees ?? 0,
-    leave_pending: queue.leave_pending ?? null,
-    leave_queue: queue.leave_queue ?? [],
+    leave_pending: queue?.leave_pending ?? null,
+    leave_queue: queue?.leave_queue ?? [],
     organizations: live.organizations ?? [],
     roster: live.roster,
     roster_rows: live.roster_rows ?? [],
     roster_pages: live.roster_pages ?? 0,
-    comparison: trends.comparison,
+    roster_details_allowed: live.roster_details_allowed === true,
+    comparison: trends?.attendance ? trends.comparison : undefined,
     sites: live.sites ?? [],
     employment: live.employment ?? [],
-    attendance: trends.attendance,
+    attendance: trends?.attendance ?? [],
     site_attendance: (live.site_attendance ?? []).map((site) => ({
       ...site,
-      comparison: trends.site_attendance?.find((item) => item.id === site.id)?.comparison ?? site.comparison,
+      comparison: comparisons.get(site.id) ?? site.comparison,
     })),
-    recent_activity: compactActivity ? (queue.recent_activity ?? []).slice(0, 5) : (queue.recent_activity ?? []),
-    activity_pages: queue.activity_pages ?? 0,
+    recent_activity: compactActivity ? (queue?.recent_activity ?? []).slice(0, 5) : (queue?.recent_activity ?? []),
+    activity_pages: queue?.activity_pages ?? 0,
     running_shift: live.running_shift ?? null,
     kpis: live.kpis ?? null,
-    alerts: live.alerts ?? [],
+    alerts: [...(live.alerts ?? []), ...(queue?.alerts ?? [])]
+      .sort((a, b) => alertPriority[a.severity] - alertPriority[b.severity] ||
+        (a.oldest_at ? Date.parse(a.oldest_at) : Infinity) - (b.oldest_at ? Date.parse(b.oldest_at) : Infinity))
+      .slice(0, 20),
     has_unfinished_shifts: live.has_unfinished_shifts ?? false,
     is_historical: live.is_historical ?? false,
     final_day: live.final_day ?? null,
@@ -133,9 +145,9 @@ export const rosterLabels: Record<RosterStatusKey, string> = {
 export const leaveLabels: Record<string, string> = { annual: "Cuti tahunan", sick: "Sakit", permission: "Izin" };
 
 export const statuses = [
-  { key: "present", label: "Tepat waktu", color: "bg-emerald-600" },
-  { key: "late", label: "Terlambat", color: "bg-amber-600" },
-  { key: "pending_review", label: "Perlu ditinjau", color: "bg-sky-600" },
+  { key: "present", label: "Tepat waktu", color: "bg-[#187345]" },
+  { key: "late", label: "Terlambat", color: "bg-[#d99400]" },
+  { key: "pending_review", label: "Perlu ditinjau", color: "bg-[#155ba8]" },
 ] as const;
 
 export const rosterBadge: Partial<Record<RosterStatusKey, BadgeProps["variant"]>> = {

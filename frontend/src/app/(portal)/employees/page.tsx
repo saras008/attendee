@@ -1,5 +1,7 @@
 "use client";
 
+import { employmentLabels, saveIdentity } from "@/components/employees/identity";
+import { SERVICE_LINE_LABELS } from "@/lib/operational-copy";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Building2, Columns3, Ellipsis, MapPin, MapPinOff, Plus, Search, Upload, UserCheck, Users, X } from "lucide-react";
@@ -44,17 +46,11 @@ const employeeSchema = z.object({
   phone: z.string(),
   hire_date: z.string(),
   employment_type: z.enum(["full_time", "part_time", "contract", "intern"]),
-  employment_status: z.enum(["active", "onboarding", "on_leave", "terminated"]),
-  service_line: z.enum(["security", "cleaning", "manpower"]),
+  employment_status: z.enum(["active", "onboarding", "on_leave", "terminated", "draft", "suspended", "exiting", "archived"]),
+  service_line: z.enum(["security", "cleaning", "manpower", "driver"]),
   department_id: z.string().optional(),
   position_id: z.string().optional(),
 });
-
-const SERVICE_LINE_LABELS: Record<string, string> = {
-  security: "Security",
-  cleaning: "Cleaning",
-  manpower: "Manpower",
-};
 
 type EmployeeValues = z.infer<typeof employeeSchema>;
 
@@ -154,7 +150,8 @@ export default function EmployeesPage() {
   const createMutation = useMutation({
     mutationFn: (values: EmployeeValues) => {
       if (!effectiveOrgId) throw new Error("Organisasi wajib dipilih");
-      return api.post<Employee>(endpoints.employees.create, {
+      return saveIdentity(reviewed => api.post<Employee>(endpoints.employees.create, {
+        identity_reviewed: reviewed,
         ...values,
         email: values.email || undefined,
         phone: values.phone || undefined,
@@ -162,7 +159,7 @@ export default function EmployeesPage() {
         employment_type: values.employment_type || undefined,
         department_id: values.department_id || undefined,
         position_id: values.position_id || undefined,
-      }, { params: { organization_id: effectiveOrgId } });
+      }, { params: { organization_id: effectiveOrgId } }));
     },
     onSuccess: async (created) => {
       await queryClient.invalidateQueries({ queryKey: ["employees"] });
@@ -236,17 +233,15 @@ export default function EmployeesPage() {
       key: "status",
       header: "Status kerja",
       className: "whitespace-nowrap",
-      cell: (row) => row.status === "active" && row.employment_status === "onboarding"
-        ? <Badge variant="info">Onboarding</Badge>
-        : row.status === "active" && row.employment_status === "on_leave"
-          ? <Badge variant="warning">Cuti</Badge>
-          : <StatusBadge value={row.status} />,
+      cell: (row) => row.employment_status
+        ? <Badge variant={row.employment_status === "active" ? "success" : "warning"}>{employmentLabels[row.employment_status] ?? row.employment_status}</Badge>
+        : <StatusBadge value={row.status} />,
     },
     {
       key: "account",
       header: "Akun",
       className: "whitespace-nowrap",
-      cell: (row) => row.user_id ? <Badge variant="success">Terhubung</Badge> : (
+      cell: (row) => !isHrAdmin ? <span>Akses terbatas</span> : row.user_id ? <Badge variant="success">Terhubung</Badge> : (
         <div className="flex flex-wrap items-center gap-2">
           <Badge variant="warning">Belum ada akun</Badge>
           {accountAllowed && (
@@ -623,10 +618,7 @@ export default function EmployeesPage() {
             <label className="flex flex-col gap-1.5 text-sm font-medium text-slate-800">
               Status
               <Select {...form.register("employment_status")}>
-                <option value="active">Aktif</option>
-                <option value="onboarding">Onboarding</option>
-                <option value="on_leave">Cuti</option>
-                <option value="terminated">Berhenti</option>
+                {Object.entries(employmentLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
               </Select>
             </label>
 

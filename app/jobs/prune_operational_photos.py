@@ -6,10 +6,11 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import and_, or_, select, false
 
+from app.services.privacy_holds import held, lock_holds
 from app.core.config import get_settings
-from app.models.entities import CleaningActivity, PatrolScan
+from app.models.entities import CleaningActivity, PatrolScan, Organization, DriverTrip, DriverCorrection
 from app.services.audit_service import log_audit
 from app.services.media_references import lock_media_key, media_key_is_referenced
 from app.services.media_retention import operational_photo_policies
@@ -35,24 +36,36 @@ async def _delete_photo(db, *, backend, profile_id, key):
 
 
 async def prune_operational_photos(db, *, now=None, dry_run=False, limit=100):
+    await lock_holds(db)
     now = now or datetime.now(timezone.utc)
     policies = operational_photo_policies()
+    # Historical photos retain their original policy. New photos also have
+    # an organization cap, even if no category-specific limit is configured.
+    organizations = (await db.execute(select(
+        Organization.id, Organization.photo_policy_since, Organization.photo_policy))).all()
+
+    def expired(model, instant, days):
+        clauses = [instant <= now - timedelta(days=days)] if days else []
+        for org_id, since, config in organizations:
+            cutoff = now - timedelta(days=min(90, (config or {}).get("server_days", 90)))
+            if cutoff >= since:
+                clauses.append(and_(model.organization_id == org_id, instant >= since, instant <= cutoff))
+        return or_(false(), *clauses)
+
     results = {}
     for category, days in policies.items():
-        if days is None:
-            results[category] = {"enabled": False}
-            continue
-        cutoff = now - timedelta(days=days)
         if category == "patrol":
             query = select(PatrolScan).where(
-                PatrolScan.scanned_at <= cutoff, PatrolScan.photo_storage_key.is_not(None),
+                ~held(PatrolScan.organization_id, PatrolScan.employee_id),
+                expired(PatrolScan, PatrolScan.scanned_at, days), PatrolScan.photo_storage_key.is_not(None),
                 PatrolScan.photo_expired_at.is_(None),
             ).order_by(PatrolScan.scanned_at, PatrolScan.id)
         else:
             type_filter = (CleaningActivity.activity_type == "issue" if category == "issue"
                            else CleaningActivity.activity_type.in_(("photo", "checklist")))
             query = select(CleaningActivity).where(
-                type_filter, CleaningActivity.created_at <= cutoff,
+                ~held(CleaningActivity.organization_id, actor=CleaningActivity.actor_user_id),
+                type_filter, expired(CleaningActivity, CleaningActivity.created_at, days),
                 CleaningActivity.payload["photo"]["storage_key"].as_string().is_not(None),
                 CleaningActivity.payload["photo"]["expired_at"].as_string().is_(None),
             ).order_by(CleaningActivity.created_at, CleaningActivity.id)
@@ -94,8 +107,27 @@ async def prune_operational_photos(db, *, now=None, dry_run=False, limit=100):
                 counts[count_label] += int(not shared)
             except Exception:
                 counts["failed"] += 1
-                logger.exception("Operational photo retention failed", extra={"category": category, "record_id": str(row.id)})
+                logger.error("Operational photo retention failed", extra={"category": category, "record_id": str(row.id)})
         results[category] = counts
+    for category, model, photo, timestamp in (
+        ("driver_start", DriverTrip, DriverTrip.start_photo, DriverTrip.started_at),
+        ("driver_end", DriverTrip, DriverTrip.end_photo, DriverTrip.ended_at),
+        ("driver_correction", DriverCorrection, DriverCorrection.proof, DriverCorrection.submitted_at),
+    ):
+        query = select(model, DriverTrip.organization_id).select_from(model)
+        if model is DriverCorrection:
+            query = query.join(DriverTrip, DriverTrip.id == DriverCorrection.trip_id)
+        query = query.where(~held(DriverTrip.organization_id, DriverTrip.employee_id),
+                            photo.is_not(None), expired(DriverTrip, timestamp, None)).limit(limit)
+        if not dry_run:
+            query = query.with_for_update(skip_locked=True)
+        rows = (await db.execute(query)).all()
+        if not dry_run:
+            for item, org_id in rows:
+                setattr(item, photo.key, None)
+                await log_audit(db, None, action="media.photo_expired", resource_type=category,
+                                resource_id=item.id, organization_id=org_id, after={"category": category})
+        results[category] = {"enabled": True, "scanned": len(rows), count_label: len(rows)}
     await db.flush()
     return {"dry_run": dry_run, "categories": results, "failed": sum(row.get("failed", 0) for row in results.values())}
 

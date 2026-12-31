@@ -129,7 +129,7 @@ variables, production cookie settings, and standalone/Docker runtime notes.
 ## Tests, benchmarks, and migrations
 
 ```bash
-pytest -q
+scripts/test-isolated.sh
 python benchmarks/benchmark_biometrics.py
 python benchmarks/benchmark_attendance.py
 alembic upgrade head
@@ -141,8 +141,11 @@ npm run check          # lint + typecheck + Vitest + production build
 npm run test:e2e       # Playwright
 ```
 
-Point `pytest` at a dedicated test database; Docker Compose injects the live `DATABASE_URL`, so
-`docker compose run --rm api pytest` is not a safe default command. Point the attendance benchmark at a
+Use `scripts/test-isolated.sh tests/test_dashboard_isolation.py` for a focused run.
+It requires Docker, the local `postgis/postgis:16-3.5` image and a Python environment
+at `.venv/bin/python` or the absolute path specified by `PYTHON`. Destructive fixtures
+require a fresh database identity marker. Never run them through a live Compose service.
+See [dashboard staging and fixture safety](docs/dashboard-staging.md). Point the attendance benchmark at a
 disposable migrated database; its seed rows are rolled back.
 
 For production rollout gates, evidence retention, and backup/restore drills, follow

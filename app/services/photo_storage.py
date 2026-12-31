@@ -5,17 +5,14 @@ S3-compatible object storage). Stored metadata keeps the profile id so old
 objects remain readable after the active profile changes.
 """
 
-import base64
 import hashlib
-import io
 from pathlib import Path
 from uuid import UUID
 
-from PIL import Image
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
-from app.core.exceptions import ValidationError
+from app.services.photo_formats import decode_operational_photo
 from app.services.attendance_evidence_service import put_storage_bytes, signed_url_for
 from app.services.media_retention import operational_photo_is_expired
 from app.services.storage_profile_service import get_active_target, get_target_for_profile_id
@@ -25,26 +22,7 @@ from app.models.entities import CleaningActivity
 def decode_photo_base64(value: str | None) -> tuple[bytes, str] | None:
     if not value:
         return None
-    raw_b64 = value.split(",", 1)[1] if "," in value else value
-    try:
-        raw = base64.b64decode(raw_b64, validate=False)
-    except Exception as exc:
-        raise ValidationError("Invalid photo encoding") from exc
-    if len(raw) > 2 * 1024 * 1024:
-        raise ValidationError("Photo exceeds 2MB limit")
-    try:
-        with Image.open(io.BytesIO(raw)) as img:
-            img.verify()
-        with Image.open(io.BytesIO(raw)) as img:
-            fmt = (img.format or "JPEG").upper()
-            width, height = img.size
-    except Exception as exc:
-        raise ValidationError("Invalid photo image") from exc
-    if not 64 <= width <= 2048 or not 64 <= height <= 2048:
-        raise ValidationError("Photo dimensions must be between 64 and 2048 px")
-    if fmt not in {"JPEG", "JPG", "PNG", "WEBP"}:
-        raise ValidationError("Unsupported photo format")
-    return raw, f"image/{fmt.lower()}"
+    return decode_operational_photo(value)
 
 
 async def store_photo(

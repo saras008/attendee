@@ -1,3 +1,4 @@
+from app.core.config import get_settings
 from app.core.exceptions import ForbiddenError
 from app.permissions.context import (
     AUDITOR,
@@ -41,6 +42,10 @@ def report_permissions(ctx: TenantContext) -> dict[str, bool]:
     hr = internal and bool(ctx.roles & {SUPER_ADMIN, HR_ADMIN})
     return {
         "reports.read": internal,
+        "reports.photo_backup": hr and getattr(ctx.user, "id", None) in get_settings().backup_users,
+        "reports.photo_export": internal and not ctx.is_auditor and bool(
+            ctx.roles & {SUPER_ADMIN, HR_ADMIN, OFFICE_ADMIN, BUJP_ADMIN, SUPERVISOR}
+        ),
         "reports.export": can_read_rekap(ctx) and bool(ctx.is_client_viewer or ctx.roles & (REPORTS_READ_ROLES | {BUJP_ADMIN})),
         "reports.personal_detail": internal and bool(ctx.roles & (REPORTS_READ_ROLES | {BUJP_ADMIN, KORLAP})),
         "reports.payroll": hr,

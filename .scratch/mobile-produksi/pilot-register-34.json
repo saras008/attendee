@@ -1,0 +1,89 @@
+{
+  "organization": null,
+  "sites": [],
+  "owner": null,
+  "max_participants": null,
+  "observation_days": 14,
+  "open_sev1": null,
+  "open_sev2": null,
+  "evidence": {
+    "28_baseline": null,
+    "02_limited_activation": null,
+    "02_migration": null,
+    "08_session": null,
+    "20_access": null,
+    "25_staging": null,
+    "29_consent": null,
+    "29_retention": null,
+    "29_erasure": null,
+    "29_legal_hold": null,
+    "29_accuracy": null,
+    "29_liveness": null,
+    "29_alternative": null,
+    "03_offline": null,
+    "05_recovery": null,
+    "30_receipts": null,
+    "31_core": null,
+    "07_sos": null,
+    "36_roles": null,
+    "01_distribution": null,
+    "11_diagnostics": null,
+    "32_metrics": null,
+    "32_on_call": null,
+    "24_pilot_capacity": null,
+    "26_off_host_backups": null,
+    "26_restore": null,
+    "33_physical": null,
+    "37_rollback": null,
+    "deployment": null,
+    "contacts": null,
+    "fallback": null,
+    "independent_emergency_review": null,
+    "payroll_reconciliation": null,
+    "stop_conditions": null
+  },
+  "approvals": {
+    "engineering": {
+      "decision": null,
+      "reference": null,
+      "at": null,
+      "scope_sha256": null
+    },
+    "qa": {
+      "decision": null,
+      "reference": null,
+      "at": null,
+      "scope_sha256": null
+    },
+    "infrastructure": {
+      "decision": null,
+      "reference": null,
+      "at": null,
+      "scope_sha256": null
+    },
+    "security_privacy": {
+      "decision": null,
+      "reference": null,
+      "at": null,
+      "scope_sha256": null
+    },
+    "hr": {
+      "decision": null,
+      "reference": null,
+      "at": null,
+      "scope_sha256": null
+    },
+    "operations": {
+      "decision": null,
+      "reference": null,
+      "at": null,
+      "scope_sha256": null
+    },
+    "product": {
+      "decision": null,
+      "reference": null,
+      "at": null,
+      "scope_sha256": null
+    }
+  }
+}

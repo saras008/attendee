@@ -1,18 +1,25 @@
+import asyncio
 import base64
 import hashlib
 import logging
 from datetime import datetime, timedelta, timezone
+from functools import lru_cache
 from io import BytesIO
 from pathlib import Path
+from threading import Lock
 from typing import Any
+from urllib.parse import urlsplit
 from uuid import UUID
 
-from PIL import Image, ImageDraw, ImageFont
-from sqlalchemy import select
+from app.services.photo_formats import PHOTO_FORMATS
+from app.core.timezones import local_zone
+from PIL import ImageOps, Image, ImageDraw, ImageFont
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
-from app.core.exceptions import ForbiddenError, NotFoundError, ValidationError
+from app.backups.receipts import required
+from app.core.exceptions import StorageUnavailableError, ForbiddenError, NotFoundError, ValidationError
 from app.models.entities import (
     AttendanceEvent,
     AttendanceEvidenceArtifact,
@@ -22,6 +29,8 @@ from app.models.entities import (
     Office,
 )
 from app.permissions.context import TenantContext
+from app.services.privacy_holds import held, lock_holds
+from app.services.media_references import lock_media_key, media_key_is_referenced
 from app.services.audit_service import log_audit
 from app.services.media_object_keys import server_photo_key, site_date
 from app.services.storage_profile_service import (
@@ -44,24 +53,44 @@ def _decode_frame(frame: str) -> bytes:
     return base64.b64decode(frame, validate=False)
 
 
-def render_watermarked_selfie(*, frame_b64: str, watermark_lines: list[str]) -> bytes:
-    raw = _decode_frame(frame_b64)
-    with Image.open(BytesIO(raw)) as img:
-        image = img.convert("RGB")
-        draw = ImageDraw.Draw(image)
-        font = ImageFont.load_default()
-        padding = 8
-        line_h = 12
-        box_h = padding * 2 + line_h * len(watermark_lines)
+def render_watermarked_selfie(*, frame_b64: str, watermark_lines: list[str],
+                              organization_name: str = "", logo: str | None = None) -> bytes:
+    with Image.open(BytesIO(_decode_frame(frame_b64)), formats=PHOTO_FORMATS) as img:
+        image = ImageOps.exif_transpose(img).convert("RGB")
+        image.thumbnail((1920, 1920), Image.Resampling.LANCZOS)
+        image.info.clear()
+        draw = ImageDraw.Draw(image, "RGBA")
         width, height = image.size
-        box_top = max(0, height - box_h)
-        draw.rectangle([(0, box_top), (width, height)], fill=(0, 0, 0))
-        y = box_top + padding
-        for line in watermark_lines:
-            draw.text((padding, y), line[:120], fill=(255, 255, 255), font=font)
-            y += line_h
+        size = max(6, min(width // 28, height // 30))
+        pad = max(2, size // 2)
+        font = ImageFont.load_default(size=size)
+
+        def wrap(text):
+            line = ""
+            for char in " ".join(text.split()):
+                if line and font.getlength(line + char) > width - pad * 2:
+                    yield line
+                    line = ""
+                line += char
+            if line:
+                yield line
+
+        def block(lines, top):
+            rows = [row for line in lines for row in wrap(line)]
+            if not rows:
+                return
+            step = int(size * 1.35)
+            h = step * len(rows) + 2 * pad
+            y = 0 if top else height - h
+            x = max(0, width - max(font.getlength(r) for r in rows) - 2 * pad) if top else 0
+            draw.rectangle((x, y, width, y + h), fill=(0, 0, 0, 159))
+            for i, row in enumerate(rows):
+                draw.text((x + pad, y + pad + i * step), row, fill="white", font=font)
+
+        block([organization_name], True)
+        block(watermark_lines, False)
         out = BytesIO()
-        image.save(out, format="JPEG", quality=90)
+        image.save(out, format="JPEG", quality=85)
         return out.getvalue()
 
 
@@ -81,7 +110,20 @@ def _evidence_retention_days(organization: Organization, fallback_days: int) -> 
     return min(days, fallback_days)
 
 
+_client_lock = Lock()
+
+
+@lru_cache(maxsize=4)
+def _r2_upload_client(target: StorageTarget):
+    # boto3 client construction uses a shared session. Reuse its HTTP pool per profile.
+    with _client_lock:
+        return build_s3_client(target)
+
+
 def _put_storage(*, target: StorageTarget, storage_key: str, image_bytes: bytes, content_type: str) -> str:
+    verify = required(get_settings())
+    if verify and target.backend != "s3":
+        raise StorageUnavailableError("Penyimpanan bukti independen belum tersedia.")
     if target.backend == "local":
         path = _local_path(storage_key)
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -91,19 +133,24 @@ def _put_storage(*, target: StorageTarget, storage_key: str, image_bytes: bytes,
         bucket = target.bucket
         if not bucket:
             raise ValidationError("Nama bucket storage wajib diisi untuk backend s3")
-        client = build_s3_client(target)
-        try:
-            client.head_bucket(Bucket=bucket)
-        except Exception:
-            # Best-effort create for dev/S3-compatible stores (SeaweedFS/RustFS).
-            create_args = {"Bucket": bucket}
-            region = target.region
-            if region and region != "us-east-1":
-                create_args["CreateBucketConfiguration"] = {"LocationConstraint": region}
+        host = urlsplit(target.endpoint_url or "").hostname or ""
+        if host.endswith(".r2.cloudflarestorage.com"):
+            # R2 buckets are provisioned in advance. A PUT is sufficient.
+            client = _r2_upload_client(target)
+        else:
+            client = build_s3_client(target)
             try:
-                client.create_bucket(**create_args)
+                client.head_bucket(Bucket=bucket)
             except Exception:
-                pass
+                # Best-effort create for dev/S3-compatible stores (SeaweedFS/RustFS).
+                create_args = {"Bucket": bucket}
+                region = target.region
+                if region and region != "us-east-1":
+                    create_args["CreateBucketConfiguration"] = {"LocationConstraint": region}
+                try:
+                    client.create_bucket(**create_args)
+                except Exception:
+                    pass
         put_args = {
             "Bucket": bucket,
             "Key": storage_key,
@@ -111,7 +158,17 @@ def _put_storage(*, target: StorageTarget, storage_key: str, image_bytes: bytes,
             "ContentType": content_type,
         }
         # Some S3-compatible stores ignore/deny SSE header; make it optional by not forcing it.
-        client.put_object(**put_args)
+        try:
+            client.put_object(**put_args)
+            if verify:
+                body = client.get_object(Bucket=bucket, Key=storage_key)["Body"]
+                try:
+                    if body.read(len(image_bytes) + 1) != image_bytes:
+                        raise ValueError("integrity")
+                finally:
+                    body.close()
+        except Exception as exc:
+            raise StorageUnavailableError("Penyimpanan bukti belum terverifikasi.") from exc
         return "s3"
     raise ValidationError("Unsupported attendance evidence storage backend")
 
@@ -169,6 +226,7 @@ async def create_attendance_evidence(
     gps_accuracy_meters: float | None,
     captured_at: datetime,
     server_received_at: datetime,
+    proof_id: str | None = None,
 ) -> AttendanceEvidenceArtifact | None:
     settings = get_settings()
     if not settings.attendance_evidence_enabled or not frame_b64:
@@ -191,14 +249,28 @@ async def create_attendance_evidence(
         "employee_name": employee.full_name,
         "event_type": event_type,
     }
+    policy = getattr(organization, "photo_policy", None) or {}
+    retention_days = min(61, retention_days, policy.get("server_days", 90))
+    local = captured_at.astimezone(local_zone(office.timezone if office else organization.timezone))
+    proof_id = proof_id or str(attendance_event_id or attendance_record_id)
+    watermark.update(proof_id=proof_id, captured_at=local.isoformat())
+    gps = "GPS tidak tersedia"
+    if latitude is not None and longitude is not None:
+        gps = f"Lat {latitude:.6f} | Long {longitude:.6f}"
+        if policy.get("accuracy", True) and gps_accuracy_meters is not None:
+            gps += f" | ±{gps_accuracy_meters:.0f} m"
     lines = [
-        f"Server: {server_received_at.astimezone(timezone.utc).isoformat()}",
-        f"GPS: {latitude:.6f},{longitude:.6f} acc={gps_accuracy_meters}m" if latitude is not None and longitude is not None else "GPS: unavailable",
-        f"Office: {office.name if office else '-'}",
-        f"Employee: {employee.full_name}",
+        employee.full_name, office.name if office else "Lokasi penugasan tidak tersedia",
+        gps, local.strftime("%d-%m-%Y %H:%M:%S %Z"),
+        "ABSEN MASUK" if event_type == "check_in" else "ABSEN PULANG",
+        f"ID {proof_id}",
     ]
     try:
-        image_bytes = render_watermarked_selfie(frame_b64=frame_b64, watermark_lines=lines)
+        image_bytes = await asyncio.to_thread(
+            render_watermarked_selfie,
+            frame_b64=frame_b64, watermark_lines=lines,
+            logo=policy.get("logo"), organization_name=organization.name if policy.get("organization", True) else "",
+        )
     except (ValueError, OSError, Image.DecompressionBombError) as exc:
         raise ValidationError("Bukti swafoto tidak valid.", code="attendance_invalid_selfie") from exc
     sha = hashlib.sha256(image_bytes).hexdigest()
@@ -210,7 +282,10 @@ async def create_attendance_evidence(
         identity=(str(employee.id), artifact_type, suffix),
     )
     target = await get_active_target(db)
-    backend = _put_storage(target=target, storage_key=storage_key, image_bytes=image_bytes, content_type="image/jpeg")
+    backend = await asyncio.to_thread(
+        _put_storage, target=target, storage_key=storage_key, image_bytes=image_bytes,
+        content_type="image/jpeg",
+    )
 
     artifact = AttendanceEvidenceArtifact(
         organization_id=organization_id,
@@ -351,25 +426,47 @@ async def resolve_evidence_access(
 
 async def prune_expired_evidence(db: AsyncSession, *, limit: int = 200) -> dict[str, int]:
     now = _now()
+    await lock_holds(db)
+    protected = held(AttendanceEvidenceArtifact.organization_id, AttendanceEvidenceArtifact.employee_id)
+    expired = AttendanceEvidenceArtifact.retention_expires_at <= now
+    retained = await db.scalar(select(func.count(AttendanceEvidenceArtifact.id)).where(expired, protected))
     artifacts = list((await db.scalars(
         select(AttendanceEvidenceArtifact)
-        .where(AttendanceEvidenceArtifact.retention_expires_at.is_not(None), AttendanceEvidenceArtifact.retention_expires_at <= now)
+        .where(expired, ~protected)
         .order_by(AttendanceEvidenceArtifact.retention_expires_at.asc())
-        .limit(limit)
+        .limit(limit).with_for_update(skip_locked=True)
     )).all())
-    deleted = 0
+    deleted = failed = shared = 0
     for artifact in artifacts:
-        try:
-            target = await get_target_for_profile_id(db, artifact.storage_profile_id)
-            _delete_storage(target, artifact)
-        except Exception:
-            logger.exception(
-                "Could not delete expired attendance evidence",
-                extra={"artifact_id": str(artifact.id), "storage_backend": artifact.storage_backend},
-            )
-            continue
+        key = artifact.storage_key
+        await lock_media_key(db, key)
+        if await media_key_is_referenced(db, key, exclude_artifact_id=artifact.id):
+            shared += 1
+        else:
+            try:
+                target = await get_target_for_profile_id(db, artifact.storage_profile_id)
+                if target.backend != artifact.storage_backend or target.backend not in ("local", "s3"):
+                    raise ValueError("Invalid storage backend")
+                if target.backend == "s3" and not target.bucket:
+                    raise ValueError("Missing bucket")
+                if target.backend == "local":
+                    root = Path(get_settings().attendance_evidence_local_dir).resolve()
+                    path = _local_path(key).resolve()
+                    if not path.is_relative_to(root) or path == root:
+                        raise ValueError("Invalid evidence path")
+                if artifact.artifact_type in ("clock_in_selfie", "clock_out_selfie"):
+                    from app.phase6.photos.storage import remove
+                    await asyncio.to_thread(remove, target, key + ".preview.jpg")
+                await asyncio.to_thread(_delete_storage, target, artifact)
+            except Exception:
+                failed += 1
+                logger.error("Evidence cleanup failed", extra={"artifact_id": str(artifact.id)})
+                await log_audit(db, None, action="media.cleanup_failed", resource_type="attendance_evidence",
+                                resource_id=artifact.id, organization_id=artifact.organization_id)
+                continue
+        await log_audit(db, None, action="media.photo_expired", resource_type="attendance_evidence",
+                        resource_id=artifact.id, organization_id=artifact.organization_id)
         await db.delete(artifact)
-        deleted += 1
-    if deleted:
         await db.flush()
-    return {"scanned": len(artifacts), "deleted": deleted}
+        deleted += 1
+    return {"held": retained, "scanned": len(artifacts), "deleted": deleted, "failed": failed, "shared": shared}

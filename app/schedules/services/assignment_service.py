@@ -138,19 +138,29 @@ async def create_shift_assignment(
         raise ValidationError("Inactive employee cannot be assigned")
     _validate_dates(payload.effective_from, payload.effective_until)
 
+    from app.schedules.services.shift_service import require_site
+    ctx.assert_org_manage(employee.organization_id)
+    await require_site(db, ctx, employee.organization_id, payload.office_id, write=True)
+    await db.refresh(employee, with_for_update=True)
     shift = await repositories.get_shift(db, payload.shift_id)
     if not shift:
         raise NotFoundError("Shift not found")
+    await db.refresh(shift, with_for_update={"read": True})
     ctx.assert_org_access(shift.organization_id)
     if shift.organization_id != employee.organization_id:
         raise ValidationError("Shift belongs to a different organization")
 
+    if (shift.office_id != payload.office_id or shift.status != "active"
+            or payload.office_id not in await tenant.employee_office_ids(db, employee.id)
+            or not ctx.can_manage_office(employee.organization_id, payload.office_id)):
+        raise ValidationError("Pilih template aktif di lokasi penempatan karyawan")
     if await repositories.find_overlapping_shift_assignment(
         db, employee.id, payload.effective_from, payload.effective_until
     ):
         raise ConflictError("Employee already has a shift for this date range")
 
     assignment = EmployeeShiftAssignment(
+        office_id=payload.office_id,
         organization_id=employee.organization_id,
         employee_id=employee.id,
         shift_id=shift.id,

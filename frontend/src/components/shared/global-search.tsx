@@ -43,7 +43,7 @@ export function GlobalSearch() {
       <button
         type="button"
         onClick={() => setOpen(true)}
-        className="hidden h-9 w-full max-w-xs items-center gap-2 rounded-md border bg-background px-3 text-sm text-muted-foreground hover:bg-accent sm:flex"
+        className="hidden h-9 w-full max-w-xs items-center gap-2 rounded-[3px] border border-line bg-white px-3 text-[13px] text-ops-muted shadow-none transition-colors hover:border-[#b9c3b8] hover:text-ink sm:flex"
         aria-label="Buka pencarian"
       >
         <Search className="size-4" /> Cari halaman atau data…

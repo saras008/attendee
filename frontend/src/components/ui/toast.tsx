@@ -78,7 +78,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
               </div>
               <button
                 type="button"
-                aria-label="Dismiss notification"
+                aria-label="Dismiss notification" data-tooltip="Tutup notifikasi"
                 onClick={() => dismiss(item.id)}
                 className="rounded-md p-1 text-muted-foreground hover:bg-muted"
               >

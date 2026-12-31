@@ -12,6 +12,7 @@ from app.models.entities import (
     AttendanceRecord,
     AttendanceSession,
     BkoAssignment,
+    DriverTransfer,
     Employee,
     EmployeeOffice,
     Office,
@@ -97,6 +98,13 @@ async def resolve_check_in_assignment(
     if office_ids and requested_office not in office_ids:
         raise ConflictError("Gunakan lokasi penugasan shift yang berlaku.")
     selected = requested_office or await primary_office_id(db, employee_id)
+    if not requested_office and not shifts and await db.scalar(select(Employee.id).where(
+            Employee.id == employee_id, Employee.organization_id == ctx.organization_id,
+            Employee.service_line == "driver")):
+        from app.driver.placements import resolve
+        placement, allowed = await resolve(db, ctx.organization_id, employee_id, workday)
+        if placement and selected not in {c.office_id for c, _ in allowed.values()}:
+            selected = min((c.office_id for c, _ in allowed.values()), key=str)
     duty = await resolve_duty(db, ctx.organization_id, employee_id, selected, now, for_update=for_update)
     await require_accessible_office(db, ctx, employee_id, selected, duty_id=duty.id if duty else None)
     return selected, duty
@@ -187,10 +195,9 @@ async def get_open_record(
             AttendanceRecord.organization_id == organization_id,
             AttendanceRecord.employee_id == employee_id,
             AttendanceRecord.actual_check_in.is_not(None),
-            AttendanceRecord.actual_check_out.is_(None),
             AttendanceRecord.attendance_status != "rejected",
         )
-        .order_by(AttendanceRecord.attendance_date.desc())
+        .order_by(AttendanceRecord.actual_check_in.desc(), AttendanceRecord.received_at.desc())
         .limit(1)
     )
     if on_date is not None:
@@ -201,7 +208,9 @@ async def get_open_record(
         )
     if for_update:
         stmt = stmt.with_for_update()
-    return await db.scalar(stmt)
+    # A completed newer shift must not expose an older missing checkout again.
+    latest = await db.scalar(stmt)
+    return latest if latest and latest.actual_check_out is None else None
 
 
 async def get_record(
@@ -212,10 +221,14 @@ async def get_record(
         AttendanceRecord.organization_id == ctx.organization_id,
     )
     if for_update:
-        stmt = stmt.with_for_update()
+        # A concurrent reviewer may have committed while this session held a cached pending row.
+        stmt = stmt.with_for_update().execution_options(populate_existing=True)
     record = await db.scalar(stmt)
     if record is None:
         raise NotFoundError("Attendance record not found")
+    if (AUDITOR in ctx.roles and record.employee_id != ctx.employee_id
+            and not ctx.can_read_report_office(record.organization_id, record.office_id)):
+        raise ForbiddenError("Attendance site is outside your scope")
     if record.employee_id != ctx.employee_id and not can_read_all(ctx):
         if not ctx.can_access_office(record.organization_id, record.office_id):
             raise ForbiddenError("Attendance site is outside your scope")
@@ -268,6 +281,23 @@ async def add_exception(
     return item
 
 
+def record_service_filter(service_line):
+    """Prefer the immutable entry, including for employees transferred since then."""
+    if not service_line:
+        return True
+    transferred_later = select(DriverTransfer.employee_id).where(
+        DriverTransfer.employee_id == AttendanceRecord.employee_id,
+        DriverTransfer.organization_id == AttendanceRecord.organization_id,
+        DriverTransfer.applied_at > AttendanceRecord.occurred_at,
+    ).exists()
+    current = select(Employee.service_line).where(
+        Employee.id == AttendanceRecord.employee_id,
+        Employee.organization_id == AttendanceRecord.organization_id,
+    ).correlate(AttendanceRecord).scalar_subquery()
+    return func.coalesce(AttendanceRecord.service_line_at_entry,
+                         case((transferred_later, "manpower"), else_=current)) == service_line
+
+
 async def list_records(
     db: AsyncSession,
     ctx: TenantContext,
@@ -288,9 +318,16 @@ async def list_records(
     exception_code: str | None = None,
     duration_exception: str | None = None,
     primary_only: bool = False,
+    page_by_employee: bool = False,
+    sort_by: str = "attendance_date",
+    sort_order: str = "desc",
+    rejected_activity: bool = False,
     search: str | None = None,
     shift_search: str | None = None,
 ) -> tuple[list[AttendanceRecord], int]:
+    local_auditor = AUDITOR in ctx.roles and not ctx.organization_wide_reports
+    if local_auditor and office_id and not own_only and office_id not in ctx.report_office_ids:
+        raise ForbiddenError("Attendance site is outside your scope")
     office = await db.get(Office, office_id) if office_id and not own_only else None
     target_org = (organization_id or (office.organization_id if office else None)
                   or ctx.organization_id)
@@ -330,6 +367,11 @@ async def list_records(
             pass
         else:
             stmt = stmt.where(AttendanceRecord.employee_id.in_(scope))
+    if local_auditor and not own_only:
+        stmt = stmt.where(or_(
+            AttendanceRecord.employee_id == ctx.employee_id,
+            AttendanceRecord.office_id.in_(ctx.report_office_ids),
+        ))
     if not own_only and not can_read_all(ctx):
         offices = ctx.office_ids or ctx.employee_office_ids
         stmt = stmt.where(or_(AttendanceRecord.employee_id == ctx.employee_id,
@@ -341,14 +383,31 @@ async def list_records(
             ))
     if office_id:
         stmt = stmt.where(AttendanceRecord.office_id == office_id)
-    if service_line or search:
+    if search or sort_by == "employee_name":
         stmt = stmt.join(Employee, Employee.id == AttendanceRecord.employee_id)
     if service_line:
-        stmt = stmt.where(Employee.service_line == service_line)
-    if date_from and not missing_checkout:
-        stmt = stmt.where(AttendanceRecord.attendance_date >= date_from)
-    if date_to and not missing_checkout:
-        stmt = stmt.where(AttendanceRecord.attendance_date <= date_to)
+        stmt = stmt.where(record_service_filter(service_line))
+    if rejected_activity:
+        # Failed events can belong to an otherwise accepted attendance record.
+        from sqlalchemy import Date, cast
+        events = select(AttendanceEvent.id).select_from(AttendanceEvent).join(Office, Office.id == AttendanceRecord.office_id).where(
+            AttendanceEvent.attendance_record_id == AttendanceRecord.id,
+            AttendanceEvent.organization_id == AttendanceRecord.organization_id,
+            AttendanceEvent.employee_id == AttendanceRecord.employee_id,
+            AttendanceEvent.rejection_reason.is_not(None),
+            AttendanceEvent.event_timestamp <= func.now(),
+        ).correlate(AttendanceRecord)
+        local_day = cast(func.timezone(Office.timezone, AttendanceEvent.event_timestamp), Date)
+        if date_from:
+            events = events.where(local_day >= date_from)
+        if date_to:
+            events = events.where(local_day <= date_to)
+        stmt = stmt.where(events.exists())
+    elif not missing_checkout:
+        if date_from:
+            stmt = stmt.where(AttendanceRecord.attendance_date >= date_from)
+        if date_to:
+            stmt = stmt.where(AttendanceRecord.attendance_date <= date_to)
     if exception_code:
         stmt = stmt.where(select(AttendanceException.id).where(
             AttendanceException.attendance_record_id == AttendanceRecord.id,
@@ -414,7 +473,28 @@ async def list_records(
             AttendanceRecord.actual_check_out.is_(None),
             AttendanceRecord.attendance_status.notin_(["rejected", "cancelled"]),
         )
-    stmt = stmt.order_by(AttendanceRecord.attendance_date.desc(), AttendanceRecord.received_at.desc(), AttendanceRecord.id.desc())
+    if page_by_employee:
+        # Page the authorized people, never split duties of the same person across pages.
+        people = stmt.with_only_columns(AttendanceRecord.employee_id).distinct().order_by(
+            AttendanceRecord.employee_id
+        )
+        ids, total = await paginate(db, people, page, page_size)
+        if not ids:
+            return [], total
+        rows = await db.scalars(stmt.where(AttendanceRecord.employee_id.in_(ids)).order_by(
+            AttendanceRecord.employee_id, AttendanceRecord.attendance_date,
+            AttendanceRecord.occurred_at, AttendanceRecord.id,
+        ))
+        return list(rows), total
+    column = {
+        "attendance_date": AttendanceRecord.attendance_date,
+        "employee_name": Employee.full_name,
+        "actual_check_in": AttendanceRecord.actual_check_in,
+        "actual_check_out": AttendanceRecord.actual_check_out,
+        "actual_work_minutes": AttendanceRecord.actual_work_minutes,
+    }[sort_by]
+    order = column.asc() if sort_order == "asc" else column.desc()
+    stmt = stmt.order_by(order.nulls_last(), AttendanceRecord.received_at.desc(), AttendanceRecord.id.desc())
     return await paginate(db, stmt, page, page_size)
 
 

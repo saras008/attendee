@@ -51,11 +51,15 @@ async def create_request(
 async def list_requests(
     status: str | None = Query(default=None, pattern="^(pending|approved|rejected|cancelled)$"),
     employee_id: UUID | None = Query(default=None),
+    offset: int = Query(0, ge=0),
+    limit: int = Query(200, ge=1, le=200),
     review_stage: Literal["supervisor", "hr"] | None = None,
     ctx: TenantContext = Depends(get_tenant_context),
     db: AsyncSession = Depends(get_db),
 ):
-    leaves = await service.list_requests(db, ctx, status=status, employee_id=employee_id, review_stage=review_stage)
+    leaves = await service.list_requests(
+        db, ctx, status=status, employee_id=employee_id, review_stage=review_stage, offset=offset, limit=limit,
+    )
     return await service.request_responses(db, ctx, leaves)
 
 

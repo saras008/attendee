@@ -83,6 +83,7 @@ export function EntitySelect({
     },
     enabled: open && Boolean(endpoint && mapItem),
     staleTime: 30_000,
+    retry: false,
   });
 
   const options = useMemo(() => {
@@ -126,7 +127,7 @@ export function EntitySelect({
             type="button"
             variant="ghost"
             size="icon"
-            aria-label={`Clear ${ariaLabel}`}
+            data-tooltip="Hapus pilihan" aria-label={`Clear ${ariaLabel}`}
             onClick={() => {
               onChange("");
               setSearch("");
@@ -150,6 +151,11 @@ export function EntitySelect({
             {query.isPending && endpoint ? (
               <div className="flex items-center gap-2 px-2 py-3 text-sm text-muted-foreground">
                 <LoaderCircle className="size-4 animate-spin" /> Loading…
+              </div>
+            ) : query.isError && endpoint ? (
+              <div role="alert" className="space-y-2 p-2 text-sm">
+                <p>Daftar gagal dimuat.</p>
+                <Button type="button" variant="outline" disabled={query.isFetching} onClick={() => void query.refetch()}>Coba lagi</Button>
               </div>
             ) : options.length ? (
               options.map((option) => {

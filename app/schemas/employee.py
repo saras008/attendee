@@ -3,7 +3,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, EmailStr, Field
 
-from app.schemas.common import ORMModel, StatusUpdate
+from app.schemas.common import ServiceLine, ORMModel, StatusUpdate
 
 
 class EmployeeBase(BaseModel):
@@ -16,20 +16,24 @@ class EmployeeBase(BaseModel):
     hire_date: date | None = None
     employment_type: str = Field(default="full_time", pattern="^(full_time|part_time|contract|intern)$")
     employment_status: str = Field(
-        default="active", pattern="^(active|onboarding|on_leave|terminated)$"
+        default="active", pattern="^(active|onboarding|on_leave|terminated|draft|suspended|exiting|archived)$"
     )
-    service_line: str | None = Field(default=None, pattern="^(security|cleaning|manpower)$")
+    service_line: ServiceLine | None = None
     department_id: UUID | None = None
     position_id: UUID | None = None
     manager_id: UUID | None = None
 
 
 class EmployeeCreate(EmployeeBase):
+    identity_reviewed: bool = Field(default=False, strict=True)
     office_ids: list[UUID] = Field(default_factory=list)
     primary_office_id: UUID | None = None
 
 
 class EmployeeUpdate(BaseModel):
+    employee_number: str | None = None
+    identity_reviewed: bool = Field(default=False, strict=True)
+    expected_updated_at: datetime | None = None
     full_name: str | None = Field(default=None, min_length=1, max_length=150)
     email: EmailStr | None = None
     phone: str | None = Field(default=None, max_length=50)
@@ -40,7 +44,7 @@ class EmployeeUpdate(BaseModel):
         default=None, pattern="^(full_time|part_time|contract|intern)$"
     )
     employment_status: str | None = Field(
-        default=None, pattern="^(active|onboarding|on_leave|terminated)$"
+        default=None, pattern="^(active|onboarding|on_leave|terminated|draft|suspended|exiting|archived)$"
     )
     service_line: str | None = Field(
         default=None, pattern="^(security|cleaning|manpower)$"
@@ -51,7 +55,7 @@ class EmployeeUpdate(BaseModel):
 
 
 class EmployeeStatusUpdate(StatusUpdate):
-    employment_status: str | None = Field(default=None, pattern="^(active|onboarding|on_leave|terminated)$")
+    employment_status: str | None = Field(default=None, pattern="^(active|onboarding|on_leave|terminated|draft|suspended|exiting|archived)$")
 
 
 class EmployeeOfficeAssign(BaseModel):
@@ -95,7 +99,18 @@ class EmployeeResponse(ORMModel):
     deleted_at: datetime | None
 
 
+class EmploymentEntry(ORMModel):
+    period: int
+    employment_status: str
+    hire_date: date | None
+    effective_at: datetime
+    source: str
+
+
 class EmployeeDetailResponse(EmployeeResponse):
+    employment_history: list[EmploymentEntry] = Field(default_factory=list)
+    readiness: str | None = None
+    account_status: str | None = None
     offices: list[EmployeeOfficeResponse] = Field(default_factory=list)
     department_name: str | None = None
     position_name: str | None = None

@@ -13,6 +13,9 @@ const loginSchema = z.object({
   email: z.email(),
   password: z.string().min(1).max(128),
   onboarding_code: z.string().max(128).optional(),
+  otp: z.string().regex(/^[0-9]{6}$/).optional(),
+  recovery_code: z.string().min(16).max(128).optional(),
+  use_totp: z.boolean().optional(),
   proof: z.object({ challenge_id: z.uuid(), credential: z.record(z.string(), z.unknown()) }).optional(),
 });
 
@@ -32,7 +35,7 @@ export async function POST(request: NextRequest) {
         Accept: "application/json",
         ...(process.env.DEVICE_WEB_BFF_KEY ? { "X-Device-BFF-Key": process.env.DEVICE_WEB_BFF_KEY } : {}),
       },
-      body: JSON.stringify({ ...payload, device_id: deviceId, device_platform: "web", device_label: "Browser web" }),
+      body: JSON.stringify({ ...payload, web_origin: request.headers.get("origin"), device_id: deviceId, device_platform: "web", device_label: "Browser web" }),
       cache: "no-store",
     });
     if (!tokenResponse.ok) {
@@ -43,9 +46,9 @@ export async function POST(request: NextRequest) {
       );
     }
     const result = await tokenResponse.json();
-    if (["onboarding", "registered", "register", "authenticate"].includes(result.action)) {
-      const { action, challenge_id, options } = result;
-      const response = NextResponse.json({ action, challenge_id, options },
+    if (["onboarding", "linked", "registered", "totp", "recovered", "register", "authenticate"].includes(result.action)) {
+      const { action, challenge_id, options, allow_totp, setup_key, recovery_codes, ticket } = result;
+      const response = NextResponse.json({ action, challenge_id, options, allow_totp, setup_key, recovery_codes, ticket },
         { status: 202, headers: { "Cache-Control": "no-store" } });
       setDeviceCookie(response, deviceId);
       return response;

@@ -69,3 +69,34 @@ def test_auditor_cannot_update_organization(client, seed):
         f"/api/v1/organizations/{seed['org'].id}", headers=headers, json={"name": "Nope"}
     )
     assert response.status_code == 403
+
+
+def test_bootstrap_owner_and_archived_organizations(seed):
+    import asyncio
+    from datetime import datetime, timezone
+
+    from sqlalchemy import text
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+    from app.bootstrap import bootstrap_organization
+    from app.models.entities import Organization
+    from tests.conftest import engine
+
+    async def check():
+        async with AsyncSession(engine) as db:
+            await db.execute(text("CREATE TEMP TABLE organizations (LIKE public.organizations INCLUDING ALL) ON COMMIT DROP"))
+            owner = await bootstrap_organization(db)
+            assert (owner.code, owner.name) == ("GRM", "Griya Resik Mandiri")
+            assert (await bootstrap_organization(db)).id == owner.id
+            legacy = Organization(code="DEFAULT", name="Default Organization",
+                                  created_at=datetime(2020, 1, 1, tzinfo=timezone.utc))
+            db.add(legacy)
+            await db.flush()
+            assert (await bootstrap_organization(db)).id == owner.id
+            legacy.deleted_at = datetime.now(timezone.utc)
+            owner.status = "inactive"
+            await db.flush()
+            assert await bootstrap_organization(db) is None
+            assert await db.scalar(text("SELECT count(*) FROM organizations")) == 2
+
+    asyncio.run(check())

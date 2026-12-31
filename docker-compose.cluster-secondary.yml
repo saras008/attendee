@@ -1,0 +1,21 @@
+services:
+  preflight:
+    environment:
+      EXPECTED_NODE: secondary
+  postgres:
+    command: [replica]
+    environment:
+      ATTENDANCE_REPLICA_PASSWORD: ${ATTENDANCE_REPLICA_PASSWORD:?}
+      PGDATA: /var/lib/postgresql/data/replica
+    healthcheck:
+      test: [CMD, sh, /opt/receipt.sh, healthy]
+      interval: 10s
+      timeout: 6s
+      start_period: 5m
+      retries: 12
+  api:
+    environment:
+      DATABASE_URL: postgresql+asyncpg://attendance_api:${ATTENDANCE_API_PASSWORD:?}@${PRIMARY_BIND_IP:?}:5432/attendance
+      REDIS_URL: rediss://:${REDIS_PASSWORD:?}@${PRIMARY_BIND_IP:?}:6379/0
+  web:
+    ports: ["${REPLICA_BIND_IP:?}:3000:3000"]

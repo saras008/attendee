@@ -63,7 +63,7 @@ def evaluate(evidence, message, key, settings):
     artifacts = {s.strip() for s in settings.apk_artifact_sha256.split(",") if s.strip()}
     if not signers or not artifacts:
         unknown.append("release_pins_missing")
-    if report.package != attestation.PACKAGE:
+    if report.package != attestation.expected_package(settings.app_env):
         high.append("package_mismatch")
     if report.version < settings.apk_min_version_code:
         high.append("outdated_release")
@@ -120,6 +120,9 @@ async def assess(db, user, operation, evidence, message, key):
         if "trust_data_unavailable" in result.reasons:
             raise HTTPException(503, "apk_verifier_unavailable")
         raise HTTPException(403, "apk_verification_required")
+    if settings.apk_security_mode == "enforce" and result.verdict in {"low","review"}:
+        return Signals.model_validate_json(evidence.signals).version
+    return None
 
 
 async def expire_events(db):

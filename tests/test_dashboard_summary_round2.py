@@ -14,9 +14,9 @@ from tests.test_dashboard_summary_round1 import (
 )
 
 
-def _add_shift(org_id, start, end, code=None, grace=0):
+def _add_shift(org_id, office, start, end, code=None, grace=0):
     shift = Shift(
-        organization_id=org_id, name="Round2 shift", code=code or "R2-" + uuid.uuid4().hex[:6],
+        office_id=office["id"], organization_id=org_id, name="Round2 shift", code=code or "R2-" + uuid.uuid4().hex[:6],
         start_time=start.time(), end_time=end.time(), grace_period_minutes=grace,
     )
     async def run():
@@ -88,8 +88,8 @@ def test_overlapping_shifts_and_destination_targets_count_each_slot_once(client,
     now = datetime.now(JAKARTA)
     start, end = now - timedelta(hours=1), now + timedelta(hours=2)
     day = now.date()
-    shift_a = _add_shift(org_id, start, end)
-    shift_b = _add_shift(org_id, start, end)
+    shift_a = _add_shift(org_id, office, start, end)
+    shift_b = _add_shift(org_id, office, start, end)
     post_a, post_b, post_vacant = [_post(client, headers, office) for _ in range(3)]
     employees = [_create_employee(client, headers, org_id) for _ in range(3)]
     for employee in employees:
@@ -152,6 +152,8 @@ def test_pending_review_and_rejected_activity_alerts(client, seed):
     data = client.get(URL, headers=headers, params={"office_id": office["id"]}).json()
     shortfall = next(alert for alert in data["alerts"] if alert["id"].startswith("shortfall-"))
     assert "menunggu tinjauan (belum terisi, bukan alpa)" in shortfall["detail"]
+    queue = client.get(URL, headers=headers, params={"office_id": office["id"], "sections": "queue"}).json()
+    assert queue["alerts"] == [alert for alert in data["alerts"] if alert["id"] == "rejected-activity"]
     assert any(alert["id"] == "rejected-activity" and alert["severity"] == "sedang" for alert in data["alerts"])
 
 
@@ -162,7 +164,7 @@ def test_grace_period_defers_check_in_alert(client, seed):
     now = datetime.now(JAKARTA)
     start, end = now - timedelta(minutes=5), now + timedelta(hours=2)
     day = now.date()
-    shift_id = _add_shift(org_id, start, end, grace=30)
+    shift_id = _add_shift(org_id, office, start, end, grace=30)
     employee = _create_employee(client, headers, org_id)
     _place(client, headers, org_id, employee, office)
     _assignment(client, headers, org_id, office, _post(client, headers, office), employee, start, end, day, shift_id)
@@ -185,7 +187,7 @@ def test_sites_with_different_local_date_are_reported(client, seed):
     org_id = seed["org"].id
     office = _create_office(client, headers, org_id)
     utc_hour = datetime.now(timezone.utc).hour
-    other_zone = "Pacific/Kiritimati" if utc_hour >= 10 else "Pacific/Honolulu"
+    other_zone = "Pacific/Kiritimati" if 10 <= utc_hour < 17 else "Pacific/Honolulu"
     _set_timezone(office["id"], other_zone)
     local_now = datetime.now(JAKARTA).astimezone(ZoneInfo(other_zone))
     start, end = datetime.now(JAKARTA) - timedelta(hours=1), datetime.now(JAKARTA) + timedelta(hours=2)
@@ -219,6 +221,8 @@ def test_pending_leave_request_not_counted_and_historical_final_day(client, seed
     live = client.get(URL, headers=headers, params={"office_id": office["id"]}).json()
     assert live["kpis"]["izin_sakit_cuti"] == 0
     assert live["leave_pending"] == 1
+    queue = client.get(URL, headers=headers, params={"office_id": office["id"], "sections": "queue"}).json()
+    assert [alert["id"] for alert in queue["alerts"]] == ["leave-queue"]
     asyncio.run(_add_leave(org_id, employee["id"], now.date()))
     live = client.get(URL, headers=headers, params={"office_id": office["id"]}).json()
     assert live["kpis"]["izin_sakit_cuti"] == 1

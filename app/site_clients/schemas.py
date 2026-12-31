@@ -4,10 +4,10 @@ from uuid import UUID
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
+from app.schemas.common import ServiceLine
 from app.core.timezones import DEFAULT_TIMEZONE
 
 ContractStatus = Literal["aktif", "perpanjangan", "tanpa_kontrak"]
-ServiceLine = Literal["security", "cleaning", "manpower"]
 
 NON_NULLABLE_UPDATE_FIELDS = ("site_name", "latitude", "longitude", "geofence_radius")
 
@@ -62,6 +62,7 @@ class SiteClientCreate(BaseModel):
 
 
 class SiteClientUpdate(BaseModel):
+    expected_version: str | None = None
     site_name: str | None = Field(default=None, min_length=1, max_length=150)
     code: str | None = Field(default=None, min_length=1, max_length=50, pattern="^[A-Z0-9_-]+$")
     region: str | None = Field(default=None, max_length=50)
@@ -100,6 +101,7 @@ class SiteClientUpdate(BaseModel):
 
 
 class SiteClientRow(BaseModel):
+    version: str
     id: UUID
     code: str
     site_name: str

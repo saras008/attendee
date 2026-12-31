@@ -192,7 +192,7 @@ function mapShiftError(error: unknown): string {
   const message = error instanceof Error ? error.message : "";
   const lower = message.toLowerCase();
   if (lower.includes("code already exists")) {
-    return "Kode template sudah digunakan di organisasi ini.";
+    return "Kode template sudah digunakan di lokasi ini.";
   }
   if (
     lower.includes("referenced by operational data") ||
@@ -566,10 +566,22 @@ function ShiftTemplatesContent() {
     enabled: canRead && authorizedOrgIds.length > 0,
   });
 
+  const [siteSearch, setSiteSearch] = useState("");
+  const [selectedSite, setSelectedSite] = useState(searchParams.get("office_id") ?? "");
+  const [owner, setOwner] = useState("");
+  const sitesQuery = useQuery({
+    queryKey: ["shift-sites", effectiveOrgId],
+    enabled: Boolean(effectiveOrgId) && canRead,
+    queryFn: () => api.get<Site[]>(endpoints.shifts.sites, { params: { organization_id: effectiveOrgId } }),
+  });
+  const sites = sitesQuery.data ?? [];
+  const siteId = sites.length === 1 ? sites[0].id : sites.find(s => s.id === selectedSite)?.id ?? "";
+  const siteName = (id: string) => sites.find(s => s.id === id)?.name ?? "—";
+  const available = sites.filter(s => s.status === "active");
   const shiftsQuery = useQuery({
     queryKey: [
       "shifts",
-      effectiveOrgId,
+      effectiveOrgId, siteId,
       page,
       pageSize,
       debouncedSearch,
@@ -583,6 +595,7 @@ function ShiftTemplatesContent() {
           page,
           page_size: pageSize,
           organization_id: effectiveOrgId || undefined,
+          office_id: siteId || undefined,
           status: statusFilter,
           search: debouncedSearch.trim() || undefined,
           sort_by: sortBy,
@@ -619,7 +632,7 @@ function ShiftTemplatesContent() {
     }) =>
       editingId
         ? api.patch<Shift>(endpoints.shifts.detail(editingId), payload)
-        : api.post<Shift>(endpoints.shifts.create, payload, {
+        : api.post<Shift>(endpoints.shifts.create, { ...payload, office_id: owner }, {
             params: { organization_id: effectiveOrgId },
           }),
     onSuccess: (_data, variables) => {
@@ -684,6 +697,7 @@ function ShiftTemplatesContent() {
   }
 
   function openCreate() {
+    setOwner(siteId);
     if (!effectiveOrgId) {
       toast({
         title: "Pilih organisasi terlebih dahulu",
@@ -701,6 +715,7 @@ function ShiftTemplatesContent() {
   }
 
   function openDuplicate(shift: Shift) {
+    setOwner(shift.office_id);
     if (!effectiveOrgId) {
       toast({
         title: "Pilih organisasi terlebih dahulu",
@@ -730,6 +745,10 @@ function ShiftTemplatesContent() {
 
   function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (!editing && !available.some(s => s.id === owner)) {
+      setFormError("Pilih lokasi operasional aktif.");
+      return;
+    }
     if (!editing && !effectiveOrgId) {
       setFormError("Pilih organisasi terlebih dahulu.");
       return;
@@ -779,9 +798,12 @@ function ShiftTemplatesContent() {
   }
 
   function changeOrganization(value: string) {
+    setSelectedSite("");
+    setSiteSearch("");
     setSelectedOrgId(value);
     setPage(1);
     const params = new URLSearchParams(searchParams.toString());
+    params.delete("office_id");
     if (value) params.set("organization_id", value);
     else params.delete("organization_id");
     const query = params.toString();
@@ -900,6 +922,7 @@ function ShiftTemplatesContent() {
                 <CardContent className="flex flex-col gap-3 p-4">
                   <div className="flex items-start justify-between gap-3">
                     <div className="min-w-0">
+                      {!siteId && <p className="text-sm">{siteName(shift.office_id)}</p>}
                       <p className="font-mono text-xs text-slate-500">{shift.code}</p>
                       <h2 className="truncate font-semibold text-slate-900">{shift.name}</h2>
                     </div>
@@ -939,6 +962,7 @@ function ShiftTemplatesContent() {
             <Table>
               <TableHeader>
                 <TableRow>
+                  {!siteId && <TableHead>Lokasi</TableHead>}
                   <TableHead>
                     <button
                       type="button"
@@ -997,6 +1021,7 @@ function ShiftTemplatesContent() {
                   const note = timeNote(shift);
                   return (
                     <TableRow key={shift.id}>
+                      {!siteId && <TableCell>{siteName(shift.office_id)}</TableCell>}
                       <TableCell className="font-mono text-xs font-semibold text-slate-900">
                         {shift.code}
                       </TableCell>
@@ -1083,7 +1108,7 @@ function ShiftTemplatesContent() {
     <div className="flex flex-col gap-5">
       <PageHeader
         title="Template shift"
-        description="Kelola template shift organisasi yang dipakai ulang untuk jadwal, matrix shift, roster, patroli, dan cleaning."
+        description="Kelola template shift per lokasi yang dipakai ulang untuk jadwal, matrix shift, roster, patroli, dan cleaning."
         actions={
           canWrite ? (
             <Button onClick={openCreate} disabled={!effectiveOrgId}>
@@ -1131,6 +1156,29 @@ function ShiftTemplatesContent() {
             </p>
           )}
 
+          <div className="flex flex-wrap items-end gap-3">
+            {sites.length > 1 && <label className="grid gap-1 text-sm font-medium">Cari lokasi
+              <Input type="search" value={siteSearch} placeholder="Nama atau kode lokasi"
+                onChange={e => setSiteSearch(e.target.value)} />
+            </label>}
+            <label className="grid gap-1 text-sm font-medium">Lokasi operasional
+              <Select value={siteId} disabled={sites.length < 2} onChange={e => {
+                setSelectedSite(e.target.value);
+                setPage(1);
+              }}>
+                {sites.length !== 1 && <option value="">Semua Lokasi</option>}
+                {sites.filter(s => s.id === siteId || `${s.name} ${s.code}`.toLowerCase().includes(siteSearch.trim().toLowerCase()))
+                  .map(s => <option key={s.id} value={s.id}>{s.name} · {s.code}</option>)}
+              </Select>
+            </label>
+            {sitesQuery.isError && <p role="alert">Lokasi gagal dimuat.</p>}
+            {canWrite && available.length > 1 && (
+              <CopySites key={effectiveOrgId + siteId} sites={available} destination={siteId}
+                org={effectiveOrgId} refresh={invalidate} />
+            )}
+          </div>
+          {canWrite && effectiveOrgId && <ReviewTemplates key={effectiveOrgId} org={effectiveOrgId}
+            sites={available} refresh={invalidate} />}
           <section
             aria-label="Pencarian dan filter template shift"
             className="flex flex-col gap-3 rounded-xl border border-slate-200 bg-white p-4 shadow-sm lg:flex-row lg:items-end lg:justify-between"
@@ -1193,7 +1241,7 @@ function ShiftTemplatesContent() {
               </label>
             </div>
             <p className="text-xs text-muted-foreground">
-              Total {formatNumber(shiftsQuery.data?.total ?? 0)} template dalam organisasi ini
+              Total {formatNumber(shiftsQuery.data?.total ?? 0)} template sesuai filter
             </p>
           </section>
 
@@ -1217,6 +1265,12 @@ function ShiftTemplatesContent() {
             </DialogDescription>
           </DialogHeader>
           <form onSubmit={handleSubmit} className="flex flex-col gap-4" noValidate>
+            <label className="grid gap-1 text-sm font-medium">Lokasi pemilik
+              <Select value={owner} disabled={dialogMode === "duplicate"} onChange={e => setOwner(e.target.value)}>
+                <option value="">Pilih lokasi operasional</option>
+                {available.map(s => <option key={s.id} value={s.id}>{s.name} · {s.code}</option>)}
+              </Select>
+            </label>
             {dialogFormFields}
             {formError ? (
               <p role="alert" className="text-sm text-destructive">
@@ -1323,5 +1377,132 @@ function ShiftTemplatesContent() {
         }}
       />
     </div>
+  );
+}
+
+type Site = { id: string; name: string; code: string; status: string };
+type CopyResult = { office_id: string; source_id: string; code: string; reason: string | null };
+
+function CopySites({ sites, org, destination, refresh }: {
+  sites: Site[]; org: string; destination: string; refresh: () => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [source, setSource] = useState("");
+  const [templates, setTemplates] = useState<string[]>([]);
+  const [targets, setTargets] = useState<string[]>([]);
+  const [page, setPage] = useState(1);
+  const rows = useQuery({
+    queryKey: ["shifts", "copy", org, source, page],
+    enabled: open && Boolean(source),
+    queryFn: () => api.get<Paginated<Shift>>(endpoints.shifts.list, {
+      params: { organization_id: org, office_id: source, status: "active", page_size: 100, page },
+    }),
+  });
+  const copy = useMutation({
+    mutationFn: (preview: boolean) => api.post<CopyResult[]>(endpoints.shifts.copy, {
+      source_office_id: source, shift_ids: templates, office_ids: targets, preview,
+    }),
+    onSuccess: (_, preview) => { if (!preview) refresh(); },
+  });
+  const done = copy.isSuccess && !copy.variables;
+  const skipped = copy.data?.filter(row => row.reason).length ?? 0;
+  function toggle(ids: string[], id: string) {
+    return ids.includes(id) ? ids.filter(item => item !== id) : [...ids, id];
+  }
+  return (
+    <Dialog open={open} onOpenChange={next => { if (!copy.isPending) setOpen(next); }}>
+      <Button variant="outline" onClick={() => {
+        setSource(""); setPage(1); setTemplates([]); setTargets(destination ? [destination] : []);
+        copy.reset(); setOpen(true);
+      }}><Copy aria-hidden="true" /> Salin dari Lokasi Lain</Button>
+      <DialogContent className="max-h-[85vh] overflow-y-auto">
+        <DialogHeader>
+          <DialogTitle>Salin template shift</DialogTitle>
+          <DialogDescription>Jam mengikuti waktu lokal tujuan. Kode yang sudah ada akan dilewati.</DialogDescription>
+        </DialogHeader>
+        {!copy.data ? (
+          <fieldset className="grid gap-3 text-sm" disabled={copy.isPending}>
+            <label>Lokasi sumber
+              <Select value={source} onChange={e => {
+                setSource(e.target.value); setTemplates([]); setPage(1);
+                setTargets(targets.filter(id => id !== e.target.value));
+              }}>
+                <option value="">Pilih lokasi</option>
+                {sites.map(site => <option key={site.id} value={site.id}>{site.name} · {site.code}</option>)}
+              </Select>
+            </label>
+            {source && <>
+              <strong>Template aktif ({templates.length}/100)</strong>
+              {rows.isPending && <p>Memuat template…</p>}
+              {rows.isError && <p role="alert">Gagal memuat template.</p>}
+              {rows.data?.total === 0 && <p>Lokasi ini belum memiliki template shift aktif.</p>}
+              {rows.data?.items.map(row => <label key={row.id}>
+                <input type="checkbox" checked={templates.includes(row.id)}
+                  disabled={templates.length >= 100 && !templates.includes(row.id)}
+                  onChange={() => setTemplates(toggle(templates, row.id))} /> {row.code} · {row.name} · {formatTime(row.start_time)}–{formatTime(row.end_time)}
+              </label>)}
+              {(rows.data?.pages ?? 0) > 1 && <div>
+                <Button disabled={page === 1} onClick={() => setPage(page - 1)}>Sebelumnya</Button>
+                <Button disabled={page === rows.data?.pages} onClick={() => setPage(page + 1)}>Berikutnya</Button>
+              </div>}
+              <strong>Lokasi tujuan ({targets.length}/100)</strong>
+              {sites.filter(site => site.id !== source).map(site => <label key={site.id}>
+                <input type="checkbox" checked={targets.includes(site.id)}
+                  disabled={targets.length >= 100 && !targets.includes(site.id)}
+                  onChange={() => setTargets(toggle(targets, site.id))} /> {site.name} · {site.code}
+              </label>)}
+            </>}
+          </fieldset>
+        ) : (
+          <div className="grid gap-2 text-sm">
+            <strong>{copy.data.length - skipped} {done ? "berhasil dibuat" : "akan dibuat"}, {skipped} dilewati</strong>
+            {copy.data.map(row => <p key={row.source_id + row.office_id}>
+              {sites.find(s => s.id === row.office_id)?.name} · {row.code} · {row.reason ?? (done ? "Berhasil" : "Siap disalin")}
+            </p>)}
+          </div>
+        )}
+        {copy.isError && <p role="alert">{mapShiftError(copy.error)}</p>}
+        <DialogFooter>
+          <Button variant="outline" disabled={copy.isPending} onClick={() => setOpen(false)}>{done ? "Selesai" : "Batal"}</Button>
+          {!done && <Button disabled={copy.isPending || !templates.length || !targets.length || copy.data?.length === skipped}
+            onClick={() => copy.mutate(!copy.data)}>{copy.data ? "Konfirmasi Salin" : "Tinjau Salinan"}</Button>}
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function ReviewTemplates({ org, sites, refresh }: { org: string; sites: Site[]; refresh: () => void }) {
+  const [site, setSite] = useState("");
+  const pending = useQuery({
+    queryKey: ["shift-review", org],
+    queryFn: () => api.get<Shift[]>("admin/shifts/review", { params: { organization_id: org } }),
+    retry: false,
+  });
+  const assign = useMutation({
+    mutationFn: (id: string) => api.post(`admin/shifts/review/${id}`, {}, {
+      params: { organization_id: org, office_id: site },
+    }),
+    onSuccess: async () => { refresh(); await pending.refetch(); },
+  });
+  if (pending.isError && !(pending.error instanceof ApiError && pending.error.status === 403)) {
+    return <p role="alert">Daftar peninjauan migrasi gagal dimuat.</p>;
+  }
+  if (!pending.data?.length) return null;
+  return (
+    <details className="rounded-xl border p-4 text-sm">
+      <summary className="cursor-pointer font-medium">Tinjau template lama yang belum digunakan ({pending.data.length})</summary>
+      <p className="my-3">Pilih lokasi pemilik. Konfigurasi dan status lama tetap berlaku. Lokasi tidak dapat diubah setelah disimpan.</p>
+      <Select aria-label="Lokasi pemilik template lama" value={site} onChange={e => setSite(e.target.value)}>
+        <option value="">Pilih lokasi</option>
+        {sites.map(s => <option key={s.id} value={s.id}>{s.name} · {s.code}</option>)}
+      </Select>
+      {pending.data.map(row => <div className="flex flex-wrap items-center justify-between gap-2 border-b py-2" key={row.id}>
+        <span>{row.code} · {row.name} · {formatTime(row.start_time)}–{formatTime(row.end_time)} · {row.status}</span>
+        <Button size="sm" disabled={!site || assign.isPending}
+          onClick={() => assign.mutate(row.id)}>Tetapkan lokasi</Button>
+      </div>)}
+      {assign.isError && <p role="alert">{mapShiftError(assign.error)}</p>}
+    </details>
   );
 }

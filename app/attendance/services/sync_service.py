@@ -1,3 +1,5 @@
+import hashlib
+import json
 from datetime import datetime, timedelta
 from uuid import UUID
 
@@ -9,10 +11,12 @@ from app.attendance.schemas import CheckInRequest, EvidenceBase, SyncBatchReques
 from app.attendance.services.attendance_engine import check_in, check_out
 from app.attendance.services.audit import log_attendance_audit
 from app.attendance.services.policy import employee_policy
+from app.attendance.services.offline_grants import authorize
 from app.biometrics.services._common import hash_secret, require_self_employee, utcnow
 from app.biometrics.services.pipeline import FaceProcessingPipeline
 from app.core.config import get_settings
-from app.core.exceptions import AppError
+from app.backups.receipts import fingerprint
+from app.core.exceptions import AppError, ConflictError
 from app.models.entities import (
     AttendanceEvent, AttendanceSession, AttendanceSyncBatch, BiometricVerificationSession, Employee,
     Organization,
@@ -86,20 +90,37 @@ async def sync_batch(
     payload: SyncBatchRequest,
     pipeline: FaceProcessingPipeline | None,
     *,
+    binding_id: UUID | None = None,
     now: datetime | None = None,
-) -> AttendanceSyncBatch | None:
+) -> AttendanceSyncBatch:
     settings = get_settings()
     employee = await require_self_employee(db, ctx)
     server_now = now or utcnow()
     await db.scalar(select(Employee.id).where(Employee.id == employee.id).with_for_update())
     existing = await db.scalar(
         select(AttendanceSyncBatch).where(
+            AttendanceSyncBatch.organization_id == ctx.organization_id,
             AttendanceSyncBatch.employee_id == employee.id,
             AttendanceSyncBatch.batch_id == payload.batch_id,
         )
     )
+    # The employee lock serializes simultaneous worker and foreground submissions.
+    digest = hashlib.sha256(json.dumps(
+        [str(binding_id), payload.model_dump(mode="json")],
+        sort_keys=True, separators=(",", ":"), allow_nan=False,
+    ).encode()).hexdigest()
     if existing is not None:
-        return None
+        if existing.item_results:
+            saved = existing.item_results[0].get("_request_digest")
+            if saved is not None:
+                matches = saved == digest
+            else:
+                matches = [r.get("client_event_id") for r in existing.item_results] == [
+                    item.client_event_id for item in payload.items
+                ]
+            if not matches:
+                raise ConflictError("Sync batch content differs from original")
+        return existing
     batch = AttendanceSyncBatch(
         organization_id=ctx.organization_id,
         employee_id=employee.id,
@@ -113,14 +134,26 @@ async def sync_batch(
     results: list[SyncItemResult] = []
     organization = await db.get(Organization, ctx.organization_id)
     max_skew = timedelta(seconds=settings.attendance_max_clock_skew_seconds)
-    offline_window = timedelta(minutes=settings.attendance_offline_window_minutes)
+    offline_window = timedelta(minutes=min(1440, settings.attendance_offline_window_minutes))
 
     for item in payload.items[: settings.attendance_max_sync_items]:
+        grant, denial = await authorize(db, ctx, employee, binding_id, item, server_now)
+        if employee.service_line == "driver" and not grant and not denial:
+            denial = "offline_grant_required"
+        if denial:
+            if denial == "stale_offline_event" and grant is not None:
+                from app.attendance.services.sync_queue import register_late
+                await register_late(db, ctx, employee, grant, item)
+            results.append(SyncItemResult(client_event_id=item.client_event_id, status="rejected",
+                                          rejection_reason=denial))
+            continue
         prior = await get_event_by_client_id(db, ctx.organization_id, employee.id, item.client_event_id)
         if prior is None:
             prior = await get_event_by_idempotency(db, ctx.organization_id, employee.id, item.idempotency_key)
         if prior is not None:
-            if prior.device_timestamp == item.device_timestamp and prior.event_type == item.event_type:
+            saved = (prior.metadata_json or {}).get("_submission_digest")
+            if (prior.device_timestamp == item.device_timestamp and prior.event_type == item.event_type
+                    and (not saved or saved == fingerprint(item.event_type, _as_evidence(item)))):
                 results.append(SyncItemResult(
                     client_event_id=item.client_event_id,
                     status="rejected" if (prior.metadata_json or {}).get("attendance_status") == "rejected" else "duplicate",
@@ -134,12 +167,20 @@ async def sync_batch(
                     event_id=prior.id, rejection_reason="altered_event",
                 ))
             continue
+        if grant and grant.consumed_at:
+            results.append(SyncItemResult(client_event_id=item.client_event_id, status="rejected",
+                                          rejection_reason="grant_already_used"))
+            continue
+        if grant:
+            grant.consumed_at = server_now
         rejection: str | None = None
         session = await db.get(AttendanceSession, item.session_id)
         if session is None or session.organization_id != ctx.organization_id or session.employee_id != employee.id:
             rejection = "invalid_attendance_session"
         else:
-            if item.device_timestamp > server_now + max_skew:
+            if grant and session.status != "issued":
+                rejection = "inactive_attendance_session"
+            elif item.device_timestamp > server_now + max_skew:
                 rejection = "device_clock_inconsistency"
             elif server_now - item.device_timestamp > offline_window:
                 rejection = "stale_offline_event"
@@ -179,7 +220,7 @@ async def sync_batch(
             async with db.begin_nested():
                 result = await (check_in if item.event_type == "check_in" else check_out)(
                     db, ctx, _as_evidence(item), pipeline,
-                    now=server_now, source="offline", sync_status="pending_review",
+                    now=server_now, source="offline", sync_status="pending_review", grant=grant,
                 )
                 if result.duplicate:
                     status = "duplicate"
@@ -219,12 +260,16 @@ async def sync_batch(
                     rejection_reason=reason,
                 ))
         except AppError as exc:
+            if exc.status_code >= 500 or exc.status_code == 429:
+                raise
             results.append(SyncItemResult(
                 client_event_id=item.client_event_id, status="rejected",
                 rejection_reason=str(exc.detail)[:100],
             ))
 
     batch.item_results = [item.model_dump(mode="json") for item in results]
+    if batch.item_results:
+        batch.item_results[0]["_request_digest"] = digest
     rejected = sum(1 for item in results if item.status == "rejected")
     batch.processing_status = "completed" if rejected == 0 else (
         "partial" if rejected < len(results) else "failed"

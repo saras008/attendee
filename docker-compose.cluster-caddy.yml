@@ -1,0 +1,33 @@
+# Append after the node overlay for Tencent CLB TCP passthrough.
+services:
+  web:
+    ports: !reset []
+    networks: [default, ingress]
+  caddy:
+    image: caddy:2.9-alpine
+    restart: unless-stopped
+    security_opt: ["no-new-privileges:true"]
+    logging: {driver: json-file, options: {max-size: 20m, max-file: "7"}}
+    environment:
+      APP_URL: ${APP_URL:?}
+      API_URL: ${API_URL:?}
+      CLUSTER_NODE: ${CLUSTER_NODE:?}
+      PRIMARY_BIND_IP: ${PRIMARY_BIND_IP:?}
+    ports:
+      - "${CADDY_BIND_IP:?}:80:80"
+      - "${CADDY_BIND_IP:?}:443:443"
+      - "${CADDY_BIND_IP:?}:8080:8080"
+    volumes:
+      - ./docker/caddy/Cluster.Caddyfile:/etc/caddy/Caddyfile:ro
+      - type: bind
+        source: ${CADDY_TLS_DIR:?}
+        target: /run/tls
+        read_only: true
+        bind:
+          create_host_path: false
+    networks: [ingress]
+    depends_on: [web, api]
+  api:
+    networks: [default, ingress]
+networks:
+  ingress: {}

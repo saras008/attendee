@@ -5,6 +5,7 @@ from fastapi import APIRouter, Depends, Query, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
+from app.core.release_features import gate
 from app.permissions.context import TenantContext
 from app.permissions.dependencies import get_tenant_context
 from app.roster import service
@@ -24,14 +25,20 @@ from app.roster.schemas import (
 router = APIRouter(prefix="/roster", tags=["Roster"])
 
 
-@router.post("/posts", response_model=RosterPostResponse, status_code=201)
+@router.post("/posts", dependencies=[Depends(gate("roster"))], response_model=RosterPostResponse, status_code=201)
 async def create_post(payload: RosterPostCreate, request: Request, ctx: TenantContext = Depends(get_tenant_context), db: AsyncSession = Depends(get_db)):
     post = await service.create_post(db, ctx, payload, request)
     await db.commit()
     return post
 
 
-@router.get("/posts", response_model=list[RosterPostResponse])
+@router.get("/bko/shifts", dependencies=[Depends(gate("roster"))])
+async def bko_shifts(office_id: UUID, duty_date: date, ctx: TenantContext = Depends(get_tenant_context),
+                     db: AsyncSession = Depends(get_db)):
+    return await service.bko_shifts(db, ctx, office_id, duty_date)
+
+
+@router.get("/posts", dependencies=[Depends(gate("roster"))], response_model=list[RosterPostResponse])
 async def list_posts(
     office_id: UUID | None = Query(default=None),
     status: str | None = Query(default=None, pattern="^(active|inactive|archived)$"),
@@ -41,14 +48,14 @@ async def list_posts(
     return await service.list_posts(db, ctx, office_id=office_id, status=status)
 
 
-@router.post("/assignments", response_model=RosterAssignmentResponse, status_code=201)
+@router.post("/assignments", dependencies=[Depends(gate("roster"))], response_model=RosterAssignmentResponse, status_code=201)
 async def create_assignment(payload: RosterAssignmentCreate, request: Request, ctx: TenantContext = Depends(get_tenant_context), db: AsyncSession = Depends(get_db)):
     assignment = await service.create_assignment(db, ctx, payload, request)
     await db.commit()
     return assignment
 
 
-@router.get("/assignments", response_model=list[RosterAssignmentResponse])
+@router.get("/assignments", dependencies=[Depends(gate("roster"))], response_model=list[RosterAssignmentResponse])
 async def list_assignments(
     office_id: UUID | None = Query(default=None),
     post_id: UUID | None = Query(default=None),
@@ -97,7 +104,7 @@ async def override_handover(
     return handover
 
 
-@router.post("/bko", response_model=BkoAssignmentResponse, status_code=201)
+@router.post("/bko", dependencies=[Depends(gate("roster"))], response_model=BkoAssignmentResponse, status_code=201)
 async def create_bko(payload: BkoAssignmentCreate, request: Request, ctx: TenantContext = Depends(get_tenant_context), db: AsyncSession = Depends(get_db)):
     bko = await service.create_bko(db, ctx, payload, request)
     await db.commit()

@@ -74,3 +74,27 @@ it("returns only public challenge options and preserves the HttpOnly browser coo
   expect(response.cookies.get(DEVICE_COOKIE)?.httpOnly).toBe(true);
   expect(upstream).toHaveBeenCalledTimes(1);
 });
+
+it("keeps Authenticator setup out of cookies and disables caching", async () => {
+  vi.stubGlobal("fetch", vi.fn(async () => Response.json({
+    action: "totp", setup_key: "synthetic", access_token: "must-not-leak",
+  })));
+  const response = await POST(new NextRequest("http://localhost/api/auth/login", {
+    method: "POST",
+    body: JSON.stringify({ email: "employee@example.com", password: "test-password", use_totp: true }),
+  }));
+  expect(response.status).toBe(202);
+  expect(response.headers.get("cache-control")).toBe("no-store");
+  expect(await response.json()).toEqual({ action: "totp", setup_key: "synthetic" });
+  expect(response.cookies.getAll().map(c => c.name)).toEqual([DEVICE_COOKIE]);
+});
+
+it("forwards the browser origin instead of trusting a form field", async () => {
+  const upstream = vi.fn<typeof fetch>().mockResolvedValue(Response.json({action: "onboarding"}));
+  vi.stubGlobal("fetch", upstream);
+  await POST(new NextRequest("http://localhost/api/auth/login", {
+    method: "POST", headers: { Origin: "https://portal.example.test" },
+    body: JSON.stringify({ email: "employee@example.com", password: "test-password", web_origin: "https://other.example.test" }),
+  }));
+  expect(JSON.parse(String(upstream.mock.calls[0][1]?.body)).web_origin).toBe("https://portal.example.test");
+});

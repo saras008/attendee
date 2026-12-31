@@ -1,6 +1,6 @@
 # Production override for docker-compose.yml.
-# Usage: docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d
-# Requires Docker Compose v2.24+ (`!reset` support) and a TLS-ready public domain.
+# Use python3 scripts/production_compose.py check --env-file /private/production.env
+# Requires Docker Compose v2.24.4+ (`!reset` support) and a TLS-ready public domain.
 # Full manual deployment procedure: docs/PRODUCTION_DEPLOYMENT.md
 x-prod-logging: &prod-logging
   driver: json-file
@@ -8,10 +8,62 @@ x-prod-logging: &prod-logging
     max-size: "20m"
     max-file: "7"
 
+x-isolated: &isolated
+  build: .
+  restart: "no"
+  init: true
+  read_only: true
+  tmpfs: ["/tmp:size=128m"]
+  security_opt: ["no-new-privileges:true"]
+  cap_drop: [ALL]
+  networks: [attendance]
+  logging: *prod-logging
+
+x-runtime: &runtime
+  APP_ENV: production
+  RATE_LIMIT_ENABLED: "true"
+  SELFIE_RETENTION_POLICY: ${SELFIE_RETENTION_POLICY:?Set SELFIE_RETENTION_POLICY explicitly}
+  ATTENDANCE_EVIDENCE_ENABLED: ${ATTENDANCE_EVIDENCE_ENABLED:-false}
+  LOCATION_RETENTION_DAYS: ${LOCATION_RETENTION_DAYS:-90}
+  AUDIT_RETENTION_DAYS: ${AUDIT_RETENTION_DAYS:-90}
+  BIOMETRIC_TEMPLATE_RETENTION_DAYS: ${BIOMETRIC_TEMPLATE_RETENTION_DAYS:-90}
+  STORAGE_SECRET_KEY: ${STORAGE_SECRET_KEY:?Supply storage encryption key}
+  REDIS_URL: redis://:${REDIS_PASSWORD:?Redis credential required}@redis:6379/0
+
+x-worker-env: &worker-env
+  <<: *runtime
+  APP_PROCESS: worker
+  DATABASE_URL: postgresql+asyncpg://attendance_worker:${ATTENDANCE_WORKER_PASSWORD:?Worker credential required}@postgres:5432/attendance
+  FCM_PROJECT: ${FCM_PROJECT:-}
+  FCM_ACCESS_TOKEN_FILE: ${FCM_ACCESS_TOKEN_FILE:-}
+  POLICY_PUSH_URL: ${POLICY_PUSH_URL:-}
+  POLICY_PUSH_TOKEN: ${POLICY_PUSH_TOKEN:-}
+  FCM_TOKEN_KEY: ${FCM_TOKEN_KEY:-}
+  PHOTO_EXPORT_KEY: ${PHOTO_EXPORT_KEY:-}
+  DRIVER_DOCUMENT_KEY: ${DRIVER_DOCUMENT_KEY:-}
+
+x-worker: &worker
+  env_file: !reset []
+  environment: *worker-env
+  networks: !override [attendance, outbound]
+  depends_on:
+    api: {condition: service_healthy}
+  read_only: true
+  tmpfs: ["/tmp:size=128m"]
+  cap_drop: [ALL]
+  logging: *prod-logging
+
 services:
   postgres:
-    # Database stays on the internal Compose network; no host port in production.
+    # Reset development ports before the private TLS overlay adds its peer-only listener.
     ports: !reset []
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >-
+          (df -Pk /var/lib/postgresql/data | awk 'NR==2 {print $$4}' > /capacity/free.tmp &&
+          mv /capacity/free.tmp /capacity/free) || true;
+          pg_isready -h 127.0.0.1 -U attendance -d attendance
     shm_size: "512mb"
     logging: *prod-logging
 
@@ -23,23 +75,141 @@ services:
       - -c
       - >-
         exec redis-server --appendonly yes --appendfsync everysec
-        --maxmemory 384mb --maxmemory-policy allkeys-lru
+        --maxmemory 384mb --maxmemory-policy noeviction
         --requirepass "$$REDIS_PASSWORD"
     logging: *prod-logging
 
+
+  provision:
+    <<: *isolated
+    environment:
+      APP_ENV: production
+      DATABASE_URL: postgresql+asyncpg://attendance:${POSTGRES_PASSWORD:?Admin credential required}@postgres:5432/attendance
+      ATTENDANCE_API_PASSWORD: ${ATTENDANCE_API_PASSWORD:?API credential required}
+      ATTENDANCE_WORKER_PASSWORD: ${ATTENDANCE_WORKER_PASSWORD:?Worker credential required}
+      ATTENDANCE_MONITOR_PASSWORD: ${ATTENDANCE_MONITOR_PASSWORD:?Monitor credential required}
+      ATTENDANCE_MIGRATION_PASSWORD: ${ATTENDANCE_MIGRATION_PASSWORD:?Migration credential required}
+      ATTENDANCE_BACKUP_PASSWORD: ${ATTENDANCE_BACKUP_PASSWORD:?Backup credential required}
+      ATTENDANCE_REPLICA_PASSWORD: ${ATTENDANCE_REPLICA_PASSWORD:?Replication credential required}
+    depends_on:
+      postgres: {condition: service_healthy}
+    command: ["python", "-m", "app.security.database_roles", "prepare"]
+
+  migrate:
+    <<: *isolated
+    environment:
+      APP_ENV: production
+      APP_PROCESS: migration
+      DATABASE_URL: postgresql+asyncpg://attendance_migration:${ATTENDANCE_MIGRATION_PASSWORD:?Migration credential required}@postgres:5432/attendance
+      BOOTSTRAP_ADMIN_EMAIL: ${BOOTSTRAP_ADMIN_EMAIL:?Set bootstrap address}
+      BOOTSTRAP_ADMIN_PASSWORD: ${BOOTSTRAP_ADMIN_PASSWORD:?Set bootstrap password}
+      BOOTSTRAP_ADMIN_NAME: ${BOOTSTRAP_ADMIN_NAME:-System Administrator}
+    depends_on:
+      provision: {condition: service_completed_successfully}
+    command: ["sh", "-ec", "alembic upgrade head && alembic current --check-heads && python -m app.bootstrap"]
+
+  grants:
+    <<: *isolated
+    environment:
+      APP_ENV: production
+      DATABASE_URL: postgresql+asyncpg://attendance:${POSTGRES_PASSWORD:?Admin credential required}@postgres:5432/attendance
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+    command: ["python", "-m", "app.security.database_roles", "grant"]
+
+  database-backup:
+    env_file: !override [./storage/database-backup/.env]
+    environment:
+      APP_ENV: production
+      DATABASE_URL: postgresql+asyncpg://attendance_backup:${ATTENDANCE_BACKUP_PASSWORD:?Backup credential required}@postgres:5432/attendance
+    depends_on: !override
+      grants: {condition: service_completed_successfully}
+
+  database-restore:
+    networks: [attendance, outbound]
+    <<: *isolated
+    profiles: [restore]
+    build:
+      context: .
+      dockerfile: docker/database-backup.Dockerfile
+    env_file: [./storage/database-backup/.env, ./storage/database-backup/.env.receipts]
+    environment:
+      APP_ENV: production
+      DATABASE_URL: postgresql+asyncpg://attendance:${POSTGRES_PASSWORD:?Admin credential required}@postgres:5432/attendance
+      ATTENDANCE_BACKUP_PASSWORD: ${ATTENDANCE_BACKUP_PASSWORD:?Backup credential required}
+      DATABASE_BACKUP_DIR: /app/database-archives
+      RECEIPT_STANDBY: ${RECEIPT_STANDBY:?Physical standby required}
+    volumes:
+      - ./backups/database:/app/database-archives
+      - db_capacity:/capacity:ro
+    command: ["--restore-once"]
+
   api:
+    env_file: !override [./storage/database-backup/.env]
+    volumes:
+      - ./backups/health:/app/backups:ro
+    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8000/health/ready"]
+    depends_on:
+      grants: {condition: service_completed_successfully}
+    networks: !override [attendance, frontend, outbound]
     # Not published to the host; reached only by the web BFF on the internal network.
     ports: !reset []
     environment:
       # Hardcoded so production config validators in app/core/config.py always apply.
-      APP_ENV: production
       SECRET_KEY: ${SECRET_KEY:?Set SECRET_KEY in .env}
-      BOOTSTRAP_ADMIN_PASSWORD: ${BOOTSTRAP_ADMIN_PASSWORD:?Set BOOTSTRAP_ADMIN_PASSWORD in .env}
+      <<: *runtime
+      APP_PROCESS: api
+      DATABASE_URL: postgresql+asyncpg://attendance_api:${ATTENDANCE_API_PASSWORD:?API credential required}@postgres:5432/attendance
+      WEB_MFA_ENABLED: "true"
+      WEB_MFA_ORIGIN: ${APP_URL:?HTTPS origin required}
+      DEVICE_WEB_BFF_KEY: ${DEVICE_WEB_BFF_KEY:?Private BFF credential required}
+      RECEIPT_STANDBY: ${RECEIPT_STANDBY:?Physical standby required}
+      BIOMETRIC_ENABLED: ${BIOMETRIC_ENABLED:-false}
+      BIOMETRIC_RELEASE_REF: ${BIOMETRIC_RELEASE_REF:-}
+      BIOMETRIC_THRESHOLD_CALIBRATED: ${BIOMETRIC_THRESHOLD_CALIBRATED:-false}
+      BIOMETRIC_ENCRYPTION_KEYS_JSON:
+      BIOMETRIC_ACTIVE_KEY_VERSION: ${BIOMETRIC_ACTIVE_KEY_VERSION:-v1}
+      DEVICE_PROOFS_ENABLED: ${DEVICE_PROOFS_ENABLED:-false}
+      DEVICE_REGISTRATION_ENABLED: ${DEVICE_REGISTRATION_ENABLED:-false}
+      DEVICE_REPLACEMENT_ENABLED: ${DEVICE_REPLACEMENT_ENABLED:-false}
+      APK_SECURITY_MODE: ${APK_SECURITY_MODE:-off}
+      APK_SIGNER_SHA256: ${APK_SIGNER_SHA256:-}
+      APK_ARTIFACT_SHA256: ${APK_ARTIFACT_SHA256:-}
+      APK_MIN_VERSION_CODE: ${APK_MIN_VERSION_CODE:-1}
+      APK_ATTESTATION_ROOTS_FILE: ${APK_ATTESTATION_ROOTS_FILE:-}
+      APK_REVOCATIONS_FILE: ${APK_REVOCATIONS_FILE:-}
+      DEVICE_NOTIFICATIONS_ENABLED: ${DEVICE_NOTIFICATIONS_ENABLED:-false}
+      DEVICE_SMTP_HOST: ${DEVICE_SMTP_HOST:-}
+      DEVICE_SMTP_FROM: ${DEVICE_SMTP_FROM:-}
+      DEVICE_SMTP_USERNAME: ${DEVICE_SMTP_USERNAME:-}
+      DEVICE_SMTP_PASSWORD: ${DEVICE_SMTP_PASSWORD:-}
+      DEVICE_SMTP_PORT: ${DEVICE_SMTP_PORT:-465}
+      LOGIN_RATE_LIMIT_MAX:
+      LOGIN_RATE_LIMIT_WINDOW_SECONDS:
+      MAX_UPLOAD_SIZE_MB:
+      MAX_IMPORT_ROWS:
+      ATTENDANCE_EVIDENCE_ACCESS_ROLES:
+      PRIVACY_OFFICERS:
+      SUPPORT_HANDLERS:
+      SUPPORT_WRITES_ENABLED: ${SUPPORT_WRITES_ENABLED:-false}
+      DRIVER_DOCUMENT_KEY: ${DRIVER_DOCUMENT_KEY:-}
+      FCM_TOKEN_KEY: ${FCM_TOKEN_KEY:-}
+      PHOTO_EXPORT_KEY: ${PHOTO_EXPORT_KEY:-}
+      BACKUP_USERS: ${BACKUP_USERS:-[]}
+      CLIENT_PORTAL_ENABLED: ${CLIENT_PORTAL_ENABLED:-false}
+      CLIENT_PORTAL_PILOT_IDS: ${CLIENT_PORTAL_PILOT_IDS:-[]}
+      ROSTER_ENABLED: ${ROSTER_ENABLED:-false}
+      BILLING_ENABLED: ${BILLING_ENABLED:-false}
+      CLIENT_COMPLAINTS_ENABLED: ${CLIENT_COMPLAINTS_ENABLED:-false}
+      CLIENT_REQUESTS_ENABLED: ${CLIENT_REQUESTS_ENABLED:-false}
+      CLIENT_DOCUMENTS_ENABLED: ${CLIENT_DOCUMENTS_ENABLED:-false}
       CORS_ORIGINS: ${APP_URL:?Set APP_URL to https://your-domain}
       SELFIE_RETENTION_POLICY: ${SELFIE_RETENTION_POLICY:?Set SELFIE_RETENTION_POLICY explicitly (approved or not_configured)}
       RATE_LIMIT_ENABLED: "true"
-      DEVICE_BINDING_REQUIRED: ${DEVICE_BINDING_REQUIRED:-true}
-      DEVICE_BINDING_ENFORCE_ON_REFRESH: ${DEVICE_BINDING_ENFORCE_ON_REFRESH:-true}
+      DEVICE_BINDING_REQUIRED: "true"
+      DEVICE_BINDING_ENFORCE_ON_REFRESH: "true"
     read_only: true
     tmpfs:
       - /tmp:size=64m
@@ -47,6 +217,10 @@ services:
     logging: *prod-logging
 
   web:
+    env_file: !reset []
+    build:
+      args:
+        NEXT_PUBLIC_PREVIEW_PAGES_ENABLED: "false"
     # Public traffic enters through Caddy on the edge network.
     ports: !reset []
     environment:
@@ -54,24 +228,32 @@ services:
       NEXT_PUBLIC_APP_URL: ${APP_URL:?Set APP_URL to https://your-domain}
       COOKIE_SECURE: "true"
       COOKIE_SAME_SITE: ${COOKIE_SAME_SITE:-lax}
-      NEXT_PUBLIC_PREVIEW_PAGES_ENABLED: ${NEXT_PUBLIC_PREVIEW_PAGES_ENABLED:-false}
+      NEXT_PUBLIC_PREVIEW_PAGES_ENABLED: "false"
     read_only: true
     tmpfs:
       - /tmp:size=64m
       - /app/.next/cache:size=64m
     cap_drop: [ALL]
     logging: *prod-logging
-    networks: [attendance, edge]
+    networks: !override [frontend, edge]
 
-  cleanup:
+  sos-worker: *worker
+  notifications-worker: *worker
+  reports-worker: *worker
+  driver-transfers: *worker
+  cleanup: *worker
+  backup-worker: *worker
+  photo-worker: *worker
+  service-monitor:
+    <<: *worker
+    depends_on: !override
+      grants: {condition: service_completed_successfully}
     environment:
-      APP_ENV: production
-      SELFIE_RETENTION_POLICY: ${SELFIE_RETENTION_POLICY:?Set SELFIE_RETENTION_POLICY explicitly (approved or not_configured)}
-    read_only: true
-    tmpfs:
-      - /tmp:size=64m
-    cap_drop: [ALL]
-    logging: *prod-logging
+      <<: *runtime
+      APP_PROCESS: monitor
+      DATABASE_URL: postgresql+asyncpg://attendance_monitor:${ATTENDANCE_MONITOR_PASSWORD:?Monitoring credential required}@postgres:5432/attendance
+    volumes:
+      - ./backups/health:/app/backups:ro
 
   caddy:
     image: caddy:2.9-alpine
@@ -113,11 +295,18 @@ services:
     networks: [edge]
 
 volumes:
+  postgres_data:
+    name: ${PRODUCTION_DB_VOLUME:?Specify the verified production data volume}
+    external: true
   caddy_data:
   caddy_config:
 
 networks:
   attendance:
+    internal: true
     driver: bridge
+  outbound: {}
+  frontend:
+    internal: true
   edge:
     driver: bridge

@@ -1,7 +1,7 @@
+import secrets
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-import secrets
 
 import cv2
 import numpy as np
@@ -88,10 +88,16 @@ class ChallengeResponseLivenessService(FaceLivenessService):
         required_frames = 3 if expected_type == "blink" else 2
         if len(images) < required_frames:
             return result("rejected", 0.0, "insufficient_liveness_frames")
-        if any(item.status == "rejected" or item.face_count != 1 for item in detections):
+        if len(images) != len(detections):
+            return result("rejected", 0.0, "incomplete_detections")
+        if any(item.status != "accepted" or item.face_count != 1 for item in detections):
             return result("rejected", 0.0, "face_not_visible_in_all_frames")
 
+        if all(np.array_equal(images[0], image) for image in images[1:]):
+            return result("rejected", 0.0, "static_challenge")
         landmarks = [item.faces[0].landmarks for item in detections]
+        if any(len(points) < 5 or not np.isfinite(points).all() for points in landmarks):
+            return result("rejected", 0.0, "invalid_landmarks")
         movement_score = 0.0
         if expected_type.startswith("turn_head"):
             first, last = landmarks[0], landmarks[-1]

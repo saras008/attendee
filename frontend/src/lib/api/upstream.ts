@@ -7,7 +7,7 @@ export interface UpstreamResult {
   status: number;
   contentType: string | null;
   contentDisposition: string | null;
-  body: ArrayBuffer;
+  body: ArrayBuffer | ReadableStream<Uint8Array>;
   refreshedTokens?: TokenPair;
 }
 
@@ -126,9 +126,28 @@ export async function callUpstream(
 
   const contentDisposition = response.headers.get("content-disposition");
   const contentType = response.headers.get("content-type");
+  if (response.ok && response.body && contentType === "application/octet-stream" &&
+      pathWithQuery === "/admin/database-backups/download") {
+    return { status: response.status, contentType, contentDisposition, body: response.body, refreshedTokens: tokens };
+  }
+  if (response.ok && response.body && contentType === "application/zip" &&
+      (pathWithQuery.startsWith("/reports/photos/") || pathWithQuery.startsWith("/reports/backups/"))) {
+    return { status: response.status, contentType, contentDisposition, body: response.body, refreshedTokens: tokens };
+  }
   const body = await response.arrayBuffer();
 
   if (!response.ok) {
+    // Preserve only the actionable identity warning, including any refreshed cookies.
+    if (response.status === 409 && /^\/employees(?:\?|\/|$)/.test(pathWithQuery)) {
+      const warning = await new Response(body).json().catch(() => null);
+      if (warning?.code === "employee_identity_review" && typeof warning.detail === "string") {
+        return {
+          status: 409, contentDisposition: null, contentType: "application/json",
+          body: new TextEncoder().encode(JSON.stringify({ error: warning.detail, code: warning.code })).buffer,
+          refreshedTokens: tokens,
+        };
+      }
+    }
     throw new UpstreamError(await readError(new Response(body, { status: response.status })), response.status);
   }
 

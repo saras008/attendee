@@ -10,6 +10,7 @@ os.environ.setdefault(
 os.environ.setdefault("REDIS_URL", "redis://:local-dev-password@localhost:6379/0")
 os.environ.setdefault("BOOTSTRAP_ADMIN_PASSWORD", "Test-Only-Password-123!")
 os.environ.setdefault("RATE_LIMIT_ENABLED", "false")
+os.environ.setdefault("WEB_MFA_ENABLED", "false")
 os.environ.setdefault(
     "BIOMETRIC_ENCRYPTION_KEYS_JSON",
     '{"v1":"AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8="}',
@@ -41,6 +42,7 @@ from app.core.database import get_db
 from app.core.security import hash_password
 from app.main import app
 from app.models import AttendancePolicy, Base, Organization, Role, User, UserRole
+from tests.disposable import attest, check_target
 from tests.biometric_fixtures import (
     DeterministicFaceEmbeddingService, SyntheticFaceDetectionService,
     SyntheticFaceQualityService, frames_for,
@@ -54,7 +56,10 @@ ADMIN_PASSWORD = "Test-Only-Password-123!"
 
 
 async def _reset_and_seed():
+    marker = os.environ.get("FIXTURE_DB_MARKER", "")
+    check_target(settings.app_env, engine.url, marker)
     async with engine.begin() as connection:
+        await attest(connection, marker)
         await connection.execute(text("CREATE EXTENSION IF NOT EXISTS postgis"))
         await connection.execute(text("CREATE EXTENSION IF NOT EXISTS btree_gist"))
         await connection.execute(text("CREATE EXTENSION IF NOT EXISTS pgcrypto"))
@@ -69,6 +74,11 @@ async def _reset_and_seed():
             "CREATE INDEX IF NOT EXISTS ix_offices_location_gist ON offices USING gist (location)"
         ))
 
+    return await seed_test_identities()
+
+
+async def seed_test_identities():
+    """Seed synthetic actors after either ORM setup or isolated forward migrations."""
     async with AsyncSession(engine, expire_on_commit=False) as db:
         org = Organization(name="Primary Org", code="PRIMARY", timezone="Asia/Jakarta")
         other = Organization(name="Other Org", code="OTHER", timezone="Asia/Jakarta")
@@ -147,6 +157,7 @@ def secondary_headers(
         json={
             "employee_number": "AUTH-" + email.split("@")[0].upper().replace(".", "-"),
             "full_name": email.split("@")[0],
+            "office_ids": [str(office_id)] if office_id and {"squad_leader", "korlap"}.intersection(roles) else [],
             "email": email,
         },
     )
@@ -186,8 +197,22 @@ async def _seed_org_policy(organization_id, *, biometric_required):
         await db.commit()
 
 
+async def record_face_consent(seed, employee_id):
+    from datetime import timedelta
+    from app.models.entities import Employee, PrivacyCase, utcnow
+
+    async with AsyncSession(engine) as db:
+        person = await db.get(Employee, employee_id)
+        db.add(PrivacyCase(organization_id=person.organization_id, employee_id=person.id,
+                           subject_user=person.user_id, creator=seed["admin"].id,
+                           kind="face_consent", state="active", reference=f"BIO-{person.id.hex}",
+                           review_at=utcnow() + timedelta(days=30)))
+        await db.commit()
+
+
 async def _enroll_active_template(seed, employee_id):
     """Run the biometric enrolment services so the employee gets an active template."""
+    await record_face_consent(seed, employee_id)
     pipeline = _build_pipeline()
     async with AsyncSession(engine, expire_on_commit=False) as db:
         admin = await db.get(User, seed["admin"].id)

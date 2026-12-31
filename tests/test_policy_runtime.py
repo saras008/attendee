@@ -3,6 +3,7 @@ from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 from uuid import UUID, uuid4
+from zoneinfo import ZoneInfo
 
 import pytest
 from sqlalchemy import select
@@ -95,7 +96,9 @@ def test_overnight_assignment_uses_frozen_position_rules(client, seed, employee,
             office = Office(organization_id=org, name="Temporary", code="TMP", latitude=-6.2,
                             longitude=106.8, geofence_override_enabled=True, geofence_radius=1)
             position = Position(organization_id=org, name="Officer", code="SEC")
-            shift = Shift(organization_id=org, name="Night", code="NIGHT", start_time=start.time(),
+            db.add(office)
+            await db.flush()
+            shift = Shift(office_id=office.id, organization_id=org, name="Night", code="NIGHT", start_time=start.time(),
                           end_time=(start + timedelta(hours=8)).time(), inherit_grace=False)
             db.add_all([office, position, shift])
             await db.flush()
@@ -205,6 +208,21 @@ def test_overnight_assignment_uses_frozen_position_rules(client, seed, employee,
     asyncio.run(verify())
 
 
+async def add_policy_duty(db, org, person):
+    """Exercise scheduled policy gates independently of the unscheduled check-in ban."""
+    start = datetime.now(timezone.utc) - timedelta(minutes=1)
+    site = UUID(person["office_id"])
+    post = RosterPost(organization_id=org, office_id=site, name="Policy post", code="POL")
+    db.add(post)
+    await db.flush()
+    db.add(RosterAssignment(
+        organization_id=org, office_id=site, post_id=post.id,
+        employee_id=UUID(person["employee_id"]),
+        duty_date=start.astimezone(ZoneInfo("Asia/Jakarta")).date(),
+        planned_start=start, planned_end=start + timedelta(hours=8),
+    ))
+
+
 def test_biometric_policy_rejects_unavailable_service_and_stale_session(
     client, seed, enrolled_employee, monkeypatch
 ):
@@ -217,6 +235,7 @@ def test_biometric_policy_rejects_unavailable_service_and_stale_session(
 
     async def activate():
         async with AsyncSession(engine) as db:
+            await add_policy_duty(db, org, enrolled_employee)
             db.add(AttendancePolicyVersion(
                 id=version_id, organization_id=org, series_id=uuid4(), name="Face", code="FACE",
                 version=1, status="active", approval_status="approved", reason="Test",
@@ -256,9 +275,11 @@ def test_shift_grace_can_switch_between_inherited_and_zero(client, seed):
     from tests.conftest import auth_headers
 
     headers = auth_headers(client)
+    from tests.test_shifts_api import _create_office
+    office_id = _create_office(client, headers, seed["org"].id)["id"]
     url = "/api/v1/admin/shifts"
     created = client.post(url, headers=headers, json={
-        "name": "Day", "code": "TEST", "start_time": "08:00", "end_time": "16:00",
+        "office_id": office_id, "name": "Day", "code": "TEST", "start_time": "08:00", "end_time": "16:00",
     }).json()
     assert created["inherit_grace"] is True
     path = f"{url}/{created['id']}"
@@ -276,6 +297,7 @@ def test_offline_window_limited_by_approved_policy(client, seed, employee, monke
 
     async def add_base():
         async with AsyncSession(engine) as db:
+            await add_policy_duty(db, org, employee)
             db.add(AttendancePolicyVersion(
                 organization_id=org, series_id=uuid4(), name="Offline", code="OFF", version=1,
                 status="active", approval_status="approved", reason="Test",
@@ -287,7 +309,9 @@ def test_offline_window_limited_by_approved_policy(client, seed, employee, monke
 
     asyncio.run(add_base())
     headers = employee["headers"]
-    session = client.post("/api/v1/attendance/sessions", headers=headers, json={"event_type": "check_in"}).json()
+    issued = client.post("/api/v1/attendance/sessions", headers=headers, json={"event_type": "check_in"})
+    assert issued.status_code == 201, issued.text
+    session = issued.json()
     monkeypatch.setattr(sync_service, "utcnow", lambda: now + timedelta(minutes=6))
     item = {
         "session_id": session["id"], "session_token": session["session_token"],
@@ -305,7 +329,9 @@ def test_offline_window_limited_by_approved_policy(client, seed, employee, monke
     ))
     monkeypatch.setattr(evidence, "get_active_target", AsyncMock(return_value=SimpleNamespace(profile_id=None)))
     monkeypatch.setattr(evidence, "_put_storage", Mock(return_value="local"))
-    session = client.post("/api/v1/attendance/sessions", headers=headers, json={"event_type": "check_in"}).json()
+    issued = client.post("/api/v1/attendance/sessions", headers=headers, json={"event_type": "check_in"})
+    assert issued.status_code == 201, issued.text
+    session = issued.json()
     assert session["policy"]["allow_offline"] and session["policy"]["offline_minutes"] == 5
     captured = datetime.now(timezone.utc)
     monkeypatch.setattr(sync_service, "utcnow", lambda: captured + timedelta(seconds=3))
@@ -316,3 +342,49 @@ def test_offline_window_limited_by_approved_policy(client, seed, employee, monke
     synced = client.post("/api/v1/attendance/sync/batches", headers=headers,
                          json={"batch_id": str(uuid4()), "items": [item]})
     assert synced.json()["results"][0]["status"] == "pending_review", synced.text
+
+
+def test_approved_nonbiometric_path_still_checks_gps(client, seed, employee, monkeypatch, tmp_path):
+    from app.biometrics.services.pipeline import get_face_pipeline
+    from app.core.config import get_settings
+
+    client.app.dependency_overrides.pop(get_face_pipeline, None)
+    monkeypatch.setattr(get_settings(), "biometric_enabled", False)
+    monkeypatch.setattr(get_settings(), "attendance_evidence_enabled", True)
+    monkeypatch.setattr(get_settings(), "attendance_evidence_local_dir", str(tmp_path))
+    monkeypatch.setattr(get_settings(), "attendance_evidence_storage_backend", "local")
+    now = datetime.now(timezone.utc)
+
+    async def approve_alternative():
+        async with AsyncSession(engine) as db:
+            await add_policy_duty(db, seed["org"].id, employee)
+            db.add(AttendancePolicyVersion(
+                organization_id=seed["org"].id, series_id=uuid4(), name="GPS", code="GPS", version=1,
+                status="active", approval_status="approved", reason="Synthetic alternative",
+                effective_from=now.date() - timedelta(days=1),
+                rules=VersionRules(biometric_required=False, liveness_required=False).model_dump(),
+            ))
+            await db.commit()
+
+    asyncio.run(approve_alternative())
+    headers = employee["headers"]
+    base = "/api/v1/attendance/"
+    session = client.post(base + "sessions", headers=headers, json={"event_type": "check_in"})
+    assert session.status_code == 201
+    body = session.json()
+    assert body["requires_gps_capture"] and not body.get("verification_session_token")
+    assert body["requires_selfie"] and not body.get("challenge_type")
+    captured = datetime.now(timezone.utc).isoformat()
+    data = {
+        "session_id": body["id"], "session_token": body["session_token"], "idempotency_key": str(uuid4()),
+        "latitude": -6.2, "longitude": 106.8, "gps_accuracy_meters": 10,
+        "is_mock_location": False, "gps_captured_at": captured, "device_timestamp": captured,
+    }
+    data["time_exception_reason"] = "Penugasan tambahan"
+    rejected = client.post(base + "check-in", headers=headers, json={**data, "is_mock_location": True})
+    assert rejected.status_code == 422 and rejected.json()["code"] == "attendance_location_retry"
+    missing = client.post(base + "check-in", headers=headers, json=data)
+    assert missing.status_code == 422 and missing.json()["code"] == "attendance_selfie_required"
+    data.update(selfie_frame=make_frame(40))
+    accepted = client.post(base + "check-in", headers=headers, json=data)
+    assert accepted.status_code == 200 and accepted.json()["attendance_id"], accepted.json().get("code")

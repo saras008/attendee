@@ -21,15 +21,26 @@ DEFAULT_ROLES = {
 }
 
 
+async def bootstrap_organization(db):
+    org = await db.scalar(
+        select(Organization)
+        .where(Organization.deleted_at.is_(None), Organization.status == "active")
+        .order_by((Organization.code == "GRM").desc(), Organization.created_at, Organization.id)
+        .limit(1)
+    )
+    if org is None and await db.scalar(select(Organization.id).limit(1)) is None:
+        org = Organization(name="Griya Resik Mandiri", code="GRM", timezone=DEFAULT_TIMEZONE)
+        db.add(org)
+        await db.flush()
+    return org
+
+
 async def bootstrap():
     settings = get_settings()
+    if not settings.bootstrap_admin_password:
+        raise RuntimeError("Bootstrap requires the migration identity")
     async with AsyncSessionLocal() as db:
-        org_result = await db.execute(select(Organization).limit(1))
-        org = org_result.scalar_one_or_none()
-        if not org:
-            org = Organization(name="Default Organization", code="DEFAULT", timezone=DEFAULT_TIMEZONE)
-            db.add(org)
-            await db.flush()
+        org = await bootstrap_organization(db)
 
         role_map = {}
         for name, description in DEFAULT_ROLES.items():
@@ -42,9 +53,10 @@ async def bootstrap():
             role_map[name] = role
 
         email = settings.bootstrap_admin_email.lower()
-        result = await db.execute(select(User).where(User.email == email))
-        admin = result.scalar_one_or_none()
-        if not admin:
+        # Bootstrap is for a fresh installation. Never recreate a retired login.
+        if await db.scalar(select(User.id).limit(1)) is None:
+            if org is None:
+                raise RuntimeError("Bootstrap admin requires an active organization")
             admin = User(
                 organization_id=org.id,
                 email=email,

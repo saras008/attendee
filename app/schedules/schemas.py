@@ -59,7 +59,15 @@ class WorkScheduleUpdate(BaseModel):
     window_end_time: time | None = None
 
 
+class ShiftCopy(BaseModel):
+    source_office_id: UUID
+    shift_ids: list[UUID] = Field(min_length=1, max_length=100)
+    office_ids: list[UUID] = Field(min_length=1, max_length=100)
+    preview: bool = True
+
+
 class ShiftCreate(BaseModel):
+    office_id: UUID | None = None
     model_config = ConfigDict(str_strip_whitespace=True)
 
     name: str = Field(min_length=1, max_length=150)
@@ -79,7 +87,7 @@ class ShiftCreate(BaseModel):
 
 
 class ShiftUpdate(BaseModel):
-    model_config = ConfigDict(str_strip_whitespace=True)
+    model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
 
     name: str | None = Field(default=None, min_length=1, max_length=150)
     code: str | None = Field(default=None, min_length=1, max_length=50, pattern=CODE_PATTERN)
@@ -139,6 +147,7 @@ class EmployeeScheduleAssignmentCreate(BaseModel):
 
 
 class EmployeeShiftAssignmentCreate(BaseModel):
+    office_id: UUID
     shift_id: UUID
     effective_from: date
     effective_until: date
@@ -184,6 +193,7 @@ class WorkScheduleResponse(ORMModel):
 
 
 class ShiftResponse(ORMModel):
+    office_id: UUID
     id: UUID
     organization_id: UUID
     name: str
@@ -249,6 +259,7 @@ class EmployeeScheduleAssignmentResponse(ORMModel):
 
 
 class EmployeeShiftAssignmentResponse(ORMModel):
+    office_id: UUID | None
     id: UUID
     organization_id: UUID
     employee_id: UUID

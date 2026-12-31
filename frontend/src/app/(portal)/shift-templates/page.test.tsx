@@ -88,6 +88,7 @@ const orgItems = [
 
 const baseShift: Shift = {
   id: "shift-1",
+  office_id: "site-1",
   organization_id: "org-1",
   name: "Template Pagi",
   code: "PAGI",
@@ -104,6 +105,7 @@ const baseShift: Shift = {
 };
 
 function setupGet(options: {
+  sites?: { id: string; name: string; status: string }[];
   shifts?: Shift[];
   list?: Record<string, unknown>;
   detail?: ShiftDetail;
@@ -123,6 +125,8 @@ function setupGet(options: {
     if (path === "organizations") {
       return { items: orgs, total: orgs.length, page: 1, page_size: 100, pages: 1 };
     }
+    if (path === "admin/shifts/review") return [];
+    if (path === "admin/shifts/sites") return options.sites ?? [{ id: "site-1", name: "Site", status: "active" }];
     if (path === "admin/shifts") return list;
     if (path.startsWith("admin/shifts/")) return detail;
     throw new Error(`unexpected GET ${path}`);
@@ -153,6 +157,34 @@ describe("ShiftTemplatesPage", () => {
     setupGet();
     apiPost.mockResolvedValue(baseShift);
     apiPatch.mockResolvedValue(baseShift);
+  });
+
+  it("previews site copies before writing and shows skipped conflicts", async () => {
+    setupGet({ sites: [
+      { id: "site-1", name: "Jakarta", status: "active" },
+      { id: "site-2", name: "Bandung", status: "active" },
+      { id: "site-3", name: "Solo", status: "active" },
+    ] });
+    apiPost.mockResolvedValue([
+      { office_id: "site-2", code: "PAGI", source_id: "shift-1", reason: null },
+      { office_id: "site-3", code: "PAGI", source_id: "shift-1", reason: "Kode sudah digunakan" },
+    ]);
+    const user = userEvent.setup();
+    renderPage();
+    await user.click(await screen.findByRole("button", { name: "Salin dari Lokasi Lain" }));
+    const dialog = within(await screen.findByRole("dialog"));
+    await user.selectOptions(dialog.getByLabelText(/Lokasi sumber/), "site-1");
+    for (const name of [/PAGI/, /Bandung/, /Solo/]) {
+      await user.click(await dialog.findByRole("checkbox", { name }));
+    }
+    await user.click(dialog.getByText("Tinjau Salinan"));
+    expect(await dialog.findByText(/1 akan dibuat, 1 dilewati/)).toBeInTheDocument();
+    expect(apiPost).toHaveBeenCalledWith("admin/shifts/copy", {
+      source_office_id: "site-1", shift_ids: ["shift-1"], office_ids: ["site-2", "site-3"], preview: true,
+    });
+    await user.click(dialog.getByText("Konfirmasi Salin"));
+    expect(await dialog.findByText(/1 berhasil dibuat, 1 dilewati/)).toBeInTheDocument();
+    expect(apiPost).toHaveBeenLastCalledWith("admin/shifts/copy", expect.objectContaining({ preview: false }));
   });
 
   it("loads template shifts into a desktop table with server-side defaults and no WIB or employee count", async () => {
@@ -316,6 +348,7 @@ describe("ShiftTemplatesPage", () => {
       expect(apiPost).toHaveBeenCalledWith(
         "admin/shifts",
         {
+          office_id: "site-1",
           code: "S",
           name: "Template Siang",
           start_time: "07:00",
@@ -511,6 +544,7 @@ describe("ShiftTemplatesPage", () => {
       expect(apiPost).toHaveBeenCalledWith(
         "admin/shifts",
         {
+          office_id: "site-1",
           code: "M2",
           name: "Template Malam",
           start_time: "22:00",
@@ -614,7 +648,7 @@ describe("ShiftTemplatesPage", () => {
     await user.type(within(dialog).getByLabelText(/^Nama template/), "Duplikat");
     await user.click(within(dialog).getByRole("button", { name: "Simpan Template" }));
     expect(
-      await within(dialog).findByText("Kode template sudah digunakan di organisasi ini."),
+      await within(dialog).findByText("Kode template sudah digunakan di lokasi ini."),
     ).toBeInTheDocument();
     await user.click(within(dialog).getByRole("button", { name: "Batal" }));
     const confirmDialog = (await screen.findByText("Buang perubahan?")).closest(

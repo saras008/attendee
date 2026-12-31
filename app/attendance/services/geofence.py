@@ -84,7 +84,7 @@ async def validate_geofence(
             "Office is not authorized for this employee", code="unauthorized_office"
         )
 
-    if office_row["geofence_override_enabled"] and not policy.get("policy_versions"):
+    if office_row["geofence_override_enabled"] and not policy.get("policy_versions") and not policy.get("driver_location"):
         allowed_radius = int(office_row["geofence_radius"])
     else:
         configured = policy.get("geofence_radius_meters")
@@ -99,19 +99,23 @@ async def validate_geofence(
             raise ValidationError("Geofence radius is not configured") from exc
     allowed_radius = max(0, allowed_radius)
 
+    point = policy.get("driver_location") or {}
+    custom = point.get("mode") == "custom"
+    origin = "ST_SetSRID(ST_MakePoint(:origin_lon, :origin_lat), 4326)::geography" if custom else "location"
     geo_row = (
         await db.execute(
             text(
                 "SELECT ST_DWithin("
-                "  location, ST_SetSRID(ST_MakePoint(:lon, :lat), 4326)::geography, :radius"
+                f"  {origin}, ST_SetSRID(ST_MakePoint(:lon, :lat), 4326)::geography, :radius"
                 ") AS within_radius, "
                 "ST_Distance("
-                "  location, ST_SetSRID(ST_MakePoint(:lon, :lat), 4326)::geography"
+                f"  {origin}, ST_SetSRID(ST_MakePoint(:lon, :lat), 4326)::geography"
                 ") AS distance_meters "
                 "FROM offices WHERE id = CAST(:office_id AS uuid)"
             ),
             {
                 "office_id": str(office_id),
+                "origin_lon": point.get("longitude"), "origin_lat": point.get("latitude"),
                 "lon": lon,
                 "lat": lat,
                 "radius": allowed_radius,

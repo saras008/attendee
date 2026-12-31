@@ -24,8 +24,12 @@ import { useToast } from "@/components/ui/toast";
 import { useSession } from "@/hooks/use-session";
 import { api, ApiError } from "@/lib/api/client";
 import { endpoints } from "@/lib/api/endpoints";
-import type { Employee, EmployeeOffice, RoleItem } from "@/lib/api/types";
+import type { Employee, EmployeeOffice, RoleItem, Paginated, Shift } from "@/lib/api/types";
 import { ROLE_LABELS } from "@/lib/auth/permissions";
+import { QualificationPanel } from "@/components/employees/qualification-panel";
+import { EmploymentReview } from "@/components/employees/employment-review";
+import { PlacementHistory } from "@/components/employees/placement-history";
+import { employmentLabels, readinessLabels, saveIdentity } from "@/components/employees/identity";
 import { formatDate } from "@/lib/utils";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -38,9 +42,9 @@ const profileSchema = z.object({
   department_id: z.string().optional(),
   position_id: z.string().optional(),
   manager_id: z.string().optional(),
-  service_line: z.enum(["security", "cleaning", "manpower"]),
+  service_line: z.enum(["security", "cleaning", "manpower", "driver"]),
   hire_date: z.string().optional(),
-  status: z.string().min(1),
+  employment_status: z.string().min(1),
 });
 
 const accountSchema = z.object({
@@ -143,7 +147,7 @@ export default function EmployeeDetailPage() {
           manager_id: employeeQuery.data.manager_id ?? "",
           service_line: employeeQuery.data.service_line,
           hire_date: employeeQuery.data.hire_date ?? "",
-          status: employeeQuery.data.status ?? "active",
+          employment_status: employeeQuery.data.employment_status ?? "active",
         }
       : undefined,
   });
@@ -174,11 +178,12 @@ export default function EmployeeDetailPage() {
   const updateMutation = useMutation({
     mutationFn: (values: ProfileValues) => {
       const payload: Record<string, string | null | undefined> = {
-        employee_number: values.employee_number,
+        expected_updated_at: employeeQuery.data?.updated_at,
         full_name: values.full_name,
         department_id: values.department_id || null,
         position_id: values.position_id || null,
-        hire_date: values.hire_date || null,
+        ...(profileForm.getFieldState("hire_date").isDirty ? { hire_date: values.hire_date || null } : {}),
+        ...(profileForm.getFieldState("employment_status").isDirty ? { employment_status: values.employment_status } : {}),
       };
       if (profileForm.getFieldState("service_line").isDirty) {
         payload.service_line = values.service_line;
@@ -190,11 +195,13 @@ export default function EmployeeDetailPage() {
         payload.email = values.email || null;
         payload.phone = values.phone || null;
       }
-      return api.patch(endpoints.employees.detail(employeeId), payload);
+      return saveIdentity(reviewed => api.patch(endpoints.employees.detail(employeeId), { ...payload, identity_reviewed: reviewed }));
     },
     onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: ["employment", employeeId] });
       await queryClient.invalidateQueries({ queryKey: ["employee", employeeId] });
       await queryClient.invalidateQueries({ queryKey: ["employees"] });
+      await queryClient.invalidateQueries({ queryKey: ["employee-account", employeeId] });
       toast({ title: "Employee updated", variant: "success" });
     },
     onError: (error) => toast({ title: "Could not update employee", description: (error as Error).message, variant: "error" }),
@@ -207,7 +214,10 @@ export default function EmployeeDetailPage() {
       setOfficeId("");
       setMakePrimary(false);
       await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["employment", employeeId] }),
+        queryClient.invalidateQueries({ queryKey: ["placements", employeeId] }),
         queryClient.invalidateQueries({ queryKey: ["employee-offices", employeeId] }),
+        queryClient.invalidateQueries({ queryKey: ["employee", employeeId] }),
         queryClient.invalidateQueries({ queryKey: ["employees"] }),
       ]);
       toast({ title: "Penempatan lokasi disimpan", variant: "success" });
@@ -219,7 +229,10 @@ export default function EmployeeDetailPage() {
     mutationFn: (office_id: string) => api.delete(`employees/${employeeId}/offices/${office_id}`),
     onSuccess: async () => {
       await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["employment", employeeId] }),
+        queryClient.invalidateQueries({ queryKey: ["placements", employeeId] }),
         queryClient.invalidateQueries({ queryKey: ["employee-offices", employeeId] }),
+        queryClient.invalidateQueries({ queryKey: ["employee", employeeId] }),
         queryClient.invalidateQueries({ queryKey: ["employees"] }),
       ]);
       toast({ title: "Lokasi dihapus", variant: "success" });
@@ -233,6 +246,9 @@ export default function EmployeeDetailPage() {
       setTempPassword(data.temporary_password ?? null);
       accountForm.reset();
       await queryClient.invalidateQueries({ queryKey: ["employee-account", employeeId] });
+      await queryClient.invalidateQueries({ queryKey: ["employment", employeeId] });
+      await queryClient.invalidateQueries({ queryKey: ["employee", employeeId] });
+      await queryClient.invalidateQueries({ queryKey: ["employees"] });
       toast({ title: "Account created", variant: "success" });
     },
     onError: (error) => toast({ title: "Could not create account", description: (error as Error).message, variant: "error" }),
@@ -259,6 +275,9 @@ export default function EmployeeDetailPage() {
     mutationFn: (is_active: boolean) => api.patch(`${endpoints.employees.account(employeeId)}/status`, { is_active }),
     onSuccess: async () => {
       await queryClient.invalidateQueries({ queryKey: ["employee-account", employeeId] });
+      await queryClient.invalidateQueries({ queryKey: ["employment", employeeId] });
+      await queryClient.invalidateQueries({ queryKey: ["employee", employeeId] });
+      await queryClient.invalidateQueries({ queryKey: ["employees"] });
       toast({ title: "Account status updated", variant: "success" });
     },
     onError: (error) => toast({ title: "Could not update account", description: (error as Error).message, variant: "error" }),
@@ -280,6 +299,7 @@ export default function EmployeeDetailPage() {
       setNewRoleId("");
       setRoleOfficeId("");
       await queryClient.invalidateQueries({ queryKey: ["employee-account", employeeId] });
+      await queryClient.invalidateQueries({ queryKey: ["employment", employeeId] });
       toast({ title: "Role added", variant: "success" });
     },
     onError: (error) => toast({ title: "Could not add role", description: (error as Error).message, variant: "error" }),
@@ -289,6 +309,7 @@ export default function EmployeeDetailPage() {
     mutationFn: (userRoleId: string) => api.delete(`employees/${employeeId}/account/roles/${userRoleId}`),
     onSuccess: async () => {
       await queryClient.invalidateQueries({ queryKey: ["employee-account", employeeId] });
+      await queryClient.invalidateQueries({ queryKey: ["employment", employeeId] });
       toast({ title: "Role removed", variant: "success" });
     },
     onError: (error) => toast({ title: "Could not remove role", description: (error as Error).message, variant: "error" }),
@@ -303,6 +324,11 @@ export default function EmployeeDetailPage() {
       )
     ),
   );
+  const grantLabels = (account?.roles ?? []).map(grant => ({
+    id: grant.id, label: (ROLE_LABELS[grant.name] ?? grant.name) + (grant.office_id
+      ? " · " + (officesQuery.data?.find(o => o.office_id === grant.office_id)?.office_name ?? "Lokasi khusus") : ""),
+  }));
+  const currentAccess = grantLabels.map(g => g.label).join(", ") || "Tanpa peran";
   const selectedRole = availableRoles.find((role) => role.id === newRoleId);
   const requiresRoleOffice = selectedRole?.scope === "Lokasi";
   const roleOffices = (officesQuery.data ?? []).filter((office) => !account?.roles.some((grant) =>
@@ -355,7 +381,7 @@ export default function EmployeeDetailPage() {
     <div className="space-y-6 animate-fade-in">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
         <div className="flex items-start gap-3">
-          <Button asChild variant="ghost" size="icon" aria-label="Back to employees">
+          <Button asChild variant="ghost" size="icon" aria-label="Back to employees" data-tooltip="Kembali ke daftar karyawan">
             <Link href="/employees"><ArrowLeft /></Link>
           </Button>
           <div>
@@ -366,7 +392,10 @@ export default function EmployeeDetailPage() {
               {employee.phone ? ` · ${employee.phone}` : ""}
             </p>
             <div className="mt-2 flex flex-wrap gap-2">
-              <StatusBadge value={employee.status} />
+              <span>Profil</span><StatusBadge value={employee.status} />
+              <span>Hubungan kerja · {employmentLabels[employee.employment_status ?? ""] ?? "Belum tercatat"}</span>
+              {employee.account_status && <span>Akun · {({ active: "Aktif", inactive: "Nonaktif", unlinked: "Belum terhubung" })[employee.account_status]}</span>}
+              {employee.readiness && <span>Kesiapan · {readinessLabels[employee.readiness]}</span>}
               <span className="rounded-full bg-muted px-2 py-1 text-xs text-muted-foreground">Hired {formatDate(employee.hire_date)}</span>
               {employee.department_name ? <span className="rounded-full bg-muted px-2 py-1 text-xs text-muted-foreground">{employee.department_name}</span> : null}
               {employee.position_name ? <span className="rounded-full bg-muted px-2 py-1 text-xs text-muted-foreground">{employee.position_name}</span> : null}
@@ -400,11 +429,25 @@ export default function EmployeeDetailPage() {
       <Tabs value={tab} onValueChange={setTab}>
         <TabsList>
           <TabsTrigger value="profile">Profile</TabsTrigger>
+          {isHrAdmin && <TabsTrigger value="employment">Riwayat kerja</TabsTrigger>}
           <TabsTrigger value="assignments">Penugasan</TabsTrigger>
           {canManageAccount ? <TabsTrigger value="account">Account & roles</TabsTrigger> : null}
           {canReadAttendance ? <TabsTrigger value="attendance">Attendance history</TabsTrigger> : null}
         </TabsList>
 
+        {isHrAdmin && <TabsContent value="employment">
+          <Card><CardHeader><CardTitle>Riwayat hubungan kerja</CardTitle>
+            <CardDescription>Urutan terbaru dahulu. Data awal menunjukkan status saat migrasi.</CardDescription></CardHeader>
+            <CardContent>
+              {!employee.employment_history?.length && <p>Belum ada riwayat tercatat.</p>}
+              {employee.employment_history?.map((entry, index) => <div className="border-t py-3" key={index}>
+                <p className="font-medium">Periode {entry.period} · {employmentLabels[entry.employment_status]}</p>
+                <p className="text-sm text-muted-foreground">{entry.source === "baseline" ? "Data awal" : "Berlaku"} · {new Date(entry.effective_at).toLocaleString("id-ID")}
+                  {entry.hire_date && " · Mulai kerja " + formatDate(entry.hire_date)}</p>
+              </div>)}
+            </CardContent>
+          </Card>
+        </TabsContent>}
         <TabsContent value="profile">
           <Card>
             <CardHeader>
@@ -414,7 +457,7 @@ export default function EmployeeDetailPage() {
             <CardContent>
               <form className="grid gap-4 sm:grid-cols-2" onSubmit={profileForm.handleSubmit((values) => updateMutation.mutate(values))}>
                 <FormField label="Employee number" htmlFor="employee_number" error={profileForm.formState.errors.employee_number?.message} required>
-                  <Input id="employee_number" disabled={!canWrite} {...profileForm.register("employee_number")} />
+                  <Input id="employee_number" readOnly {...profileForm.register("employee_number")} />
                 </FormField>
                 <FormField label="Full name" htmlFor="full_name" error={profileForm.formState.errors.full_name?.message} required>
                   <Input id="full_name" disabled={!canWrite} {...profileForm.register("full_name")} />
@@ -432,14 +475,15 @@ export default function EmployeeDetailPage() {
                   <PositionPicker value={watchedPositionId} valueLabel={employee.position_name} onChange={(v) => profileForm.setValue("position_id", v, { shouldDirty: true })} ariaLabel="Position" placeholder="Select position" disabled={!canWrite} />
                 </FormField>
                 <FormField label="Lini layanan" htmlFor="service_line" hint="Menentukan menu kerja di aplikasi mobile." required>
-                  <Select id="service_line" disabled={!canWrite} {...profileForm.register("service_line")}>
+                  <Select id="service_line" disabled={!canWrite || employeeQuery.data?.service_line === "driver"} {...profileForm.register("service_line")}>
                     <option value="security">Sekuriti</option>
                     <option value="cleaning">Cleaning</option>
                     <option value="manpower">Manpower</option>
+                    <option value="driver" disabled>Driver</option>
                   </Select>
                 </FormField>
                 {isHrAdmin ? (
-                  <FormField label="Atasan langsung" htmlFor="manager_id" hint="Atasan dengan peran yang sesuai dapat meninjau pengajuan cuti karyawan ini.">
+                  <FormField label="Atasan langsung" htmlFor="manager_id" hint="Pilih atasan tetap dengan peran pengawas. Atur pengganti sementara di Penugasan. Perubahan jabatan tidak menambah hak akses.">
                     <EmployeePicker
                       value={watchedManagerId}
                       onChange={(value) => profileForm.setValue("manager_id", value, { shouldDirty: true })}
@@ -454,11 +498,9 @@ export default function EmployeeDetailPage() {
                 <FormField label="Hire date" htmlFor="hire_date">
                   <Input id="hire_date" type="date" disabled={!canWrite} {...profileForm.register("hire_date")} />
                 </FormField>
-                <FormField label="Status" htmlFor="status">
-                  <Select id="status" disabled={!canWrite} {...profileForm.register("status")}>
-                    <option value="active">Active</option>
-                    <option value="inactive">Inactive</option>
-                    <option value="on_leave">On leave</option>
+                <FormField label="Status hubungan kerja" htmlFor="employment_status" hint="Perubahan berlaku saat disimpan. Draf, penangguhan, berhenti dan arsip menonaktifkan akses. Akun tidak otomatis aktif kembali.">
+                  <Select id="employment_status" disabled={!canWrite} {...profileForm.register("employment_status")}>
+                    {Object.entries(employmentLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
                   </Select>
                 </FormField>
                 {canWrite ? (
@@ -473,6 +515,11 @@ export default function EmployeeDetailPage() {
         </TabsContent>
 
         <TabsContent value="assignments">
+          {isHrAdmin && canWrite && <EmploymentReview key={employeeId + accessScopeKey} employee={employee} scope={accessScopeKey} />}
+          {isHrAdmin && canWrite && <QualificationPanel key={employeeId + accessScopeKey + employee.service_line} employeeId={employeeId} scope={accessScopeKey} />}
+          {isHrAdmin && canWrite && employee.service_line !== "driver" && (
+            <PlacementHistory key={employeeId} employee={employee} scope={accessScopeKey} />
+          )}
           <Card>
             <CardHeader>
               <CardTitle>Lokasi kerja</CardTitle>
@@ -526,7 +573,7 @@ export default function EmployeeDetailPage() {
                         <Button
                           size="sm"
                           variant="ghost"
-                          aria-label="Remove office"
+                          aria-label="Remove office" data-tooltip="Hapus lokasi"
                           onClick={() => setPendingAction({
                             title: "Remove office assignment",
                             description: `Remove ${employee.full_name} from ${office.office_name ?? "this office"}? This may affect scope and scheduling.`,
@@ -547,6 +594,8 @@ export default function EmployeeDetailPage() {
               </div>
             </CardContent>
           </Card>
+          {(isHrAdmin || isSuperAdmin) && !!officesQuery.data?.length &&
+            <DirectShift key={employee.id} employee={employee} offices={officesQuery.data} />}
         </TabsContent>
 
         {canManageAccount ? <TabsContent value="account">
@@ -635,7 +684,7 @@ export default function EmployeeDetailPage() {
                               aria-label={`Remove role ${role.name}`}
                               onClick={() => setPendingAction({
                                 title: "Remove role",
-                                description: `Remove "${role.name}" from ${account.email}? This changes access immediately.`,
+                                description: `Sebelum · ${currentAccess}. Sesudah · ${grantLabels.filter(g => g.id !== role.id).map(g => g.label).join(", ") || "Tanpa peran"}. Sesi lama akan berakhir.`,
                                 confirmLabel: "Remove role",
                                 destructive: true,
                                 run: () => removeRoleMutation.mutateAsync(role.id),
@@ -684,7 +733,7 @@ export default function EmployeeDetailPage() {
                             const office = roleOffices.find((item) => item.office_id === roleOfficeId);
                             setPendingAction({
                               title: "Add role",
-                              description: `Berikan peran ${roleLabel} kepada ${account.email}${office ? ` di ${office.office_name}` : ""}?`,
+                              description: `Sebelum · ${currentAccess}. Sesudah · ${[...grantLabels.map(g => g.label), roleLabel + (office ? " · " + office.office_name : "")].join(", ")}.`,
                               confirmLabel: "Add role",
                               run: () => addRoleMutation.mutateAsync({
                                 name: selectedRole.name,
@@ -763,5 +812,64 @@ export default function EmployeeDetailPage() {
         onConfirm={runPendingAction}
       />
     </div>
+  );
+}
+
+function DirectShift({ employee, offices }: { employee: Employee; offices: EmployeeOffice[] }) {
+  const [selected, setSelected] = useState("");
+  const site = offices.length === 1 ? offices[0].office_id : selected;
+  const { toast } = useToast();
+  const options = useQuery({
+    queryKey: ["shifts", "direct", employee.organization_id, site],
+    enabled: !!site,
+    queryFn: async () => {
+      const items: Shift[] = [];
+      for (let page = 1; ; page++) {
+        const result = await api.get<Paginated<Shift>>(endpoints.shifts.list, {
+          params: { organization_id: employee.organization_id, office_id: site, status: "active", page, page_size: 100 },
+        });
+        items.push(...result.items);
+        if (page >= result.pages) return items;
+      }
+    },
+  });
+  const assign = useMutation({
+    mutationFn: (form: FormData) => api.post(`admin/shifts/assignments/${employee.id}`, {
+      office_id: site, shift_id: form.get("shift"), effective_from: form.get("start"), effective_until: form.get("end"),
+    }),
+    onSuccess: () => toast({ title: "Penugasan shift disimpan", variant: "success" }),
+  });
+  return (
+    <Card className="mt-4">
+      <CardHeader><CardTitle>Penugasan shift langsung</CardTitle></CardHeader>
+      <CardContent>
+        <form className="grid gap-4 text-sm sm:grid-cols-2" onSubmit={e => {
+          e.preventDefault();
+          assign.mutate(new FormData(e.currentTarget));
+        }}>
+          <label>Lokasi penugasan
+            <Select required value={site} onChange={e => { setSelected(e.target.value); assign.reset(); }}>
+              <option value="">Pilih lokasi</option>
+              {offices.map(o => <option key={o.office_id} value={o.office_id}>{o.office_name} · {o.office_code}</option>)}
+            </Select>
+          </label>
+          <label>Template shift
+            <Select key={site} name="shift" required disabled={!options.data?.length}>
+              <option value="">Pilih template aktif</option>
+              {options.data?.map(row => <option key={row.id} value={row.id}>
+                {row.code} · {row.name} · {row.start_time.slice(0,5)}–{row.end_time.slice(0,5)}
+              </option>)}
+            </Select>
+          </label>
+          <label>Mulai berlaku<Input required type="date" name="start" /></label>
+          <label>Berlaku sampai<Input required type="date" name="end" /></label>
+          {options.data?.length === 0 && <p>Lokasi ini belum memiliki template shift aktif. <Link className="underline"
+            href={`/shift-templates?organization_id=${employee.organization_id}&office_id=${site}`}>Buka template shift</Link></p>}
+          {options.isError && <p role="alert">Gagal memuat template shift.</p>}
+          {assign.isError && <p role="alert">{assign.error.message}</p>}
+          <Button disabled={assign.isPending || !options.data?.length}>Simpan penugasan shift</Button>
+        </form>
+      </CardContent>
+    </Card>
   );
 }

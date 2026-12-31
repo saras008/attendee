@@ -15,6 +15,7 @@ import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { useToast } from "@/components/ui/toast";
 import { api, ApiError } from "@/lib/api/client";
+import { fetchOffsetList } from "@/lib/api/offset-list";
 import { endpoints } from "@/lib/api/endpoints";
 import type { Office, Paginated } from "@/lib/api/types";
 import { cn, formatNumber } from "@/lib/utils";
@@ -74,12 +75,23 @@ export default function AnnouncementsPage() {
 
   const announcementsQuery = useQuery({
     queryKey: ["announcements"],
-    queryFn: () => api.get<Announcement[]>(endpoints.announcements.list),
+    queryFn: () => fetchOffsetList<Announcement>(endpoints.announcements.list),
   });
 
   const officesQuery = useQuery({
     queryKey: ["offices", "announcement-options"],
-    queryFn: () => api.get<Paginated<Office>>(endpoints.offices.list, { params: { page_size: 100 } }),
+    queryFn: async () => {
+      const items = new Map<string, Office>();
+      for (let page = 1; ; page++) {
+        const result = await api.get<Paginated<Office>>(endpoints.offices.list, {
+          params: { page, page_size: 100 },
+        });
+        for (const office of result.items) items.set(office.id, office);
+        if (page >= result.pages || items.size >= result.total || !result.items.length) {
+          return { items: [...items.values()], total: result.total };
+        }
+      }
+    },
   });
 
   const createMutation = useMutation({

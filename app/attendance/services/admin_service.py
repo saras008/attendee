@@ -122,6 +122,11 @@ async def create_policy(
         await _assert_no_active_overlap(
             db, org_id, payload.office_id, payload.effective_from, payload.effective_until
         )
+    from app.services.independent_review import require_review
+    if payload.status == "active":
+        await require_review(db, ctx, "Kebijakan kehadiran", payload.code, payload.model_dump(),
+                             f"GPS {payload.geofence_required} · biometrik {payload.biometric_required} · liveness {payload.liveness_required}",
+                             org=org_id)
     policy = AttendancePolicy(
         organization_id=org_id,
         office_id=payload.office_id,
@@ -250,6 +255,12 @@ async def update_policy(
             exclude_id=policy.id,
         )
     before = snapshot(policy)
+    protected = {"biometric_required", "geofence_required", "liveness_required", "geofence_radius_meters",
+                 "outside_geofence_action", "status", "office_id", "effective_from", "effective_until"}
+    if protected.intersection(data):
+        from app.services.independent_review import require_review
+        await require_review(db, ctx, "Ubah kebijakan kehadiran", policy.id, [before, data],
+                             ", ".join(sorted(protected.intersection(data))), org=policy.organization_id)
     for key, value in data.items():
         setattr(policy, key, value)
     try:

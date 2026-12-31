@@ -11,13 +11,13 @@ redis>=5.2,<7.0
 email-validator>=2.2,<3.0
 python-multipart>=0.0.20,<1.0
 httpx>=0.28,<1.0
-pytest>=8.3,<9.0
-pytest-asyncio>=0.25,<1.0
+pytest>=9.0.3,<10
+pytest-asyncio>=1.3,<2
 numpy>=2.0,<3.0
-Pillow>=11.0,<12.0
+Pillow>=13.0,<14
 opencv-python-headless>=4.10,<5.0
 onnxruntime>=1.19,<2.0
-cryptography>=43.0,<47.0
+cryptography>=50,<51
 boto3>=1.35,<2.0
 openpyxl>=3.1.5,<4
 
@@ -25,4 +25,5 @@ reportlab>=4.2,<5
 fido2>=2.3,<3
 
 asn1crypto>=1.5.1,<2
-pyOpenSSL>=25.3,<27
+pyOpenSSL>=26,<28
+pyzipper==0.4.0

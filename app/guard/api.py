@@ -329,23 +329,24 @@ async def patrol_exceptions(duty_date: date, office_id: UUID | None = None, ctx:
 
 
 @router.get("/monitoring/rounds")
-async def monitoring_rounds(duty_date: date, office_id: UUID | None = None, shift_id: UUID | None = None,
+async def monitoring_rounds(duty_date: date, office_id: UUID | None = None, shift_id: UUID | None = None, client_id: UUID | None = None,
                             ctx: TenantContext = Depends(get_tenant_context), db: AsyncSession = Depends(get_db)):
-    rows = await monitoring.rounds(db, ctx, office_id=office_id, date_from=duty_date, date_to=duty_date, shift_id=None)
+    rows = await monitoring.rounds(db, ctx, client_id=client_id, office_id=office_id, date_from=duty_date, date_to=duty_date, shift_id=None)
     shifts = {row["shift_id"]: row["shift_name"] for row in rows if row["shift_id"]}
-    return {"rounds": [row for row in rows if not shift_id or row["shift_id"] == shift_id],
+    return {"clients": await service.patrol_clients(db, ctx),
+            "rounds": [row for row in rows if not shift_id or row["shift_id"] == shift_id],
             "shifts": [{"id": id_, "name": name} for id_, name in shifts.items()]}
 
 
 @router.get("/monitoring/summary")
-async def monitoring_summary(date_from: date, date_to: date, office_id: UUID | None = None, shift_id: UUID | None = None,
+async def monitoring_summary(date_from: date, date_to: date, office_id: UUID | None = None, shift_id: UUID | None = None, client_id: UUID | None = None,
                              ctx: TenantContext = Depends(get_tenant_context), db: AsyncSession = Depends(get_db)):
-    rows = await monitoring.rounds(db, ctx, office_id=office_id, date_from=date_from, date_to=date_to, shift_id=shift_id)
+    rows = await monitoring.rounds(db, ctx, client_id=client_id, office_id=office_id, date_from=date_from, date_to=date_to, shift_id=shift_id)
     return monitoring.summarize(rows, date_from, date_to)
 
 
 @router.get("/monitoring/export")
-async def monitoring_export(date_from: date, date_to: date, office_id: UUID | None = None, shift_id: UUID | None = None,
+async def monitoring_export(date_from: date, date_to: date, office_id: UUID | None = None, shift_id: UUID | None = None, client_id: UUID | None = None,
                             kind: Literal["rounds", "scans"] = "rounds",
                             ctx: TenantContext = Depends(get_tenant_context), db: AsyncSession = Depends(get_db)):
     if not (ctx.is_super_admin or ctx.roles & monitoring.EXPORT_ROLES):
@@ -355,10 +356,10 @@ async def monitoring_export(date_from: date, date_to: date, office_id: UUID | No
     if kind == "scans":
         rows, total = await service.list_scans(
             db, ctx, office_id=office_id, date_from=date_from, date_to=date_to, finding_status=None,
-            page=1, page_size=10000, duty_basis=True, shift_id=shift_id, include_evidence=False,
+            page=1, page_size=10000, duty_basis=True, shift_id=shift_id, include_evidence=False, client_id=client_id,
         )
     else:
-        rows = await monitoring.rounds(db, ctx, office_id=office_id, date_from=date_from, date_to=date_to, shift_id=shift_id)
+        rows = await monitoring.rounds(db, ctx, client_id=client_id, office_id=office_id, date_from=date_from, date_to=date_to, shift_id=shift_id)
         total = len(rows)
     if total > 10000:
         raise ValidationError("Ekspor melebihi 10.000 baris. Persempit periode atau pilih lokasi.")
@@ -595,6 +596,7 @@ async def list_scans(
     duty_basis: bool = False,
     shift_id: UUID | None = None,
     assignment_id: UUID | None = None,
+    client_id: UUID | None = None,
     finding_status: Literal["normal", "anomaly", "incident"] | None = Query(default=None),
     ctx: TenantContext = Depends(get_tenant_context),
     db: AsyncSession = Depends(get_db),
@@ -602,7 +604,7 @@ async def list_scans(
     items, total = await service.list_scans(
         db, ctx, office_id=office_id, date_from=date_from, date_to=date_to,
         finding_status=finding_status, page=pagination.page, page_size=pagination.page_size,
-        duty_basis=duty_basis, shift_id=shift_id, assignment_id=assignment_id,
+        duty_basis=duty_basis, shift_id=shift_id, assignment_id=assignment_id, client_id=client_id,
     )
     signed_orgs = Counter(item["_organization_id"] for item in items if item.get("photo_url"))
     for organization_id, signed_count in signed_orgs.items():

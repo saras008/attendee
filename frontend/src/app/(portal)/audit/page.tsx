@@ -6,6 +6,7 @@ import { useMemo, useState } from "react";
 
 import { DataTable, type DataTableColumn } from "@/components/shared/data-table";
 import { OrganizationPicker } from "@/components/shared/entity-pickers";
+import { ListControls, useListPage } from "@/components/shared/list-controls";
 import { PageHeader } from "@/components/shared/page-header";
 import { Pagination } from "@/components/shared/pagination";
 import { Button } from "@/components/ui/button";
@@ -36,7 +37,8 @@ function JsonBlock({ value }: { value: unknown }) {
 }
 
 export default function AuditPage() {
-  const [page, setPage] = useState(1);
+  const {page,setPage,size,setSize} = useListPage(25);
+  const [sort,setSort] = useState("desc");
   const [action, setAction] = useState("");
   const [resourceType, setResourceType] = useState("");
   const [organizationId, setOrganizationId] = useState("");
@@ -45,12 +47,12 @@ export default function AuditPage() {
   const typeDebounced = useDebouncedValue(resourceType);
 
   const query = useQuery({
-    queryKey: ["audit", page, actionDebounced, typeDebounced, organizationId],
+    queryKey: ["audit", page, size, sort, actionDebounced, typeDebounced, organizationId],
     queryFn: () =>
       api.get<Paginated<AuditLogItem>>(endpoints.audit.list, {
         params: {
           page,
-          page_size: 25,
+          page_size: size, sort_dir: sort,
           action: actionDebounced || undefined,
           resource_type: typeDebounced || undefined,
           organization_id: organizationId || undefined,
@@ -59,10 +61,10 @@ export default function AuditPage() {
   });
 
   const columns: DataTableColumn<AuditRow>[] = [
-    { key: "created_at", header: "When", cell: (row) => formatDateTime(row.created_at) },
+    { key: "created_at", header: "Waktu", cell: (row) => formatDateTime(row.created_at) },
     {
       key: "action",
-      header: "Action",
+      header: "Tindakan",
       cell: (row) => (
         <div>
           <p className="font-medium">{humanizeAuditAction(row.action)}</p>
@@ -72,7 +74,7 @@ export default function AuditPage() {
     },
     {
       key: "resource",
-      header: "Resource",
+      header: "Objek",
       cell: (row) => (
         <div>
           <p>{row.resource_label ?? humanizeResourceType(row.resource_type)}</p>
@@ -82,7 +84,7 @@ export default function AuditPage() {
     },
     {
       key: "actor",
-      header: "Actor",
+      header: "Pelaku",
       cell: (row) => row.actor_name ? (
         <div>
           <p>{row.actor_name}</p>
@@ -90,11 +92,11 @@ export default function AuditPage() {
         </div>
       ) : row.actor_id ? <span className="font-mono text-xs">{row.actor_id.slice(0, 8)}</span> : "—",
     },
-    { key: "organization", header: "Organization", cell: (row) => row.organization_name ?? <span className="font-mono text-xs">{row.organization_id.slice(0, 8)}</span> },
+    { key: "organization", header: "Organisasi", cell: (row) => row.organization_name ?? <span className="font-mono text-xs">{row.organization_id.slice(0, 8)}</span> },
     {
       key: "details",
       header: "",
-      cell: (row) => <Button size="sm" variant="ghost" onClick={() => setSelected(row)}>Details</Button>,
+      cell: (row) => <Button size="sm" variant="ghost" onClick={() => setSelected(row)}>Rincian</Button>,
       className: "w-24",
     },
   ];
@@ -104,8 +106,8 @@ export default function AuditPage() {
   return (
     <div className="space-y-4 animate-fade-in">
       <PageHeader
-        title="Audit logs"
-        description="Backend audit trail for security and compliance actions. Open details to inspect before/after changes."
+        title="Log audit"
+        description="Buka rincian untuk melihat data sebelum dan sesudah perubahan."
       />
 
       <Card>
@@ -115,8 +117,8 @@ export default function AuditPage() {
               <Search className="absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
               <Input
                 className="pl-9"
-                placeholder="Filter by action"
-                aria-label="Filter by action"
+                placeholder="Filter tindakan"
+                aria-label="Filter tindakan"
                 value={action}
                 onChange={(event) => {
                   setAction(event.target.value);
@@ -125,8 +127,8 @@ export default function AuditPage() {
               />
             </div>
             <Input
-              placeholder="Resource type (e.g. employee, attendance)"
-              aria-label="Resource type"
+              placeholder="Jenis objek"
+              aria-label="Jenis objek"
               value={resourceType}
               onChange={(event) => {
                 setResourceType(event.target.value);
@@ -139,16 +141,20 @@ export default function AuditPage() {
                 setOrganizationId(value);
                 setPage(1);
               }}
-              placeholder="All organizations"
-              ariaLabel="Organization filter"
+              placeholder="Semua organisasi"
+              ariaLabel="Filter organisasi"
             />
           </div>
+          <ListControls size={size} sort={sort} choices={{desc:"Terbaru",asc:"Terlama"}}
+            onSize={value => {setSize(value);setPage(1);}}
+            onSort={value => {setSort(value);setPage(1);}}
+            reset={() => {setAction("");setResourceType("");setOrganizationId("");setPage(1);setSort("desc");}} />
           <div className="flex flex-wrap gap-2 text-xs text-muted-foreground">
-            <span>Active filters:</span>
-            {action ? <span className="rounded-full bg-muted px-2 py-1">Action: {action}</span> : null}
-            {resourceType ? <span className="rounded-full bg-muted px-2 py-1">Resource: {resourceType}</span> : null}
-            {organizationId ? <span className="rounded-full bg-muted px-2 py-1">Organization selected</span> : null}
-            {!action && !resourceType && !organizationId ? <span>None</span> : null}
+            <span>Filter aktif</span>
+            {action ? <span className="rounded-full bg-muted px-2 py-1">Tindakan · {action}</span> : null}
+            {resourceType ? <span className="rounded-full bg-muted px-2 py-1">Objek · {resourceType}</span> : null}
+            {organizationId ? <span className="rounded-full bg-muted px-2 py-1">Organisasi dipilih</span> : null}
+            {!action && !resourceType && !organizationId ? <span>Tidak ada</span> : null}
           </div>
         </CardContent>
       </Card>
@@ -157,16 +163,16 @@ export default function AuditPage() {
         <Alert variant="destructive">
           <div className="space-y-2">
             <p>{(query.error as Error).message}</p>
-            <Button size="sm" variant="outline" onClick={() => query.refetch()}>Retry</Button>
+            <Button size="sm" variant="outline" onClick={() => query.refetch()}>Coba lagi</Button>
           </div>
         </Alert>
       ) : query.isPending ? (
-        <LoadingBlock label="Loading audit events…" />
+        <LoadingBlock label="Memuat kejadian audit…" />
       ) : query.data?.items.length ? (
         <div className="space-y-3">
           <Card>
             <CardContent className="p-0">
-              <DataTable columns={columns} data={query.data.items} getRowId={(row: any) => row.id} />
+              <DataTable columns={columns} data={query.data.items} getRowId={(row) => row.id} />
             </CardContent>
           </Card>
           <Pagination result={query.data} page={page} onPageChange={setPage} />
@@ -174,7 +180,7 @@ export default function AuditPage() {
       ) : (
         <Card>
           <CardContent>
-            <EmptyState title="No audit events" description="No events match the current filters." />
+            <EmptyState title={action || resourceType || organizationId ? "Tidak ada kejadian yang cocok" : "Belum ada kejadian audit"} description="Periksa filter dan halaman yang dipilih." />
           </CardContent>
         </Card>
       )}
@@ -193,6 +199,9 @@ export default function AuditPage() {
                 <div><p className="text-muted-foreground">Actor</p><p className="font-medium">{selected.actor_name ?? "—"}</p><p className="font-mono text-xs break-all text-muted-foreground">{selected.actor_email ?? selected.actor_id ?? "—"}</p></div>
                 <div><p className="text-muted-foreground">Resource</p><p className="font-medium">{selected.resource_label ?? humanizeResourceType(selected.resource_type)}</p>{selected.resource_id ? <p className="text-xs text-muted-foreground">Referensi: {selected.resource_id.slice(0, 8)}</p> : null}</div>
                 <div><p className="text-muted-foreground">Organization</p><p className="font-medium">{selected.organization_name ?? "—"}</p></div>
+                {selected.request_id && <div><p className="text-muted-foreground">ID permintaan</p>
+                  <p className="break-all font-mono text-xs">{selected.request_id}</p>
+                  <p>{selected.category === "security" ? "Keamanan" : "Bisnis"} · {selected.result ?? "Tercatat"}</p></div>}
                 <div><p className="text-muted-foreground">IP address</p><p className="font-mono text-xs break-all">{selected.ip_address ?? "—"}</p></div>
               </div>
               <div>

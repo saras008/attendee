@@ -190,3 +190,96 @@ def test_live_report_uses_profile_unless_attendance_is_linked_to_assignment(clie
     asyncio.run(link())
     row = next(item for item in overview()["on_duty"] if item["employee_id"] == str(employee_id))
     assert (row["service_line"], row["service_line_source"], row["post_name"]) == ("security", "assignment", "Pos Security")
+
+
+def test_client_totals_ignore_detail_cap_and_refresh_on_revocation(client, seed, employee):
+    import asyncio
+    from datetime import timedelta
+    from uuid import UUID, uuid4
+
+    from sqlalchemy import delete
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+    from app.models.entities import AttendanceRecord, ClientCompany, ClientServiceContract, UserRole
+    from tests.conftest import engine
+
+    org = seed["org"].id
+    office = UUID(employee["office_id"])
+    viewer, user = _client_account(client, seed, {"id": str(office)}, "aggregate@example.com")
+    now = datetime.now(ZoneInfo("Asia/Jakarta"))
+    company = client.post(
+        "/api/v1/client-portal/admin/customers",
+        headers=auth_headers(client),
+        json={
+            "name": "Aggregate",
+            "code": "AGGREGATE",
+            "user_ids": [user],
+            "contracts": [
+                {"office_id": str(office), "service_line": "security", "start_date": "2025-01-01"}
+            ],
+        },
+    )
+    assert company.status_code == 201, company.text
+
+    async def stage():
+        async with AsyncSession(engine) as db:
+            for index in range(202):
+                at = now - timedelta(days=index)
+                db.add(AttendanceRecord(
+                    organization_id=org,
+                    office_id=office,
+                    employee_id=UUID(employee["employee_id"]),
+                    attendance_type="check_in",
+                    status="accepted",
+                    occurred_at=at,
+                    actual_check_in=at,
+                    attendance_date=at.date(),
+                    service_line_at_entry="cleaning" if index == 0 else "security",
+                    late_minutes=1 if index < 2 else 0,
+                    idempotency_key=str(uuid4()),
+                ))
+            await db.commit()
+
+    async def revoke():
+        async with AsyncSession(engine) as db:
+            await db.execute(delete(UserRole).where(UserRole.user_id == UUID(user)))
+            await db.commit()
+
+    asyncio.run(stage())
+    url = "/api/v1/client-portal/overview"
+    response = client.get(url, headers=viewer)
+    assert response.status_code == 200, response.text
+    assert "no-store" in response.headers["cache-control"]
+    data = response.json()
+    assert data["summary"]["on_duty_count"] == 201
+    assert data["summary"]["late_count"] == 1
+    assert data["service_metrics"][0]["on_duty_count"] == 201
+    assert data["on_duty"] == data["roster"] == data["patrol_logs"] == []
+    async def add_owner(line):
+        async with AsyncSession(engine) as db:
+            owner = ClientCompany(organization_id=org, name=line, code=line)
+            db.add(owner)
+            await db.flush()
+            contract = ClientServiceContract(
+                organization_id=org, client_company_id=owner.id, office_id=office,
+                service_line=line, start_date=now.date() - timedelta(days=1), id=uuid4(),
+            )
+            contract_id = contract.id
+            db.add(contract)
+            await db.commit()
+            return contract_id
+
+    asyncio.run(add_owner("cleaning"))
+    assert client.get(url, headers=viewer).status_code == 200
+    conflict = asyncio.run(add_owner("security"))
+    assert client.get(url, headers=viewer).status_code == 403
+
+    async def clear_conflict():
+        async with AsyncSession(engine) as db:
+            await db.execute(delete(ClientServiceContract).where(ClientServiceContract.id == conflict))
+            await db.commit()
+
+    asyncio.run(clear_conflict())
+    assert client.get(url, headers=viewer).status_code == 200
+    asyncio.run(revoke())
+    assert client.get(url, headers=viewer).status_code in (401, 403)

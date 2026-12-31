@@ -1,0 +1,42 @@
+# Standalone project for the independent database host. No application environment.
+name: attendance-production-replica
+services:
+  receipt-replica:
+    image: postgis/postgis:16-3.4
+    entrypoint: ["/bin/sh", "/opt/receipt.sh"]
+    command: ["replica"]
+    environment:
+      PGDATA: /var/lib/postgresql/data/replica
+      PRIMARY_BIND_IP: ${PRIMARY_BIND_IP:?Private primary IPv4 required}
+      REPLICA_BIND_IP: ${REPLICA_BIND_IP:?Private IPv4 of this host required}
+      RECEIPT_STANDBY: ${RECEIPT_STANDBY:?Dedicated receipt slot required}
+    ports:
+      - "${REPLICA_BIND_IP:?Private IPv4 required}:5432:5432"
+    volumes:
+      - replica_data:/var/lib/postgresql/data
+      - ./docker/receipt.sh:/opt/receipt.sh:ro
+      - ${REPLICA_SECRET_DIR:?Private replica certificate directory}/server.crt:/run/input/server.crt:ro
+      - ${REPLICA_SECRET_DIR:?Private replica certificate directory}/server.key:/run/input/server.key:ro
+      - ${REPLICA_SECRET_DIR:?Private replica certificate directory}/primary-ca.crt:/run/input/primary-ca.crt:ro
+      - ${REPLICA_SECRET_DIR:?Private replica certificate directory}/replica.pass:/run/input/replica.pass:ro
+    tmpfs:
+      - /run/receipt:size=4m,mode=0700,noexec,nosuid,nodev
+      - /run/postgresql:size=8m,mode=0755,noexec,nosuid,nodev
+      - /tmp:size=64m,mode=1777,noexec,nosuid,nodev
+    read_only: true
+    security_opt: ["no-new-privileges:true"]
+    init: true
+    restart: unless-stopped
+    stop_grace_period: 60s
+    shm_size: 256mb
+    healthcheck:
+      test: ["CMD", "/bin/sh", "/opt/receipt.sh", "healthy"]
+      start_period: 120s
+      interval: 10s
+      timeout: 6s
+      retries: 12
+    logging:
+      driver: json-file
+      options: {max-size: 20m, max-file: "5"}
+volumes:
+  replica_data:

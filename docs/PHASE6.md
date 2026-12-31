@@ -52,7 +52,7 @@ Node 20.9+ is required; the Docker image uses Node 22 Alpine.
 
 ## 3. Design system
 
-`frontend/src/app/globals.css` defines HSL design tokens for light and dark themes: background, foreground, card, popover, primary, secondary, muted, accent, destructive, border, input, ring, success, warning, info, and radius. Tailwind 4 `@theme` maps those tokens to utilities such as `bg-card`, `text-muted-foreground`, and `border-input`.
+`frontend/src/app/globals.css` defines HSL design tokens for light and dark themes: background, foreground, card, popover, primary, secondary, muted, accent, destructive, border, input, ring, success, warning, info, and radius. It also defines the operations palette (`ink`, `paper`, `line`, `jade`, `signal-amber`, `brick`, `info-blue`, `ops-muted`) and display/sans font tokens. Tailwind 4 `@theme` maps those tokens to utilities such as `bg-card`, `text-muted-foreground`, `border-input`, and `font-display`. The portal uses Barlow and Barlow Condensed through `next/font/google`.
 
 Reusable shadcn-style primitives live in `frontend/src/components/ui`:
 
@@ -150,9 +150,9 @@ Unauthenticated page requests are redirected to `/login?next=...` by `frontend/s
 - Shared dashboard component rules are documented in
   `frontend/docs/DASHBOARD_DESIGN_SYSTEM.md`, including density, KPI, action, chart,
   status-color, empty-state, and accessibility invariants.
-- Dashboard shell uses a consistent navy workforce-navigation rail, bright operational
-  workspace, elevated white cards, solid semantic KPI icons, compact global filters,
-  and responsive action/analytics grids modeled on the supplied WSAMS reference.
+- Dashboard shell uses a deep pine workforce-navigation rail, mineral-paper
+  workspace, low-radius flat bordered panels, an integrated KPI band, a dark
+  shift-coverage console, and responsive action/analytics grids.
   All operational values remain backend-authoritative; no reference screenshot data,
   employee images, approval handlers, or external template scripts are copied.
 - Tailwind source files are explicitly registered in `globals.css`. This prevents the

@@ -11,6 +11,7 @@ from app.biometrics.services._common import (
     secrets_match, utcnow,
 )
 from app.biometrics.services.biometric_encryption import BiometricEncryptionService
+from app.biometrics.services.privacy import require_consent
 from app.biometrics.services.pipeline import FaceProcessingPipeline
 from app.biometrics.schemas.enrollment import EnrollmentCaptureRequest
 from app.core.config import get_settings
@@ -82,6 +83,7 @@ async def _start_session(
 ) -> tuple[FaceEnrollmentSession, str, str]:
     settings = get_settings()
     employee_id = employee.id
+    await require_consent(db, employee.organization_id, employee_id)
     in_progress = await db.scalar(
         select(FaceEnrollmentSession.id).where(
             FaceEnrollmentSession.organization_id == employee.organization_id,
@@ -146,6 +148,7 @@ async def capture(
     if session is None:
         raise NotFoundError("Enrollment session not found")
     await _authorize_session(db, ctx, session, self_service=self_service)
+    await require_consent(db, session.organization_id, session.employee_id)
     if not secrets_match(hash_secret(payload.session_token), session.session_token_hash):
         raise ValidationError("Invalid enrollment session token")
     if session.status != "awaiting_capture":
@@ -218,6 +221,7 @@ async def capture(
         template_id=template_id,
     )
     template = BiometricTemplate(
+        expires_at=await require_consent(db, session.organization_id, session.employee_id),
         id=template_id,
         organization_id=session.organization_id,
         employee_id=session.employee_id,
@@ -273,6 +277,7 @@ async def submit(
     if session is None:
         raise NotFoundError("Enrollment session not found")
     await _authorize_session(db, ctx, session, self_service=self_service)
+    await require_consent(db, session.organization_id, session.employee_id)
     if not secrets_match(hash_secret(session_token), session.session_token_hash):
         raise ValidationError("Invalid enrollment session token")
     if session.status != "captured" or session.submitted_template_id is None:

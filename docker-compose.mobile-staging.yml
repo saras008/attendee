@@ -1,0 +1,68 @@
+# Standalone stack. Never merge this with the development or production files.
+name: smart-attendance-staging
+services:
+  staging-db:
+    image: postgis/postgis:16-3.4
+    environment:
+      POSTGRES_DB: attendance_staging
+      POSTGRES_USER: staging
+      POSTGRES_PASSWORD: ${STAGING_DB_PASSWORD:?Use scripts/staging.sh}
+    volumes: [staging_database:/var/lib/postgresql/data]
+    networks: [private]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "staging", "-d", "attendance_staging"]
+      interval: 3s
+      timeout: 3s
+      retries: 25
+  staging-cache:
+    image: redis:7.4-alpine
+    environment:
+      REDISCLI_AUTH: ${STAGING_REDIS_PASSWORD:?Use scripts/staging.sh}
+    command: ["sh", "-ec", 'exec redis-server --requirepass "$$REDISCLI_AUTH"']
+    volumes: [staging_cache:/data]
+    networks: [private]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      timeout: 3s
+      retries: 25
+  staging-api:
+    build: .
+    command: ["sh", "-ec", "alembic upgrade head && python -m app.bootstrap && exec uvicorn app.main:app --host 0.0.0.0 --port 8000"]
+    environment:
+      APP_ENV: staging
+      SECRET_KEY: ${STAGING_SECRET_KEY:?Use scripts/staging.sh}
+      BOOTSTRAP_ADMIN_EMAIL: admin@staging.example.test
+      BOOTSTRAP_ADMIN_PASSWORD: ${STAGING_ADMIN_PASSWORD:?Use scripts/staging.sh}
+      DATABASE_URL: postgresql+asyncpg://staging:${STAGING_DB_PASSWORD:?}@staging-db:5432/attendance_staging
+      REDIS_URL: redis://:${STAGING_REDIS_PASSWORD:?}@staging-cache:6379/0
+      ATTENDANCE_EVIDENCE_STORAGE_BACKEND: local
+      ATTENDANCE_EVIDENCE_LOCAL_DIR: /app/storage/attendance-evidence
+      BIOMETRIC_ENABLED: "false"
+      ATTENDANCE_EVIDENCE_ENABLED: "false"
+      DEVICE_NOTIFICATIONS_ENABLED: "false"
+    depends_on:
+      staging-db: {condition: service_healthy}
+      staging-cache: {condition: service_healthy}
+    volumes: [staging_photos:/app/storage/attendance-evidence]
+    networks: [private]
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8000/health/ready"]
+      interval: 5s
+      timeout: 4s
+      retries: 30
+  staging-edge:
+    image: caddy:2.9-alpine
+    command: ["caddy", "reverse-proxy", "--from", ":8080", "--to", "http://staging-api:8000"]
+    ports: ["127.0.0.1:18080:8080"]
+    networks: [private, ingress]
+    depends_on:
+      staging-api: {condition: service_healthy}
+networks:
+  private:
+    internal: true
+  ingress: {}
+volumes:
+  staging_database: {}
+  staging_cache: {}
+  staging_photos: {}

@@ -35,7 +35,7 @@ export type Catalog = {
   manage: boolean;
   viewer_id: string;
   items: Version[];
-  offices: Option[];
+  offices: (Option & { timezone: string; status: string })[];
   positions: Option[];
   defaults: Rules;
 };
@@ -95,6 +95,7 @@ export const fields: Record<string, [string, number, number?, number?, string?]>
   maximum_daily_work_minutes: ["Maksimum kerja harian", 3, 1, 1440, "menit"],
   allow_multiple_breaks: ["Istirahat lebih dari sekali", 3],
   maximum_break_minutes: ["Batas istirahat", 3, 0, 1440, "menit"],
+  allow_unscheduled_attendance: ["Ajukan kehadiran tanpa jadwal (wajib wajah dan radius lokasi)", 3],
   allow_offline_submission: ["Absensi luring", 4],
   offline_window_minutes: ["Batas sinkronisasi", 4, 1, 1440, "menit"],
   require_supervisor_approval: ["Persetujuan supervisor", 4],

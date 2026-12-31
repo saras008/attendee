@@ -10,7 +10,8 @@ import {
   Siren,
   Users,
 } from "lucide-react";
-import { notFound } from "next/navigation";
+import Link from "next/link";
+import { notFound, redirect } from "next/navigation";
 import { type ReactNode, useCallback, useEffect, useMemo, useState } from "react";
 
 import { PageHeader } from "@/components/shared/page-header";
@@ -193,8 +194,17 @@ type MonitorRow = {
 type ProofTarget = { title: string; meta: string[]; evidence: boolean };
 
 export default function ClientPortalPage() {
-  const { can } = useSession();
-  const canRead = can("client_portal.read") || can("dashboard.read");
+  const { can, session } = useSession();
+  if (can("driver.portal_only")) redirect("/driver/portal");
+  if (!session || !can("client_portal.read") || session.permissions.release_features?.client_portal !== true) notFound();
+  const { user_id, organization_id, release_features } = session.permissions;
+  return <ActivePortal key={JSON.stringify([user_id, organization_id, release_features])} />;
+}
+
+function ActivePortal() {
+  const { can, session } = useSession();
+  const showRoster = session?.permissions.release_features?.roster === true && !session.permissions.roles.includes("client_viewer");
+  const showBilling = session?.permissions.release_features?.billing === true;
   const [service, setService] = useState<ServiceFilter>("all");
   const [focus, setFocus] = useState<FocusFilter>("all");
   const [site, setSite] = useState("all");
@@ -220,7 +230,6 @@ export default function ClientPortalPage() {
   }, [site]);
 
   useEffect(() => {
-    if (!canRead) return;
     let active = true;
     const fetchOverview = async () => {
       try {
@@ -242,9 +251,7 @@ export default function ClientPortalPage() {
     };
     void fetchOverview();
     return () => { active = false; };
-  }, [canRead, site]);
-
-  if (!canRead) notFound();
+  }, [site]);
 
   const serviceLabel = useMemo(
     () => new Map((overview?.services ?? []).map((item) => [item.code, item.label])),
@@ -263,13 +270,13 @@ export default function ClientPortalPage() {
     [overview?.patrol_logs, service],
   );
   const visibleBilling = useMemo(
-    () => (overview?.billing_reports ?? [])
+    () => (showBilling ? overview?.billing_reports ?? [] : [])
       .map((report) => ({
         ...report,
         rows: report.rows.filter((row) => service === "all" || row.service_line === service),
       }))
       .filter((report) => report.rows.length > 0),
-    [overview?.billing_reports, service],
+    [overview?.billing_reports, service, showBilling],
   );
   const visibleServiceMetrics = useMemo(
     () => (overview?.service_metrics ?? []).filter(
@@ -426,7 +433,7 @@ export default function ClientPortalPage() {
         </table>
       </div>
     </section>,
-    <section key="roster" className="space-y-3">
+    showRoster && <section key="roster" className="space-y-3">
       <h2 className="text-lg font-semibold">Penempatan Hari Ini</h2>
       <div className="grid gap-3 md:grid-cols-2">
         {visibleRoster.map((item) => (
@@ -452,7 +459,7 @@ export default function ClientPortalPage() {
         ) : null}
       </div>
     </section>,
-    <section key="billing" className="space-y-3">
+    showBilling && <section key="billing" className="space-y-3">
       <h2 className="text-lg font-semibold">Laporan Layanan</h2>
       <p className="text-sm text-muted-foreground">Hanya laporan disetujui yang ditampilkan, dibatasi pada lokasi & layanan kontrak.</p>
       {visibleBilling.map((report) => (
@@ -501,6 +508,7 @@ export default function ClientPortalPage() {
         description={`${overview.organization?.name ?? "Perusahaan"} · Data dibatasi pada layanan dan lokasi dalam kontrak aktif.`}
         actions={
           <div className="flex items-center gap-2">
+            {can("driver.reports") && <Link className="text-sm font-medium text-teal-800 underline" href="/driver/reports">Laporan Driver</Link>}
             <span className="inline-flex items-center gap-1.5 rounded-full bg-[#DCFCE7] px-2.5 py-1 font-mono text-xs tabular-nums text-[#166534]">
               <span aria-hidden="true" className="size-2 rounded-full bg-[#15803D]" />
               Diperbarui {generatedAt} {portalZone}
@@ -527,6 +535,8 @@ export default function ClientPortalPage() {
               {overview.services.map((item) => (
                 <button key={item.code} type="button" onClick={() => setService(item.code)} className={cn("rounded-full px-3 py-1.5 text-xs font-medium", service === item.code ? "bg-[#155EEF] text-white" : "border bg-white text-slate-600")}>{item.label}</button>
               ))}
+              {session?.permissions.roles.includes("client_viewer") && can("driver.reports") &&
+                <Link href="/driver/portal" className="rounded-full border bg-white px-3 py-1.5 text-xs font-medium">Driver</Link>}
             </div>
           ) : (
             <p className="text-sm text-muted-foreground">Layanan kontrak: {overview.services[0]?.label ?? "Belum ada layanan aktif"}</p>

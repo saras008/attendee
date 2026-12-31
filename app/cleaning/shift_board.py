@@ -1,4 +1,4 @@
-from datetime import date, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta
 from hashlib import sha256
 from uuid import UUID
 
@@ -10,12 +10,33 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.cleaning import portfolio, service
 from app.cleaning.inspection_state import inspection_status, latest_decision
 from app.cleaning.schemas import (
-    ChangePackageMembers, ChangeCleaningAssignment, CleaningShiftBoard, CopyCleaningAssignments, PublishedAreaAssignmentCreate,
-    ShiftBoardAssignment, ShiftBoardWorker,
+    ChangeCleaningAssignment,
+    ChangePackageMembers,
+    CleaningShiftBoard,
+    CopyCleaningAssignments,
+    PublishedAreaAssignmentCreate,
+    ShiftBoardAssignment,
+    ShiftBoardWorker,
 )
-from app.core.exceptions import AppError, ConflictError, ForbiddenError, NotFoundError, ValidationError
+from app.core.exceptions import (
+    AppError,
+    ConflictError,
+    ForbiddenError,
+    NotFoundError,
+    ValidationError,
+)
 from app.models.entities import (
-    CleaningActivity, CleaningArea, CleaningAreaAssignment, CleaningPackageMember, CleaningWeekPattern, CleaningWeekPatternRun, Employee, Office, RosterAssignment, RosterPost, Shift,
+    CleaningActivity,
+    CleaningArea,
+    CleaningAreaAssignment,
+    CleaningPackageMember,
+    CleaningWeekPattern,
+    CleaningWeekPatternRun,
+    Employee,
+    Office,
+    RosterAssignment,
+    RosterPost,
+    Shift,
 )
 from app.permissions.context import TenantContext
 from app.schedules.services import shift_matrix_service as matrix
@@ -44,22 +65,23 @@ async def board(db: AsyncSession, ctx: TenantContext, office_id: UUID, duty_date
     employees = dict((await db.execute(select(scope.c.id, scope.c.full_name).order_by(scope.c.full_name))).all())
     week = await db.scalar(matrix._week_query(office, _monday(duty_date)))
     published = week is not None and week.status == "published"
-    cells = await matrix._saved_cells(db, scope, duty_date, duty_date) if published else {}
+    cells = await matrix._saved_cells(db, office, scope, duty_date, duty_date) if published else {}
     leave = await matrix._leave_days(db, scope, duty_date, duty_date)
     shifts = {shift.id: shift for shift in await db.scalars(select(Shift).where(
-        Shift.organization_id == office.organization_id, Shift.id.in_(set(cells.values()) - {None}),
+        Shift.organization_id == office.organization_id, Shift.office_id == office.id, Shift.id.in_({sid for ids in cells.values() for sid in ids}),
     ))}
     tz = _timezone(office)
     workers = []
     for employee_id, name in employees.items():
-        shift = shifts.get(cells.get((employee_id, duty_date)))
-        if shift is None:
-            continue
-        start, end = matrix._window(duty_date, shift, tz)
-        workers.append(ShiftBoardWorker(
-            id=employee_id, name=name, shift_id=shift.id, shift_name=shift.name,
-            planned_start=start, planned_end=end, on_leave=(employee_id, duty_date) in leave,
-        ))
+        for shift_id in cells.get((employee_id, duty_date), ()):
+            shift = shifts.get(shift_id)
+            if shift is None:
+                continue
+            start, end = matrix._window(duty_date, shift, tz)
+            workers.append(ShiftBoardWorker(
+                id=employee_id, name=name, shift_id=shift.id, shift_name=shift.name,
+                planned_start=start, planned_end=end, on_leave=(employee_id, duty_date) in leave,
+            ))
     areas = (await db.scalars(select(CleaningArea).where(
         CleaningArea.office_id == office.id, CleaningArea.organization_id == office.organization_id,
         CleaningArea.status == "active",
@@ -109,9 +131,17 @@ async def board(db: AsyncSession, ctx: TenantContext, office_id: UUID, duty_date
         status = "not_started"
         if activity:
             status = "completed" if required == completed else "in_progress"
+        template = roster.shift_id
+        if not template:
+            for sid in cells.get((roster.employee_id, duty_date), ()):
+                if sid in shifts:
+                    first, last = matrix._window(duty_date, shifts[sid], tz)
+                    if first <= roster.planned_start and roster.planned_end <= last:
+                        template = sid
+                        break
         assignments.append(ShiftBoardAssignment(
             id=assignment.id, area_id=area.id, employee_id=roster.employee_id, **details[assignment.id],
-            employee_name=employee_name, shift_id=roster.shift_id or cells.get((roster.employee_id, duty_date)),
+            employee_name=employee_name, shift_id=template,
             planned_start=assignment.planned_start, planned_end=assignment.planned_end,
             work_status=status, completed_required=len(completed), required=len(required),
             on_leave=(roster.employee_id, duty_date) in leave or roster.status == "missed",
@@ -139,7 +169,7 @@ async def board(db: AsyncSession, ctx: TenantContext, office_id: UUID, duty_date
             key = (item.get("area_id"), item.get("shift_id"))
             if (item.get("duty_date") == duty_date.isoformat() and item.get("status") == "pending"
                     and key[0] in active_ids and key not in occupied):
-                pending.append(dict(area_id=key[0], shift_id=key[1], reason=item.get("reason")))
+                pending.append({"area_id": key[0], "shift_id": key[1], "reason": item.get("reason")})
                 occupied.add(key)
     return CleaningShiftBoard(timezone=tz.key, published=published, areas=areas, workers=workers, assignments=assignments,
                               floors=portfolio.floor_progress(areas, assignments, list(shifts)), pending_packages=pending)
@@ -171,11 +201,11 @@ async def _prepare_roster(
         raise NotFoundError("Petugas tidak ditemukan dalam cakupan tim.")
     if week is None or week.status != "published":
         raise ConflictError("Terbitkan jadwal lokasi untuk tanggal ini terlebih dahulu.")
-    cells = await matrix._saved_cells(db, scope.where(Employee.id == employee.id).subquery(), payload.duty_date, payload.duty_date)
-    if cells.get((employee.id, payload.duty_date)) != payload.shift_id:
+    cells = await matrix._saved_cells(db, office, scope.where(Employee.id == employee.id).subquery(), payload.duty_date, payload.duty_date)
+    if payload.shift_id not in cells.get((employee.id, payload.duty_date), ()):
         raise ConflictError("Shift petugas berubah. Perbarui tampilan sebelum menugaskan.")
     shift = await db.get(Shift, payload.shift_id)
-    if shift is None or shift.organization_id != office.organization_id:
+    if shift is None or shift.office_id != office.id or shift.status != "active" or shift.organization_id != office.organization_id:
         raise ConflictError("Template shift tidak ditemukan.")
     if await matrix._leave_days(db, scope.where(Employee.id == employee.id).subquery(), payload.duty_date, payload.duty_date):
         raise ConflictError("Petugas sedang cuti pada tanggal tugas.")
@@ -230,6 +260,8 @@ async def _prepare_roster(
         await log_audit(db, ctx, action="roster.assignment_created", resource_type="roster_assignment",
                         resource_id=roster.id, organization_id=office.organization_id,
                         after={"source": "published_shift", "employee_id": str(employee.id)}, request=request)
+    from app.services.qualifications import require_for_duty
+    await require_for_duty(db, office.organization_id, employee.id, "cleaning", office.id, roster.post_id, payload.duty_date)
     return area, office, employee, roster, start, end, None
 
 
@@ -397,7 +429,7 @@ async def change_assignment(db, ctx, assignment_id: UUID, payload: ChangeCleanin
         replacement.standard_rollout_id = old.standard_rollout_id
         replacement.instruction_override = old.instruction_override
         replacement.replaces_assignment_id = old.id
-        old.replaced_at = datetime.now(timezone.utc)
+        old.replaced_at = datetime.now(UTC)
         action = "cleaning.area_assignment_replaced"
     else:
         replacement = old

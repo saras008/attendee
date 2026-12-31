@@ -8,6 +8,7 @@ from app.attendance.repositories import add_exception, get_event_by_idempotency,
 from app.attendance.services.audit import log_attendance_audit
 from app.biometrics.services._common import require_self_employee, utcnow
 from app.core.exceptions import ConflictError, NotFoundError, ValidationError
+from app.driver.workday import require_no_trip
 from app.models.entities import AttendanceBreak, AttendanceEvent
 from app.permissions.context import TenantContext
 
@@ -40,6 +41,16 @@ async def start_break(
     if existing_open:
         raise ConflictError("An open break already exists")
     snapshot = record.policy_snapshot or {}
+    if snapshot.get("driver_location"):
+        if snapshot.get("driver_outsourcing"):
+            from app.driver.outsourcing import running
+            if running(record):
+                raise ConflictError("Selesaikan tugas sebelum istirahat.")
+        await require_no_trip(db, record)
+        if record.check_in_status != "accepted" or record.attendance_status == "rejected":
+            raise ConflictError("Absen masuk belum disetujui.")
+        if snapshot.get("driver_break_mode") == "automatic":
+            raise ConflictError("Istirahat dihitung otomatis sesuai kebijakan Driver.")
     if not snapshot.get("allow_multiple_breaks", False):
         any_break = await db.scalar(
             select(AttendanceBreak.id).where(AttendanceBreak.attendance_record_id == record.id).limit(1)
@@ -107,6 +118,9 @@ async def end_break(
     if await get_event_by_idempotency(db, ctx.organization_id, employee.id, idempotency_key):
         raise ConflictError("Idempotency key has already been used")
     record = await get_record(db, ctx, item.attendance_record_id, for_update=True)
+    await db.refresh(item)
+    if item.status != "open":
+        raise ConflictError("Break is already closed")
     if record.check_out_status == "pending_review":
         raise ConflictError("Absen pulang sedang menunggu review.")
     if record.actual_check_out is not None:

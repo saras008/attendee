@@ -1,5 +1,8 @@
 # Smart Attendance — Multi-Model Project Context
 
+> Untuk mode outsourcing, gunakan [spesifikasi Driver](driver-outsourcing.md) dan [ADR 0023](adr/0023-driver-outsourcing.md). Ketentuan kendaraan, perjalanan dan cadangan di bawah berlaku untuk mode lama.
+
+
 This is the short architecture and workflow map for coding models. Read this
 first, then open only the source files and phase documents relevant to the task.
 It is a guide, not a substitute for checking current code, API schemas, and
@@ -147,14 +150,17 @@ wait for a logged HR decision and a stale draft must be submitted again.
 
 ### Template shift
 
-`Shift` is the reusable **Template shift** owned by one **Organisasi** and shared across its offices and service lines; a **Shift terjadwal** is an assignment. There is no separate template entity or table, and the API remains `/api/v1/admin/shifts` (see [ADR 0018](adr/0018-template-shift-dan-penguncian-referensi.md)).
+Each reusable **Template shift** belongs to exactly one **Lokasi operasional**. The owner is immutable. A **Shift terjadwal** is an assignment. [ADR 0019](adr/0019-template-shift-per-lokasi.md) supersedes the organization-wide catalog. Follow the [migration runbook](shift-site-migration.md) before activating this version. Old records without a site are locked and excluded from the live catalog.
+
+- Under `/api/v1/admin/shifts`, `GET /sites` returns accessible locations, `GET /review` and `POST /review/{shift_id}` handle unused legacy templates, and `POST /copy` previews or applies a same-organization copy. Only active templates can be copied. Existing destination codes are skipped. `POST /assignments/{employee_id}` verifies the employee placement and persists the selected office.
+- Published duties and approved rotations or direct assignments retain their original terms. BKO replacements inherit the original template. Additional BKO requires an active destination template.
 
 - Reading list and detail is allowed only for `super_admin`, `hr_admin`, `office_admin`, `supervisor`, `auditor`, `squad_leader`, `bujp_admin`, and `korlap`; `employee` and `client_viewer` are rejected server-side. Creating and updating require `super_admin` or `hr_admin`.
-- The list is always scoped to one organization (`organization_id`, defaulting to the session organization). `status` omitted means `active` + `inactive`; `all` or a comma-separated list is also accepted. `sort_by` supports `code`, `name`, and `start_time`, alongside server-side search and pagination.
+- The list is scoped to accessible sites within one organization (`organization_id`, defaulting to the session organization). Filter by `office_id` or omit it for all authorized sites. Creation requires `office_id`. `status` omitted means `active` + `inactive`; `all` or a comma-separated list is also accepted. `sort_by` supports `code`, `name`, and `start_time`, alongside server-side search and pagination.
 - Lifecycle is `active` ↔ `inactive`, with either allowed to move to terminal `archived`; there is no exit from `archived` and no hard delete. New templates must start as `active`.
 - `GET /api/v1/admin/shifts/{shift_id}` returns a reference summary across operational data (attendance, schedule/matrix including drafts, direct assignments, rotations, roster, BKO, staffing targets, cleaning patterns, patrol/routes/patterns). Once referenced, only `name` and `status` may change; `code`, times, `crosses_midnight`, break, and grace are locked by the backend.
-- Backend validation normalizes `code` to uppercase (`A-Z0-9_-`, max 50, unique per organization), requires a name, enforces `crosses_midnight` consistency, treats equal start/end times as a 24-hour shift, requires break shorter than the shift span, and caps explicit grace at the shift span. Sending grace minutes without `inherit_grace` implies `inherit_grace: false`.
-- The web `/shift-templates` page mirrors this contract with a single-organization selector, server-side search/status/sort/pagination, a desktop table and mobile cards (without `assigned_employee_count`), create/duplicate dialog, edit side sheet with reference-lock notice, archive/dirty-form confirmations, explicit grace mode (`Ikuti kebijakan absensi` vs `Toleransi khusus`), and Indonesian error messages. Times follow the office timezone and are rendered as time ranges, not with a hard-coded `WIB` label.
+- Backend validation normalizes `code` to uppercase (`A-Z0-9_-`, max 50, unique per office), requires a name, enforces `crosses_midnight` consistency, treats equal start/end times as a 24-hour shift, requires break shorter than the shift span, and caps explicit grace at the shift span. Sending grace minutes without `inherit_grace` implies `inherit_grace: false`.
+- The web `/shift-templates` page mirrors this contract with organization and site selectors, server-side search/status/sort/pagination, a desktop table and mobile cards (without `assigned_employee_count`), create/duplicate dialog, edit side sheet with reference-lock notice, archive/dirty-form confirmations, explicit grace mode (`Ikuti kebijakan absensi` vs `Toleransi khusus`), and Indonesian error messages. Times follow the office timezone and are rendered as time ranges, not with a hard-coded `WIB` label.
 
 Jadwal Tim in mobile reads the published week alongside roster assignments
 and attendance. Changes apply to today's eligible roster assignments. A
@@ -164,8 +170,7 @@ assignments with recorded activities are protected from reassignment.
 
 ### Rosters, patrol, and emergency events
 
-Admins create roster posts and assignments by office and service line. BKO
-creates a replacement assignment; posts can require a handover before
+Admins create roster posts and assignments by office and service line. The mobile roster selects an authorized destination and can source BKO candidates from another authorized office in the organization. Additional BKO uses `GET /api/v1/roster/bko/shifts` for active destination templates and site-local duty windows. Replacements inherit the original duty, including its template and time range. Both create a roster assignment; posts can require a handover before
 checkout. Guard-tour checkpoints are scanned from mobile; scans and SOS
 transitions are server validated and audited. Patrol assignments freeze the ordered
 checkpoint IDs and display names. Scans captured inside the assigned shift
@@ -192,6 +197,10 @@ assignments are backfilled from the route and shift data available at migration
 time. A legacy assignment with no recoverable shift uses its site's local duty
 day. See `app/roster/`, `app/guard/`,
 and `mobile/lib/features/{roster,patrol,emergency}/`.
+
+### Driver operations
+
+Read [Driver operations](absensi-driver.md) and [ADR 0022](adr/0022-penempatan-driver-per-klien.md). A dated placement links a driver to one client and one or more authorized contracts. Check the placement in `app/driver/placements.py` for attendance, BKO, orders and online or offline journeys. The attendance snapshot preserves the originating contract for reporting and PIC review. Use `app/driver/portal.py` for contract-scoped client actions and `app/phase6/driver_overtime.py` for supervisor and HR decisions. The existing transfer worker activates due placements and queues reminders.
 
 ### Cleaning operations
 
@@ -262,19 +271,20 @@ foundation, not a second employee, shift, or attendance system:
   capture, presigned upload, and offline Cleaning activity synchronization are
   implemented on the mobile client using encrypted device-local queues. Queue
   items, image bytes, coordinates, and decrypt-failure backups expire after a
-  bounded retention window. This is not a complete privacy/retention contract:
-  consent, subject access, deletion beyond queue purge, and any expansion of
-  photo features remain open and are recorded in `docs/adr/0001-cleaning-evidence-photo-contract.md`.
+  bounded retention window. [ADR 0025](adr/0025-watermark-foto-operasional.md)
+  records the operational evidence contract following ADR 0001. The encrypted
+  personal archive is independent of queue expiry and upload success. See
+  [operational photo guidance](bukti-foto.md) for review, deletion and recovery limits.
 
 ### Client portal and contracted services
 
-The client portal is read-only and contract-scoped:
+The general client overview is read-only and contract-scoped. The [Driver portal](CLIENT_PORTAL.md) supports scoped orders and overtime confirmation by client PICs.
 
 - `Organization` is the service-provider tenant.
 - `ClientCompany` represents a customer company under that provider.
 - `ClientCompanyUser` maps an existing provider-tenant `client_viewer` account
   to one customer.
-- `ClientServiceContract` grants one service line (`security`, `cleaning`, or
+- `ClientServiceContract` grants one service line (`security`, `cleaning`, `driver`, or
   `manpower`) at one office for a date range.
 - The overview returns only active contracted locations/services and
   service-specific monitoring counts. Cleaning statistics use persisted
@@ -362,7 +372,9 @@ See `app/services/device_replacements.py` and `app/api/v1/endpoints/device_manag
 session management, five-minute step-up and an independent notification queue.
 See `app/services/web_security.py`, `app/services/device_notices.py` and
 `scripts/provision_security.py`. Provision verified contacts before enabling
-the flags. Enrolled accounts require passkeys even if enforcement is disabled.
+the flags. [ADR 0024](adr/0024-autentikasi-dua-faktor-web.md) extends enforcement to all
+dashboard and portal roles. Enrolled accounts require their second factor even
+if enforcement is disabled. See the onboarding procedure in device-binding.md.
 Production device registration and replacement remain blocked.
 [Phase 5A](apk-security.md) adds opt-in Android APK evidence to signed
 device challenges. FastAPI evaluates release pins, attestation and runtime
@@ -405,7 +417,11 @@ The web `Pengguna & Peran` page is split into account and role management:
   deactivating their own account, or removing their own account. Backend rules
   also prevent removing or deactivating the last active Super Admin.
 - Account identity and employee identity remain separate models. Creating an
-  account may optionally set `employee_id` on `POST /api/v1/admin/users`.
+  account requires `employee_id` on `POST /api/v1/admin/users` unless its sole
+  role is Super Admin. Only another Super Admin can create a global account,
+  change its login email, or retire it. Retirement hides the account from
+  the directory, revokes sessions and preserves the identity for audit history.
+  See [Super Admin handover](device-binding.md#super-admin-handover).
   The selected employee must belong to the tenant and must not already be linked.
   Employee detail links use `/employees/{employee_id}` and must only be shown
   when the account has a persisted employee link.
@@ -421,7 +437,7 @@ The web `Pengguna & Peran` page is split into account and role management:
   explanatory; FastAPI permission dependencies and tenant context remain the
   authoritative enforcement path.
 - Preserve Indonesian labels in the UI while keeping API role names and module
-  keys in English. Never expose employee identity details to Client Viewers.
+  keys in English. Keep personnel profiles private. Only the Driver portal projects assigned driver names within authorized contracts.
 
 ### Biometric administration
 
@@ -451,9 +467,11 @@ mixed into operational counts, audit history, or verification results.
 ### Evidence, reports, and retention
 
 Attendance evidence uses configured local or S3-compatible storage and
-authorized, audited access. Evidence retention is capped at 90 days, but that
-does **not** establish lifecycle enforcement for biometric templates,
-location/GPS, or audit history. Backup scripts and restore-verification
+authorized, audited access. New attendance photos have a 61-day server cap (see [photo reports](rekap-berfoto.md)), and
+[privacy controls](mobile-privacy-validation.md) cover purpose-specific face
+consent, revocation, template and score cleanup, attendance GPS columns and
+scoped audit retention. Production face recognition remains disabled pending
+independent validation and formal release. Backup scripts and restore-verification
 procedures are in `scripts/` and `docs/PRODUCTION_HARDENING.md`.
 
 `/reports?mode=monitoring|rekap|tata-kelola` is one **Laporan** hub with one
@@ -514,8 +532,26 @@ are not narrowed by the selected office filter.
   and safe placeholders only.
 - Biometric thresholds require empirical calibration and privacy/legal review.
   A configuration flag is not an accuracy/PAD validation report.
-- PostgreSQL row-level security is not implemented; isolation is
-  application-layer. Review every query and relationship scope.
+- PostgreSQL RLS includes reporting policies and a read-only office pilot
+  (0092). Use a dedicated non-owner login without BYPASSRLS and a trusted
+  worker to supply actor and organization per transaction. The web application
+  still enforces every query and relationship scope.
+- Migrations 0094 and 0095 withdraw unscoped reporting grants and add
+  a dedicated security metadata reader. Compare staging with
+  [the catalog query](../scripts/rls-inventory.sql). Do not rerun the historical
+  apply_rls helper on a migrated database as it grants broad reporting access.
+  The web security center uses independent server-side scope checks and an
+  allowlist of events. It never requires the reporting or worker credentials.
+- Migration 0096 adds critical_approvals outside the legacy reporting role.
+  Critical actions in staging, production and MFA-enabled development require
+  a different authorized reviewer in the security center. A pending HTTP 409
+  requires review and a matching resubmission within 15 minutes. Preserve
+  approver availability before rollout. Audit metadata uses the server request
+  ID for authenticated requests. Never put secrets in reasons or notes.
+- Migration 0093 invalidates existing web sessions. New web families have
+  a fixed 12-hour expiry. Only explicit user activity or successful step-up
+  renews the 30-minute idle window. Aggregate monitor mode skips idle expiry
+  and requires fresh verification to return to administration.
 - The 90-day evidence rule does not mean all data classes are automatically
   deleted after 90 days.
 - Roster and billing are preview-only, and the live client-portal route is
@@ -541,7 +577,7 @@ docker compose logs --tail=100 api web
 # Backend (activate the project Python environment first)
 alembic heads
 alembic upgrade head
-pytest -q                 # only with a dedicated disposable test DATABASE_URL
+scripts/test-isolated.sh  # provisions and verifies a disposable database
 
 # Web
 cd frontend

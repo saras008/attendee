@@ -29,6 +29,8 @@ class TokenResponse(BaseModel):
 
 
 class UserResponse(ORMModel):
+    web_session: bool = False
+    monitor_only: bool = False
     id: UUID
     email: EmailStr
     full_name: str

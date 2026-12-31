@@ -13,7 +13,8 @@ const table =
 function Decision({ entry: e }: { entry: ReportEntry }) {
   const { session } = useSession();
   const cache = useQueryClient();
-  const max = Math.min(e.requested ?? Infinity, e.overtime ?? 0);
+  const pending = e.decision === "pending" && !e.stale_decision;
+  const max = Math.min(pending ? e.requested ?? 0 : Infinity, e.overtime ?? 0);
   const [minutes, setMinutes] = useState(max);
   const action = useMutation({
     mutationFn: (action: string) =>
@@ -21,17 +22,14 @@ function Decision({ entry: e }: { entry: ReportEntry }) {
         action,
         minutes: action === "reject" ? 0 : minutes,
       }),
-    onSuccess: () => cache.invalidateQueries({ queryKey: ["reports"] }),
+    onSettled: () => cache.invalidateQueries({ queryKey: ["reports"] }),
   });
-  const pending = e.decision === "pending";
-  if (
-    !e.record_id ||
-    session?.permissions.is_auditor ||
-    (e.decision && !pending) ||
-    (pending && !session?.permissions.permissions["reports.approve"]) ||
-    (!pending && (!max || !e.eligible))
-  )
+  const rights = session?.permissions.permissions;
+  if (!session || !e.record_id || session.permissions.is_auditor || !e.eligible || e.overlap || !max)
     return <>—</>;
+  if (pending && (e.requested_by_me || !e.can_decide || !rights?.["reports.approve"]))
+    return <>{e.requested_by_me ? "Perlu pemeriksa lain" : "—"}</>;
+  if (!pending && (!e.can_request || !rights?.["reports.personal_detail"])) return <>—</>;
   return (
     <div className="space-y-1">
       <div className="flex items-center gap-2">
@@ -55,7 +53,7 @@ function Decision({ entry: e }: { entry: ReportEntry }) {
           }
           onClick={() => action.mutate(pending ? "approve" : "request")}
         >
-          {pending ? "Setujui" : "Ajukan"}
+          {pending ? "Setujui" : e.stale_decision ? "Ajukan ulang" : "Ajukan"}
         </Button>
         {pending && (
           <Button
@@ -76,77 +74,115 @@ function Decision({ entry: e }: { entry: ReportEntry }) {
     </div>
   );
 }
+const services: Record<string, string> = {
+  security: "Sekuriti", cleaning: "Kebersihan", manpower: "Tenaga kerja", driver: "Driver",
+};
+const durationLabels = {
+  planned: "Rencana kerja", actual: "Kerja aktual", regular: "Reguler", extra: "Tambahan aktual",
+  overtime: "Layak lembur", requested: "Diajukan", approved: "Disetujui", unapproved: "Belum disetujui", payroll: "Payroll",
+};
+type Duration = keyof typeof durationLabels;
+type Totals = Partial<Record<Duration, number>>;
+
+function decisionLabel(entry: ReportEntry) {
+  if (entry.overlap) return "Interval tumpang tindih · Perlu diperiksa";
+  if (entry.stale_decision) return "Data berubah · Keputusan lama tidak berlaku";
+  if (entry.decision === "rejected") return "Ditolak";
+  if (entry.decision === "approved") return "Disetujui";
+  if (entry.decision === "pending") return "Menunggu";
+  if (!entry.eligible) return "Kehadiran belum final";
+  return entry.overtime ? "Belum diajukan" : "Tidak memenuhi kebijakan";
+}
+
+const rupiah = new Intl.NumberFormat("id-ID", { style: "currency", currency: "IDR", maximumFractionDigits: 0 });
+
 export function Overtime({ data }: { data: PersonalReport }) {
-  const payroll =
-    useSession().session?.permissions.permissions["reports.payroll"];
-  const names = new Map(data.people.map((p) => [p.id, p.name]));
-  const rows = data.entries.filter((e) => e.extra || e.overtime || e.decision);
-  return (
-    <div className="space-y-3">
-      <p className="text-sm text-muted-foreground">
-        Semua durasi dalam menit. Rekap payroll hanya memuat lembur yang
-        disetujui pemeriksa lain dan masih memenuhi kebijakan.
-      </p>
-      {rows.length ? (
-        <div className="overflow-x-auto">
-          <table className={table}>
-            <thead>
-              <tr>
-                {[
-                  "Personel",
-                  "Tanggal · shift",
-                  "Aktual tambahan",
-                  "Sesuai kebijakan",
-                  "Diajukan",
-                  "Disetujui",
-                  ...(payroll ? ["Payroll"] : []),
-                  "Status",
-                  "Pemeriksa",
-                  "Tindakan",
-                ].map((x) => (
-                  <th key={x}>{x}</th>
-                ))}
-              </tr>
-            </thead>
-            <tbody>
-              {rows.map((e) => (
-                <tr key={e.record_id}>
-                  <td>{names.get(e.person)}</td>
-                  <td>
-                    {e.date} · {e.shift ?? e.start?.slice(11) ?? "—"}
-                  </td>
-                  {[
-                    e.extra,
-                    e.overtime,
-                    e.requested,
-                    e.approved,
-                    ...(payroll ? [e.payroll] : []),
-                  ].map((v, i) => (
-                    <td key={i}>{v ?? "—"}</td>
-                  ))}
-                  <td>
-                    {e.decision === "approved"
-                      ? "Disetujui"
-                      : e.decision === "rejected"
-                        ? "Ditolak"
-                        : e.decision
-                          ? "Menunggu"
-                          : "Belum diajukan"}
-                  </td>
-                  <td>{e.approver ?? "—"}</td>
-                  <td>
-                    <Decision entry={e} />
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      ) : (
-        <p>Tidak ada lembur pada periode ini.</p>
-      )}
-    </div>
-  );
+  const scope = useReportScope();
+  return <OvertimeTable key={JSON.stringify([scope, data.days])} data={data} />;
+}
+
+function OvertimeTable({ data }: { data: PersonalReport }) {
+  const [group, setGroup] = useState("detail");
+  const payroll = useSession().session?.permissions.permissions["reports.payroll"];
+  const [rate, setRate] = useState("");
+  const validRate = Number.isInteger(Number(rate)) && Number(rate) > 0 && Number(rate) <= 100000000;
+  const estimate = (minutes?: number | null) => validRate && minutes != null
+    ? rupiah.format((minutes / 60) * Number(rate)) : "—";
+  const fields = (Object.keys(durationLabels) as Duration[]).filter(key => key !== "payroll" || payroll);
+  const people = new Map(data.people.map(person => [person.id, person]));
+  const rows = data.entries.filter(e => e.extra || e.overtime || e.decision || e.overlap);
+  const detail = group === "detail";
+  const totals = new Map<string, { label: string; values: Totals }>();
+  const records = new Set<string>();
+  const service = (entry: ReportEntry) => entry.service_line ?? people.get(entry.person)?.service ?? "—";
+  if (!detail) for (const entry of rows) {
+    if (entry.overlap || (entry.record_id && records.has(entry.record_id))) continue;
+    if (entry.record_id) records.add(entry.record_id);
+    const person = people.get(entry.person);
+    const line = service(entry);
+    const [key, label] = group === "person" ? [entry.person, person ? person.name + " · " + person.number : "—"]
+      : group === "office" ? [entry.office_id ?? entry.office ?? "—", entry.office ?? "—"]
+        : [line, services[line] ?? line];
+    const aggregate = totals.get(key) ?? { label, values: {} as Totals };
+    for (const field of fields) {
+      if (entry.stale_decision && ["requested", "approved", "payroll"].includes(field)) continue;
+      const value = entry[field];
+      if (value != null) aggregate.values[field] = (aggregate.values[field] ?? 0) + value;
+    }
+    totals.set(key, aggregate);
+  }
+
+  return <div className="space-y-3">
+    <p className="text-sm text-muted-foreground">
+      Semua durasi dalam menit untuk penugasan dengan tambahan waktu atau keputusan lembur.
+      Rekap mengecualikan interval tumpang tindih dan keputusan kedaluwarsa.
+      Payroll hanya memuat lembur yang disetujui pemeriksa lain dan masih memenuhi kebijakan.
+    </p>
+    <label className="text-sm">Tampilan lembur
+      <select className="ml-2 rounded-md border p-2" value={group} onChange={e => setGroup(e.target.value)}>
+        <option value="detail">Per penugasan</option><option value="person">Per personel</option>
+        <option value="office">Per lokasi</option><option value="service">Per layanan</option>
+      </select>
+    </label>
+    {payroll && <div className="space-y-1 rounded border p-3 text-sm">
+      <label>Tarif simulasi per jam (Rp)
+        <input type="number" min={1} max={100000000} step={1} autoComplete="off"
+          className="ml-2 rounded border p-2" value={rate} onChange={event => setRate(event.target.value)} />
+      </label>
+      <p>Simulasi memakai menit payroll yang disetujui × tarif per jam ÷ 60. Tarif tidak disimpan dan tidak mengubah penggajian.</p>
+      {rate && !validRate && <p role="alert">Masukkan tarif bulat Rp1 hingga Rp100.000.000.</p>}
+    </div>}
+    {rows.length ? <div className="overflow-x-auto">
+      <table className={table}>
+        <caption className="sr-only">Lembur dalam menit</caption>
+        <thead><tr>
+          {(detail ? ["Personel", "Tanggal · shift", "Lokasi · layanan"] : ["Kelompok"]).map(label => <th key={label}>{label}</th>)}
+          {fields.map(key => <th key={key}>{durationLabels[key]}</th>)}
+          {payroll && validRate && <th>Simulasi biaya</th>}
+          {detail && <><th>Status</th><th>Pemeriksa</th><th>Tindakan</th></>}
+        </tr></thead>
+        <tbody>
+          {detail ? rows.map((entry, index) =>
+            <tr key={entry.record_id ?? index}>
+              <td>{people.get(entry.person)?.name}</td>
+              <td>{entry.date} · {entry.shift ?? entry.start?.slice(11) ?? "—"}</td>
+              <td>{entry.office || "—"} · {services[service(entry)] ?? service(entry)}</td>
+              {fields.map(field => <td key={field}>
+                {(field === "payroll" && (entry.overlap || entry.stale_decision)) ? "—" : entry[field] ?? "—"}
+              </td>)}
+              {payroll && validRate && <td>{estimate(entry.overlap || entry.stale_decision ? null : entry.payroll)}</td>}
+              <td>{decisionLabel(entry)}</td><td>{entry.approver ?? "—"}</td>
+              <td><Decision key={JSON.stringify([entry.decision, entry.requested, entry.overtime, entry.stale_decision])} entry={entry} /></td>
+            </tr>) : [...totals].map(([key, item]) =>
+              <tr key={key}><th scope="row">{item.label}</th>
+                {fields.map(field => <td key={field}>{item.values[field] ?? "—"}</td>)}
+                {payroll && validRate && <td>{estimate(item.values.payroll)}</td>}
+              </tr>)}
+        </tbody>
+      </table>
+      {!detail && !totals.size && <p>Tidak ada interval yang bisa dijumlahkan.</p>}
+    </div> : <p>Tidak ada lembur pada periode ini.</p>}
+  </div>;
 }
 type Service = {
   office: string;

@@ -426,3 +426,97 @@ def test_employee_overview_is_scoped_for_hr_and_aggregate_for_super_admin(client
         row["organization_id"] for row in hr_overview.json()["organizations"]
     } == {str(seed["org"].id)}
     assert hr_overview.json()["total_employees"] == 2
+
+
+def test_termination_revokes_all_sessions_and_requires_explicit_reactivation(client, employee):
+    from tests.conftest import EMPLOYEE_FIXTURE_EMAIL
+
+    admin = auth_headers(client)
+    path = f"/api/v1/employees/{employee['employee_id']}"
+    account = client.get(path + "/account", headers=admin).json()
+    login = {"email": EMPLOYEE_FIXTURE_EMAIL, "password": ADMIN_PASSWORD}
+    second = client.post("/api/v1/auth/login", json=login).json()
+    me = "/api/v1/auth/me"
+    assert client.get(me, headers=employee["headers"]).status_code == 200
+    change = {"status": "inactive", "employment_status": "terminated"}
+    assert client.patch(path + "/status", json=change, headers=employee["headers"]).status_code == 403
+    assert client.patch(path + "/status", json=change, headers=admin).status_code == 200
+    assert client.get(me, headers=employee["headers"]).status_code == 401
+    assert client.post("/api/v1/auth/login", json=login).status_code == 401
+    disabled = client.get(path + "/account", headers=admin).json()
+    assert disabled["is_active"] is False
+    assert disabled["token_version"] == account["token_version"] + 1
+    for url in (path + "/account/status", f"/api/v1/admin/users/{account['user_id']}/status"):
+        assert client.patch(url, headers=admin, json={"is_active": True}).status_code == 422
+    logs = client.get("/api/v1/audit-logs", headers=admin, params={"action": "account.status_changed"})
+    assert any(row["resource_id"] == account["user_id"] and not row["after_data"]["is_active"]
+               for row in logs.json()["items"])
+
+    restore = {"status": "active", "employment_status": "active"}
+    assert client.patch(path + "/status", json=restore, headers=admin).status_code == 200
+    assert client.post("/api/v1/auth/login", json=login).status_code == 401
+    assert client.patch(path + "/account/status", headers=admin, json={"is_active": True}).status_code == 200
+    assert client.get(me, headers=employee["headers"]).status_code == 401
+    assert client.post("/api/v1/auth/refresh", json={"refresh_token": second["refresh_token"]}).status_code == 401
+    assert client.post("/api/v1/auth/login", json=login).status_code == 200
+
+
+def test_profile_termination_revokes_access_but_leave_does_not(client, employee):
+    admin = auth_headers(client)
+    path = f"/api/v1/employees/{employee['employee_id']}"
+    for status, expected in (("on_leave", 200), ("terminated", 401)):
+        assert client.patch(path, json={"employment_status": status}, headers=admin).status_code == 200
+        assert client.get("/api/v1/auth/me", headers=employee["headers"]).status_code == expected
+
+
+def test_employee_soft_delete_revokes_access(client, employee):
+    path = f"/api/v1/employees/{employee['employee_id']}"
+    assert client.delete(path, headers=auth_headers(client)).status_code == 200
+    assert client.get("/api/v1/auth/me", headers=employee["headers"]).status_code == 401
+
+
+def test_unauthorized_termination_leaves_employee_and_session_intact(client, seed, employee):
+    path = f"/api/v1/employees/{employee['employee_id']}"
+    other_hr = secondary_headers(client, seed, email="other-hr@example.com",
+                                 roles=["hr_admin"], organization_id=seed["other"].id)
+    local = secondary_headers(client, seed, email="site-admin@example.com",
+                              roles=["office_admin"], office_id=employee["office_id"])
+    for actor in (other_hr, local):
+        result = client.patch(path + "/status", headers=actor, json={
+            "status": "inactive", "employment_status": "terminated",
+        })
+        assert result.status_code == 403
+    admin = auth_headers(client)
+    assert client.get(path, headers=admin).json()["status"] == "active"
+    assert client.get("/api/v1/auth/me", headers=employee["headers"]).status_code == 200
+    logs = client.get("/api/v1/audit-logs", headers=admin, params={"action": "account.status_changed"})
+    assert logs.json()["total"] == 0
+
+
+def test_stale_active_account_of_terminated_employee_is_blocked(client, employee):
+    import asyncio
+    from uuid import UUID
+
+    from sqlalchemy import update
+
+    from app.models.entities import Employee
+    from tests.conftest import EMPLOYEE_FIXTURE_EMAIL, engine
+
+    login = {"email": EMPLOYEE_FIXTURE_EMAIL, "password": ADMIN_PASSWORD}
+    session = client.post("/api/v1/auth/login", json=login).json()
+
+    async def legacy_termination():
+        async with engine.begin() as db:
+            await db.execute(update(Employee).where(
+                Employee.id == UUID(employee["employee_id"])
+            ).values(employment_status="terminated"))
+
+    asyncio.run(legacy_termination())
+    assert client.get("/api/v1/auth/me", headers=employee["headers"]).status_code == 401
+    assert client.post("/api/v1/auth/login", json=login).status_code == 401
+    assert client.post("/api/v1/auth/refresh", json={"refresh_token": session["refresh_token"]}).status_code == 401
+    path = f"/api/v1/employees/{employee['employee_id']}/status"
+    assert client.patch(path, headers=auth_headers(client), json={
+        "status": "active", "employment_status": "active",
+    }).status_code == 200
+    assert client.get("/api/v1/auth/me", headers=employee["headers"]).status_code == 401

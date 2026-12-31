@@ -15,14 +15,14 @@ type Counts = { rounds: number; closed_rounds: number; scanned: number; planned:
 type Summary = { trend: (Counts & { duty_date: string })[]; sites: (Counts & { office_id: string; name: string })[] };
 const ratio = ({ scanned, planned }: Counts) => planned ? `${Math.round(100 * scanned / planned)}%` : "—";
 
-export function PatrolSummary({ day, office, shift, canExport }: { day: string; office: string; shift: string; canExport: boolean }) {
+export function PatrolSummary({ day, client, office, shift, canExport }: { client: string; day: string; office: string; shift: string; canExport: boolean }) {
   const [from, setFrom] = useState(() => new Date(Date.parse(day + "T00:00:00Z") - 6 * 86_400_000).toISOString().slice(0, 10));
   const [to, setTo] = useState(day);
   const days = (Date.parse(to) - Date.parse(from)) / 86_400_000;
   const valid = days >= 0 && days < 31;
-  const params = { date_from: from, date_to: to, office_id: office || undefined, shift_id: shift || undefined };
+  const params = { client_id: client || undefined, date_from: from, date_to: to, office_id: office || undefined, shift_id: shift || undefined };
   const summary = useQuery({
-    queryKey: ["patrol-monitoring", "summary", from, to, office, shift],
+    queryKey: ["patrol-monitoring", "summary", from, to, client, office, shift],
     queryFn: () => api.get<Summary>(endpoints.guard.monitoringSummary, { params }),
     enabled: valid,
   });

@@ -157,3 +157,54 @@ def test_same_key_cannot_replace_another_employees_binding(seed):
             assert (await db.get(PersonalBinding, prior_id)).state == "active"
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("role", ["hr_admin", "super_admin", "office_admin", "bujp_admin", "squad_leader", "employee"])
+def test_dashboard_multi_browser_scope(client, seed, monkeypatch, role):
+    from sqlalchemy import update
+    from app.models.entities import UserRole
+
+    user = seed["admin"]
+    settings = get_settings()
+    key = secrets.token_hex(32)
+    monkeypatch.setattr(settings, "device_web_bff_key", key)
+    monkeypatch.setattr(settings, "device_binding_required", True)
+    monkeypatch.setattr(settings, "device_binding_enforce_on_refresh", True)
+
+    async def set_role(name):
+        async with AsyncSession(engine) as db:
+            await db.execute(update(UserRole).where(UserRole.user_id == user.id).values(
+                role_id=seed["roles"][name].id, organization_id=user.organization_id))
+            await db.commit()
+
+    asyncio.run(set_role(role))
+    auth = "/api/v1/auth/"
+
+    def login(device, platform, headers=None):
+        return client.post(auth + "login", headers=headers, json={
+            "email": user.email, "password": seed["admin_password"],
+            "device_id": device, "device_platform": platform,
+        })
+
+    assert login("original-phone", "android").status_code == 200
+    dashboard = {"X-Device-BFF-Key": key}
+    first = login("localhost-browser", "web", dashboard)
+    if role == "employee":
+        assert first.status_code == 403
+        return
+    assert first.status_code == 200
+    second = login("public-browser", "web", dashboard)
+    assert second.status_code == 200
+    for session in (first, second):
+        headers = {"Authorization": "Bearer " + session.json()["access_token"]}
+        assert client.get(auth + "me", headers=headers).status_code == 200
+        assert client.post("/api/v1/attendance/sessions", headers=headers, json={}).status_code == 403
+    assert login("second-phone", "android").status_code == 403
+    assert login("untrusted-browser", "web").status_code == 403
+    assert login("original-phone", "android").status_code == 200
+    assert client.post(auth + "refresh", json={
+        "refresh_token": first.json()["refresh_token"], "device_id": "localhost-browser",
+    }).status_code == 200
+    asyncio.run(set_role("employee"))
+    assert client.get(auth + "me", headers=headers).status_code == 401
+    assert client.post(auth + "refresh", json={"refresh_token": second.json()["refresh_token"]}).status_code == 401

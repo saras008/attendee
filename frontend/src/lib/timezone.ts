@@ -111,3 +111,18 @@ export function dateLabel(
   const date = day.includes("T") ? new Date(day) : new Date(`${day}T12:00:00Z`);
   return new Intl.DateTimeFormat("id-ID", { ...options, timeZone: "UTC" }).format(date);
 }
+
+// Resolve both offsets around a local clock change. A gap or repeated time has no unique instant.
+export function siteInstant(value: string, zone: string) {
+  const wallTime = Date.parse(value + ":00Z");
+  if (!Number.isFinite(wallTime)) return null;
+  const matches = new Set<number>();
+  for (const days of [-1, 0, 1]) {
+    const sample = wallTime + days * 86_400_000;
+    const local = localInput(new Date(sample).toISOString(), zone);
+    const offset = Date.parse(local + ":00Z") - sample;
+    const instant = wallTime - offset;
+    if (localInput(new Date(instant).toISOString(), zone) === value) matches.add(instant);
+  }
+  return matches.size === 1 ? [...matches][0] : null;
+}

@@ -24,10 +24,12 @@ interface ImportResult {
   invalid_rows: number;
   created: number;
   errors: ImportIssue[];
-  preview: Array<{ row: number; employee_number: string; full_name: string; service_line: string }>;
+  retry_csv?: string;
+  preview: Array<{ outcome: string; changes?: Record<string,string[]>; differences?: string[]; row: number; employee_number: string; full_name: string; service_line: string }>;
 }
 
 const fieldLabels: Record<string, string> = {
+  department_id: "Divisi", position_id: "Jabatan",
   employee_number: "Nomor karyawan",
   full_name: "Nama lengkap",
   email: "Email",
@@ -102,13 +104,14 @@ export function EmployeeImportDialog({
   const [file, setFile] = useState<File | null>(null);
   const [result, setResult] = useState<ImportResult | null>(null);
   const [finished, setFinished] = useState(false);
+  const [partial, setPartial] = useState(false);
   const [error, setError] = useState("");
   const request = useMutation({
     mutationFn: async (commit: boolean) => {
-      if (!file || !organization) throw new Error("Pilih organisasi dan file CSV.");
+      if (!file || !organization) throw new Error("Pilih organisasi dan file CSV atau XLSX.");
       const form = new FormData();
       form.set("file", file);
-      if (commit) form.set("atomic", "true");
+      if (commit) form.set("atomic", String(!partial));
       return api.post<ImportResult>(commit ? endpoints.employees.import : endpoints.employees.validateImport,
         undefined, { params: { organization_id: organization }, form });
     },
@@ -126,16 +129,17 @@ export function EmployeeImportDialog({
   function resetResult() {
     setResult(null);
     setFinished(false);
+    setPartial(false);
     setError("");
   }
 
-  const canCommit = !finished && result != null && result.total_rows > 0 && result.invalid_rows === 0;
+  const canCommit = !finished && result != null && result.valid_rows > 0 && (partial || result.invalid_rows === 0);
 
   return (
     <Dialog open onOpenChange={(open) => { if (!open && !request.isPending) onClose(); }}>
       <DialogContent className="max-h-[90dvh] max-w-3xl overflow-y-auto">
         <DialogTitle>Impor karyawan</DialogTitle>
-        <DialogDescription>Isi template, validasi CSV, lalu konfirmasi penyimpanan profil ke organisasi tujuan.</DialogDescription>
+        <DialogDescription>Isi template, validasi data, lalu konfirmasi penyimpanan profil ke organisasi tujuan.</DialogDescription>
 
         <div className="flex flex-col gap-2">
           <div>
@@ -146,11 +150,15 @@ export function EmployeeImportDialog({
                 setError(failure instanceof Error ? failure.message : "Template gagal diunduh.");
               }
             }}>
-              <Download className="size-4" aria-hidden="true" /> Unduh template
+              <Download className="size-4" aria-hidden="true" /> Unduh template CSV
             </Button>
+            <Button type="button" variant="outline" onClick={async () => {
+              try { await apiDownload(endpoints.employees.importTemplate, {xlsx:true}, "template-karyawan.xlsx"); }
+              catch { setError("Template Excel gagal diunduh."); }
+            }}>Unduh template Excel</Button>
           </div>
           <p className="text-sm text-muted-foreground">
-            Simpan sebagai CSV UTF-8 dengan pemisah koma. Isi nomor dan nama karyawan, gunakan YYYY-MM-DD untuk tanggal, serta gunakan kode divisi, jabatan, dan lokasi yang aktif. Pisahkan beberapa lokasi dengan |. Lokasi pertama menjadi lokasi utama.
+            Gunakan satu lembar XLSX tanpa rumus atau CSV UTF-8 dengan pemisah koma. Isi nomor dan nama karyawan, gunakan YYYY-MM-DD untuk tanggal, serta gunakan kode divisi, jabatan, dan lokasi yang aktif. Pisahkan beberapa lokasi dengan |. Lokasi pertama menjadi lokasi utama.
           </p>
           <p className="text-sm text-muted-foreground">
             Isi lini layanan dengan security, cleaning, atau manpower. Kolom kosong dan template lama memakai security. Akun login dibuat melalui Akun dan Hak Akses setelah impor.
@@ -170,12 +178,12 @@ export function EmployeeImportDialog({
           </div>
           <div>
             <label className="mb-1 block text-sm font-medium" htmlFor="import-file">File karyawan</label>
-            <Input id="import-file" type="file" accept=".csv,text/csv" disabled={request.isPending} onChange={(event) => {
+            <Input id="import-file" type="file" accept=".csv,.xlsx,text/csv" disabled={request.isPending} onChange={(event) => {
               const selected = event.target.files?.[0] ?? null;
               resetResult();
               setFile(selected);
-              if (selected && !selected.name.toLowerCase().endsWith(".csv")) {
-                setError("Pilih file dengan ekstensi .csv.");
+              if (selected && !/[.](csv|xlsx)$/i.test(selected.name)) {
+                setError("Pilih file CSV atau XLSX.");
                 setFile(null);
               }
             }} />
@@ -187,8 +195,23 @@ export function EmployeeImportDialog({
             {finished ? `${result.created} profil berhasil diimpor.` :
               `${result.total_rows} baris · ${result.valid_rows} valid · ${result.invalid_rows} perlu diperbaiki`}
           </p>
-          {!finished && result.invalid_rows > 0 && <>
-            <Alert variant="warning">Perbaiki semua kesalahan sebelum mengimpor. Biarkan judul kolom sesuai template.</Alert>
+          {result.invalid_rows > 0 && <>
+            <Alert variant="warning">Profil yang sudah ada tidak ditimpa. {finished ? "Perbaiki dan unggah ulang hanya baris gagal." : "Secara bawaan semua baris harus valid."}</Alert>
+            {!finished && result.valid_rows > 0 && <label className="flex items-center gap-2 text-sm">
+              <input type="checkbox" checked={partial} disabled={request.isPending} onChange={e => setPartial(e.target.checked)} />
+              Simpan hanya baris valid dan pisahkan baris gagal
+            </label>}
+            {result.retry_csv && <div className="space-y-1">
+              <Button type="button" onClick={() => {
+                const url = URL.createObjectURL(new Blob(["\uFEFF", result.retry_csv!], { type: "text/csv;charset=utf-8" }));
+                const link = document.createElement("a");
+                link.href = url;
+                link.download = "karyawan-perlu-perbaikan.csv";
+                link.click();
+                setTimeout(() => URL.revokeObjectURL(url), 1000);
+              }}>Unduh CSV baris gagal ({result.invalid_rows})</Button>
+              <p className="text-sm">File berisi data pribadi. Periksa tanda petik pelindung rumus dan kolom berlebih pada file asal sebelum mengunggah ulang.</p>
+            </div>}
             <div className="max-h-52 overflow-auto rounded-md border">
               <table className="w-full text-left text-sm">
                 <thead><tr className="border-b"><th scope="col" className="p-2">Baris</th><th scope="col" className="p-2">Kolom</th><th scope="col" className="p-2">Perbaikan</th></tr></thead>
@@ -199,13 +222,15 @@ export function EmployeeImportDialog({
             </div>
             <Button type="button" variant="outline" onClick={() => downloadIssues(result.errors)}>Unduh semua kesalahan</Button>
           </>}
-          {!finished && result.preview?.length > 0 && <div className="overflow-auto rounded-md border">
+          {result.preview?.length > 0 && <div className="max-h-64 overflow-auto rounded-md border">
             <table className="w-full text-left text-sm">
-              <caption className="p-2 text-left font-medium">Pratinjau hingga 10 baris valid</caption>
-              <thead><tr className="border-b"><th scope="col" className="p-2">Baris</th><th scope="col" className="p-2">Nomor</th><th scope="col" className="p-2">Nama</th><th scope="col" className="p-2">Lini layanan</th></tr></thead>
+              <caption className="p-2 text-left font-medium">{finished ? "Hasil per baris" : "Pratinjau perubahan"}</caption>
+              <thead><tr className="border-b"><th scope="col" className="p-2">Baris</th><th scope="col" className="p-2">Nomor</th><th scope="col" className="p-2">Nama</th><th scope="col" className="p-2">Lini layanan</th><th className="p-2" scope="col">Hasil</th></tr></thead>
               <tbody>{result.preview.map((item) => <tr key={item.row} className="border-b last:border-0">
                 <td className="p-2">{item.row}</td><td className="p-2">{item.employee_number}</td>
                 <td className="p-2">{item.full_name}</td><td className="p-2">{item.service_line}</td>
+                <td className="p-2">{({created:"Tersimpan",new:"Profil baru",conflict:"Nomor terdaftar",invalid:"Tidak valid",failed:"Gagal disimpan"} as Record<string,string>)[item.outcome]}
+                  {!!item.differences?.length && <p>Berbeda · {item.differences.map(key => (fieldLabels[key] ?? key) + (item.changes?.[key] ? " " + item.changes[key].join(" → ") : "")).join(", ")}</p>}</td>
               </tr>)}</tbody>
             </table>
           </div>}
@@ -220,7 +245,7 @@ export function EmployeeImportDialog({
               resetResult();
               request.mutate(false);
             }}>
-            {request.isPending && request.variables === false ? "Memvalidasi…" : "Validasi CSV"}
+            {request.isPending && request.variables === false ? "Memvalidasi…" : file?.name.toLowerCase().endsWith(".xlsx") ? "Validasi Excel" : "Validasi CSV"}
           </Button>}
           {canCommit && <Button type="button" disabled={request.isPending} onClick={() => {
             setError("");

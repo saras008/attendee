@@ -12,6 +12,7 @@ import { EmptyState, LoadingBlock } from "@/components/ui/feedback";
 import { Textarea } from "@/components/ui/textarea";
 import { useToast } from "@/components/ui/toast";
 import { api, ApiError } from "@/lib/api/client";
+import { fetchOffsetList } from "@/lib/api/offset-list";
 import { endpoints } from "@/lib/api/endpoints";
 
 interface LeaveRequest {
@@ -84,11 +85,11 @@ function LeaveRequests({ stage, selectedId }: { stage: string; selectedId: strin
   const requestsQuery = useQuery({
     queryKey: ["leave-requests", statusFilter],
     queryFn: () =>
-      api.get<LeaveRequest[]>(endpoints.leave.requests, {
-        params: statusFilter === "supervisor" || statusFilter === "hr"
+      fetchOffsetList<LeaveRequest>(endpoints.leave.requests,
+        statusFilter === "supervisor" || statusFilter === "hr"
           ? { review_stage: statusFilter }
           : { status: statusFilter || undefined },
-      }),
+      ),
     refetchInterval: 30_000,
   });
   const selectedQuery = useQuery({
@@ -124,8 +125,11 @@ function LeaveRequests({ stage, selectedId }: { stage: string; selectedId: strin
     },
   });
 
-  const requests = (requestsQuery.data ?? []).filter((item) => !selectedQuery.data || item.id !== selectedId);
-  if (selectedQuery.data) requests.unshift(selectedQuery.data);
+  const rows = requestsQuery.data ?? [];
+  const selected = rows.find((item) => item.id === selectedId) ?? selectedQuery.data;
+  const matchesFilter = selected && (!statusFilter || selected.status === statusFilter ||
+    (selected.status === "pending" && selected.review_stage === statusFilter));
+  const requests = matchesFilter ? [selected, ...rows.filter((item) => item.id !== selectedId)] : rows;
 
   return (
     <div className="space-y-6">

@@ -6,11 +6,13 @@ from uuid import UUID
 from zoneinfo import ZoneInfo
 
 from fastapi import Request
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import and_, func, literal, or_, select, tuple_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 from app.core.exceptions import ConflictError, ForbiddenError, NotFoundError, ValidationError
+from app.core.release_features import enabled, portal_company_enabled, require
 from app.models.entities import (
     AttendanceRecord,
     BillingRun,
@@ -317,16 +319,35 @@ async def _replace_customer_configuration(
     user_ids: list[UUID],
     contracts: list,
 ) -> None:
+    retained = set(await db.scalars(select(ClientCompanyUser.user_id).where(
+        ClientCompanyUser.organization_id == company.organization_id,
+        ClientCompanyUser.client_company_id == company.id).with_for_update()))
     await db.execute(
         ClientCompanyUser.__table__.delete().where(
-            ClientCompanyUser.client_company_id == company.id
+            ClientCompanyUser.organization_id == company.organization_id,
+            ClientCompanyUser.client_company_id == company.id,
+            ClientCompanyUser.user_id.not_in(user_ids),
         )
     )
     await db.execute(
         ClientServiceContract.__table__.delete().where(
-            ClientServiceContract.client_company_id == company.id
+            ClientServiceContract.client_company_id == company.id,
+            ClientServiceContract.service_line != "driver",
         )
     )
+    # Driver orders and trips retain the placement id even after the contract ends.
+    existing = await db.scalars(select(ClientServiceContract).where(
+        ClientServiceContract.client_company_id == company.id, ClientServiceContract.service_line == "driver"
+    ).with_for_update())
+    placements = {}
+    for item in existing:
+        item.status = "inactive"
+        placements[item.office_id, item.contract_reference] = item
+    for contract in contracts:
+        if contract.service_line == "driver":
+            item = placements.get((contract.office_id, contract.contract_reference))
+            if item:
+                item.start_date, item.end_date, item.status = contract.start_date, contract.end_date, contract.status
     db.add_all(
         [
             ClientCompanyUser(
@@ -334,7 +355,7 @@ async def _replace_customer_configuration(
                 client_company_id=company.id,
                 user_id=user_id,
             )
-            for user_id in user_ids
+            for user_id in user_ids if user_id not in retained
         ]
     )
     db.add_all(
@@ -350,6 +371,7 @@ async def _replace_customer_configuration(
                 status=contract.status,
             )
             for contract in contracts
+            if contract.service_line != "driver" or (contract.office_id, contract.contract_reference) not in placements
         ]
     )
 
@@ -405,18 +427,44 @@ async def configure_customer(
     return _customer_response(company, payload.user_ids, contracts)
 
 
+def ambiguous_duty(company_id: UUID):
+    # Exclude historical dates shared by more than one customer as well.
+    other = aliased(ClientServiceContract)
+    return select(other.id).where(
+        other.organization_id == RosterAssignment.organization_id,
+        other.office_id == RosterAssignment.office_id,
+        other.service_line == RosterAssignment.service_line,
+        other.client_company_id != company_id,
+        other.status == "active",
+        other.start_date <= RosterAssignment.duty_date,
+        or_(other.end_date.is_(None), other.end_date >= RosterAssignment.duty_date),
+    ).correlate(RosterAssignment).exists()
+
+
 async def _client_contract_scope(
     db: AsyncSession,
     ctx: TenantContext,
     *,
     today: date,
 ) -> tuple[ClientCompany, dict[UUID, set[str]]]:
+    # Check competing owners in the same snapshot as the user's contracts.
+    other = aliased(ClientServiceContract)
+    conflict = select(other.id).where(
+        other.organization_id == ctx.organization_id,
+        other.client_company_id != ClientCompany.id,
+        other.office_id == ClientServiceContract.office_id,
+        other.service_line == ClientServiceContract.service_line,
+        other.status == "active",
+        other.start_date <= today,
+        or_(other.end_date.is_(None), other.end_date >= today),
+    ).exists()
     rows = (
         await db.execute(
             select(
                 ClientCompany,
                 ClientServiceContract.office_id,
                 ClientServiceContract.service_line,
+                conflict,
             )
             .join(
                 ClientCompanyUser,
@@ -444,8 +492,12 @@ async def _client_contract_scope(
         raise ForbiddenError("Active client company and service contracts are required")
 
     company = rows[0][0]
+    if not portal_company_enabled(company.id):
+        raise ForbiddenError("Portal belum diaktifkan untuk klien ini.")
+    if any(item.id != company.id for item, _, _, _ in rows):
+        raise ForbiddenError("Ambiguous client membership")
     services_by_office: dict[UUID, set[str]] = defaultdict(set)
-    for _, office_id, service_line in rows:
+    for _, office_id, service_line, _ in rows:
         if service_line in SERVICE_CODES:
             services_by_office[office_id].add(service_line)
 
@@ -458,6 +510,13 @@ async def _client_contract_scope(
         }
     if not services_by_office:
         raise ForbiddenError("No contracted office is within the user's access scope")
+    # Ordinary roster assignments carry a site and service, but no customer ID.
+    # With two simultaneous owners we cannot attribute any such records safely.
+    if any(
+        shared and line in services_by_office.get(office, ())
+        for _, office, line, shared in rows
+    ):
+        raise ForbiddenError("Ambiguous client contract scope")
     return company, services_by_office
 
 
@@ -492,6 +551,52 @@ def _active_service_scope(
     }
 
 
+async def _contract_counts(db, roster, attendance, services, metrics):
+    """Count authorized office/service pairs without loading names or capping totals."""
+    pairs = [(office, line) for office, lines in services.items() for line in lines]
+    assignment_line = func.coalesce(
+        func.nullif(RosterAssignment.service_line, ""), RosterPost.service_line
+    )
+    duty_line = func.coalesce(
+        func.nullif(AttendanceRecord.service_line_at_entry, ""),
+        func.nullif(RosterAssignment.service_line, ""),
+        Employee.service_line,
+    )
+    scheduled = (
+        roster.with_only_columns(
+            assignment_line.label("service"),
+            func.count().label("scheduled"),
+            func.count(RosterAssignment.bko_assignment_id).label("bko"),
+            literal(0).label("present"),
+            literal(0).label("late"),
+        )
+        .where(
+            tuple_(RosterAssignment.office_id, assignment_line).in_(pairs),
+            RosterAssignment.status.in_(("assigned", "checked_in")),
+        )
+        .group_by(assignment_line)
+    )
+    present = (
+        attendance.with_only_columns(
+            duty_line,
+            literal(0),
+            literal(0),
+            func.count(),
+            func.count().filter(AttendanceRecord.late_minutes > 0),
+        )
+        .where(tuple_(AttendanceRecord.office_id, duty_line).in_(pairs))
+        .group_by(duty_line)
+    )
+    for line, scheduled_count, bko, present_count, late in await db.execute(
+        scheduled.union_all(present)
+    ):
+        metrics[line]["scheduled_count"] += scheduled_count
+        metrics[line]["on_duty_count"] += present_count
+        metrics[line]["late_count"] += late
+        if line == "manpower":
+            metrics[line]["bko_replacement_count"] += bko
+
+
 async def overview(
     db: AsyncSession,
     ctx: TenantContext,
@@ -499,6 +604,7 @@ async def overview(
     office_id: UUID | None = None,
     request: Request | None = None,
 ) -> dict:
+    require("client_portal")
     now_utc = datetime.now(UTC)
     organization = await db.get(Organization, ctx.organization_id)
     if organization is None or organization.deleted_at is not None:
@@ -576,7 +682,12 @@ async def overview(
     if office_ids:
         roster_stmt = (
             select(RosterAssignment, RosterPost, Employee, Office)
-            .join(RosterPost, RosterPost.id == RosterAssignment.post_id)
+            .select_from(RosterAssignment)
+            .join(RosterPost, and_(
+                RosterPost.id == RosterAssignment.post_id,
+                RosterPost.organization_id == RosterAssignment.organization_id,
+                RosterPost.office_id == RosterAssignment.office_id,
+            ))
             .join(Employee, Employee.id == RosterAssignment.employee_id)
             .join(Office, Office.id == RosterAssignment.office_id)
             .where(
@@ -588,36 +699,10 @@ async def overview(
                 Employee.deleted_at.is_(None),
                 Office.organization_id == ctx.organization_id,
             )
-            .order_by(RosterAssignment.planned_start.asc())
-            .limit(500)
         )
-        for assignment, post, employee, office in (await db.execute(roster_stmt)).all():
-            service_line = assignment.service_line or post.service_line
-            if service_line not in services_by_office.get(office.id, set()):
-                continue
-            service_metrics = service_metrics_by_code.get(service_line)
-            if service_metrics and assignment.status in {"assigned", "checked_in"}:
-                service_metrics["scheduled_count"] += 1
-                if service_line == "manpower" and assignment.bko_assignment_id is not None:
-                    service_metrics["bko_replacement_count"] += 1
-            roster_rows.append(
-                {
-                    "id": assignment.id,
-                    "office_id": office.id,
-                    "office_name": office.name,
-                    "service_line": service_line,
-                    "post_name": post.name,
-                    "employee_name": employee.full_name,
-                    "employee_code": employee.employee_number,
-                    "planned_start": assignment.planned_start,
-                    "planned_end": assignment.planned_end,
-                    "status": assignment.status,
-                }
-            )
-    on_duty: list[dict] = []
-    if office_ids:
         attendance_stmt = (
             select(AttendanceRecord, Employee, Office, RosterAssignment.service_line, RosterPost.name)
+            .select_from(AttendanceRecord)
             .join(Employee, Employee.id == AttendanceRecord.employee_id)
             .join(Office, Office.id == AttendanceRecord.office_id)
             .outerjoin(RosterAssignment, and_(
@@ -641,13 +726,38 @@ async def overview(
                 Employee.deleted_at.is_(None),
                 Office.organization_id == ctx.organization_id,
             )
-            .order_by(AttendanceRecord.actual_check_in.desc())
-            .limit(200)
         )
-        for record, employee, office, assignment_service, post_name in (await db.execute(attendance_stmt)).all():
-            service_line = assignment_service or employee.service_line
-            if ctx.is_client_viewer and service_line not in services_by_office.get(office.id, set()):
+    on_duty: list[dict] = []
+    if office_ids and ctx.is_client_viewer:
+        await _contract_counts(db, roster_stmt, attendance_stmt, services_by_office, service_metrics_by_code)
+    elif office_ids:
+        roster_stmt = roster_stmt.order_by(RosterAssignment.planned_start.asc()).limit(500)
+        attendance_stmt = attendance_stmt.order_by(AttendanceRecord.actual_check_in.desc()).limit(200)
+        for assignment, post, employee, office in (await db.execute(roster_stmt)).all():
+            service_line = assignment.service_line or post.service_line
+            if service_line not in services_by_office.get(office.id, set()):
                 continue
+            service_metrics = service_metrics_by_code.get(service_line)
+            if service_metrics and assignment.status in {"assigned", "checked_in"}:
+                service_metrics["scheduled_count"] += 1
+                if service_line == "manpower" and assignment.bko_assignment_id is not None:
+                    service_metrics["bko_replacement_count"] += 1
+            roster_rows.append(
+                {
+                    "id": assignment.id,
+                    "office_id": office.id,
+                    "office_name": office.name,
+                    "service_line": service_line,
+                    "post_name": post.name,
+                    "employee_name": employee.full_name,
+                    "employee_code": employee.employee_number,
+                    "planned_start": assignment.planned_start,
+                    "planned_end": assignment.planned_end,
+                    "status": assignment.status,
+                }
+            )
+        for record, employee, office, assignment_service, post_name in (await db.execute(attendance_stmt)).all():
+            service_line = record.service_line_at_entry or assignment_service or employee.service_line
             late = bool((record.late_minutes or 0) > 0)
             service_metrics = service_metrics_by_code.get(service_line or "")
             if service_metrics:
@@ -698,6 +808,7 @@ async def overview(
                 if finding_status == "incident":
                     security_metrics["security_incident_count_today"] += count
 
+    if security_office_ids and not ctx.is_client_viewer:
         scan_stmt = (
             select(PatrolScan, Employee, Office)
             .join(Employee, Employee.id == PatrolScan.employee_id)
@@ -810,7 +921,7 @@ async def overview(
                 cleaning_metrics["cleaning_inspection_count_today"] += count
 
     billing_reports: list[dict] = []
-    if office_ids:
+    if office_ids and enabled("billing"):
         billing_stmt = (
             select(BillingRun)
             .where(
@@ -867,15 +978,20 @@ async def overview(
             min(100, round(100 * metric["on_duty_count"] / scheduled, 1)) if scheduled else None
         )
     now = datetime.now(UTC)
+    present_count = len(on_duty)
+    expected_count = sum(row["status"] in {"assigned", "checked_in"} for row in roster_rows)
+    late_count = sum(row["late"] for row in on_duty)
+    if ctx.is_client_viewer:
+        present_count = sum(metric["on_duty_count"] for metric in service_metrics_by_code.values())
+        expected_count = sum(metric["scheduled_count"] for metric in service_metrics_by_code.values())
+        late_count = sum(metric["late_count"] for metric in service_metrics_by_code.values())
     payload = {
         "summary": {
             "generated_at": now,
             "site_count": len(offices),
-            "on_duty_count": len(on_duty),
-            "expected_count": sum(
-                1 for row in roster_rows if row["status"] in {"assigned", "checked_in"}
-            ),
-            "late_count": sum(1 for row in on_duty if row["late"]),
+            "on_duty_count": present_count,
+            "expected_count": expected_count,
+            "late_count": late_count,
             "incident_count": sum(
                 metric["security_incident_count_today"]
                 for metric in service_metrics_by_code.values()
@@ -887,7 +1003,7 @@ async def overview(
         ],
         "sites": sites,
         "on_duty": [] if ctx.is_client_viewer else on_duty,
-        "roster": [] if ctx.is_client_viewer else roster_rows,
+        "roster": [] if ctx.is_client_viewer or not enabled("roster") else roster_rows,
         "patrol_logs": [] if ctx.is_client_viewer else patrol_logs,
         "billing_reports": billing_reports,
         "access": {
@@ -915,7 +1031,7 @@ async def overview(
         after={
             "office_count": len(office_ids),
             "service_count": len(active_service_codes),
-            "on_duty_count": len(on_duty),
+            "on_duty_count": present_count,
         },
         request=request,
     )

@@ -10,6 +10,7 @@ WORKDIR /app
 COPY --from=deps /app/node_modules ./node_modules
 COPY . .
 
+ARG CLUSTER_RELEASE
 ARG NEXT_PUBLIC_APP_URL=http://localhost:3000
 ARG NEXT_PUBLIC_PREVIEW_PAGES_ENABLED=false
 ENV NEXT_PUBLIC_APP_URL=${NEXT_PUBLIC_APP_URL} \

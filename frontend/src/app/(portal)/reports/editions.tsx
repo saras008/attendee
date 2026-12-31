@@ -4,6 +4,7 @@ import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
 import { api, apiDownload } from "@/lib/api/client";
+import { Discrepancies, type Discrepancy } from "./discrepancies";
 import { useReportScope } from "./shared";
 
 const states: Record<string, string> = {
@@ -78,6 +79,8 @@ function Checks({ doc, office }: { doc: Edition; office: string }) {
       api.get<{
         blockers: string[];
         warnings: string[];
+        discrepancies?: Discrepancy[];
+        historical_without_detail?: boolean;
         summary: { total_present: number; expected: number };
       }>("reports/editions/" + doc.id + "/checks"),
   });
@@ -94,7 +97,11 @@ function Checks({ doc, office }: { doc: Edition; office: string }) {
         {summary.total_present} hadir · {summary.expected} kewajiban ·{" "}
         {blockers.length} penghambat
       </p>
-      {blockers.map((x) => (
+      <Button size="sm" variant="outline" disabled={check.isFetching} onClick={()=>void check.refetch()}>Periksa ulang</Button>
+      {check.isError && <p role="alert">Pemeriksaan gagal. Hasil sebelumnya mungkin sudah berubah.</p>}
+      {check.data.historical_without_detail && <p>Versi lama ini belum menyimpan rincian selisih.</p>}
+      <Discrepancies items={check.data.discrepancies ?? []} office={office} />
+      {!check.data.discrepancies?.length && blockers.map((x) => (
         <p key={x} className="text-destructive">
           {x}
         </p>

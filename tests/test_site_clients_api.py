@@ -236,3 +236,64 @@ def test_create_and_patch_accept_merged_office_fields(client, seed):
     assert updated["status"] == "active"
     assert updated["contract_status"] == "aktif"
     assert updated["client_name"] == "PT Maju Bersama"
+
+
+def test_add_driver_with_office_form_preserves_other_contracts(client, seed):
+    admin = auth_headers(client)
+    created = client.post(
+        URL, headers=admin,
+        json=_payload(service_lines=["security", "cleaning"], contract_reference="REF-81"),
+    )
+    assert created.status_code == 201, created.text
+    row = created.json()
+    path = f"{URL}/{row['id']}"
+
+    def save(lines, active=True):
+        response = client.patch(path, headers=admin, json={
+            "client_name": row["client_name"],
+            "service_line": lines[0],
+            "service_lines": lines,
+            "contract_reference": "REF-81",
+            "contract_start_date": row["contract_start_date"],
+            "contract_end_date": row["contract_end_date"],
+            "contract_active": active,
+        })
+        assert response.status_code == 200, response.text
+        assert response.json()["service_lines"] == (sorted(lines) if active else [])
+
+    save(["driver", "security", "cleaning"])
+    save(["cleaning", "security", "driver"])
+    save(["security", "cleaning"])
+    save(["security", "cleaning", "driver"])
+    save(["security", "cleaning", "driver"], active=False)
+
+
+def test_future_contract_uses_inclusive_site_dates(client, seed, monkeypatch):
+    from app.site_clients import service
+
+    admin = auth_headers(client)
+    start = _today() + timedelta(days=30)
+    end = start + timedelta(days=60)
+    created = client.post(URL, headers=admin, json=_payload(
+        timezone="Asia/Jayapura", contract_start_date=start.isoformat(), contract_end_date=end.isoformat(),
+    ))
+    assert created.status_code == 201
+    assert created.json()["contract_status"] == "tanpa_kontrak"
+    assert created.json()["client_count"] == 0
+    assert not created.json()["service_lines"]
+    for day, expected in (
+        (start - timedelta(days=1), "tanpa_kontrak"),
+        (start, "aktif"),
+        (end, "perpanjangan"),
+        (end + timedelta(days=1), "tanpa_kontrak"),
+    ):
+        def local_day(zone):
+            assert zone == "Asia/Jayapura"
+            return day
+
+        monkeypatch.setattr(service, "_local_today", local_day)
+        listing = client.get(URL, headers=admin).json()
+        active = expected != "tanpa_kontrak"
+        assert listing["items"][0]["contract_status"] == expected
+        assert listing["items"][0]["contract_active"] is active
+        assert listing["kpis"]["active_client_count"] == int(active)

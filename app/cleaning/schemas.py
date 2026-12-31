@@ -291,6 +291,11 @@ class CleaningIssueUpdate(BaseModel):
 
 
 class CleaningActivityResponse(ORMModel):
+    @field_validator("payload")
+    @classmethod
+    def public_payload(cls, value):
+        return {k: v for k, v in value.items() if k != "_request_digest"}
+
     area_name: str | None = None
     id: UUID
     organization_id: UUID

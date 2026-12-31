@@ -11,6 +11,8 @@ export const STATUS_OPTIONS: Array<{ value: string; label: string }> = [
   { value: "absent", label: "Tidak hadir" },
   { value: "pending_review", label: "Perlu tinjauan" },
   { value: "rejected", label: "Ditolak" },
+  { value: "corrected", label: "Dikoreksi" },
+  { value: "cancelled", label: "Dibatalkan" },
   { value: "confirmed", label: "Hadir tercatat" },
 ];
 
@@ -32,6 +34,7 @@ export const VERIFICATION_STYLES: Record<string, { label: string; className: str
 };
 
 export const REASON_LABELS: Record<string, string> = {
+  missing_check_out: "Belum check-out",
   outside_geofence: "Absen di luar radius site",
   poor_gps_accuracy: "Akurasi GPS terlalu rendah",
   invalid_gps_evidence: "Bukti lokasi tidak valid",
@@ -44,11 +47,7 @@ export const REASON_LABELS: Record<string, string> = {
   rest_day: "Hari istirahat",
 };
 
-export const SERVICE_LINE_LABELS: Record<string, string> = {
-  security: "Security",
-  cleaning: "Cleaning",
-  manpower: "Manpower",
-};
+export { SERVICE_LINE_LABELS } from "@/lib/operational-copy";
 
 export type KpiCard = { label: string; value: number | string | undefined; detail: string; icon: LucideIcon; iconClass: string };
 export type AttendanceRow = { record: AttendanceRecord; site: string; shift: string };
@@ -76,5 +75,10 @@ export function initials(name: string | null): string {
 
 export function verificationStyle(value?: string | null): { label: string; className: string } {
   if (!value) return { label: "—", className: "text-slate-400" };
-  return VERIFICATION_STYLES[value] ?? { label: value, className: "bg-slate-100 text-slate-700" };
+  return VERIFICATION_STYLES[value] ?? { label: "Belum tersedia", className: "bg-slate-100 text-slate-700" };
+}
+
+export function accessDenied(error: unknown) {
+  return error != null && typeof error === "object" && "status" in error &&
+    (error.status === 401 || error.status === 403 || error.status === 404);
 }

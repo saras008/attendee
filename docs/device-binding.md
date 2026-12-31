@@ -22,6 +22,8 @@ The [internal lifecycle service](../app/services/personal_bindings.py) requires 
 
 Before any pilot, configure the same dedicated random DEVICE_WEB_BFF_KEY (at least 32 characters) on FastAPI and the Next.js server only. Keep it out of browser configuration, logs and forwarded client headers. Use a protected backend connection. Without it, migrated account password login is denied. This credential identifies the BFF only. See Phase 4 for WebAuthn enrollment and independent contact provisioning.
 
+With that key configured, the dashboard issues independent web sessions to unmigrated users with a current super_admin, hr_admin, office_admin, bujp_admin or squad_leader grant in their organization or a global grant. A browser login leaves the existing legacy device binding unchanged. Each request and refresh rechecks eligibility. WebAuthn requirements still take priority. These web sessions cannot be used for personal mobile attendance. Direct password login retains device checks even if the caller declares a web platform.
+
 The migration warns about duplicate active legacy rows. Inventory conflicts without returning identifiers or modifying data using the following read-only query.
 
 ```sql
@@ -41,6 +43,12 @@ FROM (
 For rollback before enrollment, revert the application and leave additive columns in place. Downgrade to 0059 only if there are no keys, migration markers or scoped refresh records. After enrollment, roll back only to a build that understands verified sessions and preserves revocation.
 
 ## Phase 2 implementation
+
+Staging also requires a scheduled organization and primary office for first
+registration, transfer and recovery activation. See the [staging migration
+runbook](mobile-staging.md#migrasi-perangkat-per-kelompok). Unscoped legacy
+sessions expire at the cohort deadline or upon verified activation, whichever
+comes first. Production registration and replacement remain disabled.
 
 Apply migration 0061 after 0060. For a synthetic Android test build, use
 `--dart-define=DEVICE_PROOFS_ENABLED=true`. Set `DEVICE_PROOFS_ENABLED=true`
@@ -131,7 +139,7 @@ WebAuthn. Never supply assurance from request headers or issue it manually.
 
 ## Phase 4 implementation
 
-Apply [0063](../migrations/versions/0063_web_security.py) and install the
+Apply migrations through [0086](../migrations/versions/0086_passkey_origins.py) and install the
 updated Python requirements before deploying the API and BFF together.
 The mobile registration and replacement production restrictions still apply.
 Use synthetic accounts until compatibility, integrity and rollout gates pass.
@@ -154,19 +162,87 @@ Use synthetic accounts until compatibility, integrity and rollout gates pass.
    hidden prompt. Give it to the verified owner through the independent channel.
    Only a hash is stored. The code expires after 15 minutes. The same command
    can renew an unused code for the same address. It cannot reset a passkey.
-4. Set `WEB_MFA_ENABLED=true` only when the HR, Super Admin and client viewer
-   accounts are ready. It applies to all accounts with any of those roles.
-   Missing setup blocks password login. Unscoped sessions are rejected for
-   protected users, so plan the cutover for employees with both web and mobile
-   roles. Existing verified mobile sessions remain independently scoped.
-   Enrolled users still require passkeys if the flag is later disabled.
-5. Sign in through the portal with the password and setup code. Create the
-   passkey, then verify it before receiving session cookies. Further logins
-   use the password and a fresh assertion. WebAuthn requires user verification,
-   checks the configured origin and rejects cross-origin ceremonies.
-   Each challenge expires after two minutes and is bound to its browser or
-   step-up session. One passkey per account is supported. Lost-passkey
-   recovery needs a separate identity-proofing procedure before rollout.
+4. For local Compose, an authorized operator can instead perform steps 2–3
+   in a private terminal with `docker compose exec api python -m scripts.provision_security --interactive`.
+   Enter the account login, confirm independent verification with `YA`, then
+   enter the verified address. The terminal displays the generated ticket once.
+   The operator can reissue an expired unused ticket for the same verified address.
+   Never send the code in chat or save it in a log.
+5. With `WEB_MFA_ENABLED=true`, all [dashboard and portal roles](adr/0024-autentikasi-dua-faktor-web.md)
+   require a second factor. Employee alone cannot log into the web application.
+   Have an operator available during rollout. Old password-only dashboard
+   sessions will stop working. Unmigrated Android and iOS users can sign in
+   again with their bound device. Signed mobile login remains separate.
+6. Sign in with the password and setup ticket. Register a Passkey, save
+   recovery codes privately and complete a fresh assertion. Super Admin must
+   use a Passkey. Other roles can scan the browser-generated QR code with Google
+   Authenticator or enter the setup key manually. Keep both private. Select TOTP
+   (time-based, six digits, 30 seconds), confirm the first
+   code and sign in with the next one. A used code cannot be replayed.
+   The encrypted seeds depend on SECRET_KEY. Plan re-enrollment or re-encryption
+   before rotating it. Passkeys require the exact origin and user verification.
+7. A password plus one recovery code revokes all web sessions and invalidates
+   the old factor and the entire previous code set. Finish replacement within
+   15 minutes or request a new operator ticket. Recovery alone cannot issue
+   session cookies. The provisioning command cannot overwrite a registered factor.
+8. Each client attendance report, Driver report or Driver timesheet download
+   requires a new verification. Authorization is single-use, tied to the web
+   session and expires after one minute. Contract and export permissions still apply.
+
+### Dashboard enrollment and recovery
+
+After the first administrator enrolls using the operator procedure above and
+`WEB_MFA_ENABLED=true`, use **Manajemen Pengguna → 2FA** on the account row.
+Super Admins and organization-wide HR Admins can manage other active web users.
+HR access is limited to authorized organizations and excludes Super Admin targets.
+Employee-only accounts and self-service admin changes are excluded.
+
+1. Independently verify identity and email ownership. Enter the verified email,
+   confirm the check and select **Buat kode aktivasi**. An existing verified
+   address cannot be replaced here.
+2. Complete a new administrator Passkey or Authenticator check for each action.
+   Deliver the 15-minute ticket privately to the verified owner. Closing the
+   dialog hides the ticket permanently. No email is sent automatically.
+3. For pending or expired tickets, **Terbitkan ulang** invalidates the old
+   ticket and pending Authenticator setup. The user should scan the new QR code.
+4. For an active factor, prefer the user's own recovery code when available.
+   If unavailable, confirm identity again, record the reason without secrets
+   and select **Reset 2FA dan buat kode**. This revokes all web sessions,
+   linked Passkeys, TOTP and recovery codes before issuing a replacement ticket.
+   Mobile device bindings are unaffected.
+
+The API records the administrator, target, organization and operation under
+`security.mfa_issue`, `security.mfa_reissue` or `security.mfa_reset`.
+The operator commands remain available for initial provisioning and portal linking.
+
+### Super Admin handover
+
+1. Sign in as the current Super Admin. Under **Manajemen Pengguna → Tambah
+   Pengguna**, select **Super Admin**, enter a unique login email and confirm
+   full access. The company owns the account record. Access is global and no
+   employee record is required.
+2. With web MFA enabled, issue a ticket using **2FA**. Sign in separately with
+   the new account, register its own Passkey and store recovery codes privately.
+   Verify access to Manajemen Pengguna before changing the original account.
+3. From the new account, choose **Edit email** on the original account to
+   change its login address and revoke its sessions. The existing Passkey and
+   independently verified security contact remain unchanged. Alternatively,
+   **Hapus** retires the account, removes grants, detaches the employee and
+   keeps historical audit references. It cannot be reactivated via the UI.
+4. Startup creates the bootstrap login only on an empty users table. Changing
+   the bootstrap email in deployment settings does not rename an existing login.
+
+### Additional web portal
+
+Keep WEB_MFA_ORIGIN stable for existing credentials. Configure WEB_MFA_EXTRA_ORIGIN
+only for an exact HTTPS origin under your control. Remove the setting before
+releasing a temporary hostname. Never authorize a shared parent domain.
+After independent identity verification, use
+`docker compose exec api python -m scripts.provision_security --interactive --extra-origin`
+to enroll an additional Passkey on that portal. Use `--primary-origin` to add
+the primary portal when the first key was registered on the additional one.
+A new ticket replaces any unused ticket. Linking preserves previous keys and
+recovery codes. Recovery invalidates all linked keys.
 
 ### Sessions and approvals
 
@@ -214,11 +290,37 @@ Android Key Attestation, release signer and artifact checks, runtime
 risk signals and server policy for standalone distribution. The default
 is off. Play Integrity remains a separate integration.
 
+## Phase 6 implementation
+
+Apply [migration 0069](../migrations/versions/0069_offline_grants.py) before the API release. It adds a one-use grant table and permits emergency events. Roll out the matching Android build to the pilot cohort before enabling offline policy. Older verified clients cannot submit unsigned batches. Unmigrated accounts keep the legacy sync path. Downgrade refuses to discard grants or emergency events.
+
+### Offline capture
+
+Start a check-in or check-out while connected. POST /attendance/sessions issues the separate grant in the same response, avoiding another round trip. The authenticated binding comes from the mobile session. When offline submission is disabled, a verified session has offline_grant_required set to true with no grant ID and the app must stay online.
+
+The grant points to the employee, tenant, office and action through the attendance session, and records the binding, assignment, workday, policy and capture bounds. Starting a replacement session for the same action cancels the previous session. Capture before the earlier of the session and challenge deadlines. The device timestamp is a signed claim bounded by server issuance and receipt times. It cannot independently prove physical presence.
+
+On retryable failure the Android app signs the original evidence including inline frames and stores the signed envelope in the encrypted queue. The queue filters by account and binding. The server verifies the active binding independently. A sync item has grant_id, signed_capture (exact UTF-8 JSON string) and signature (base64 DER ECDSA with SHA-256). The signed message is `smart-attendance/v1/offline/{grant_id}/{sha256_hex(signed_capture)}`. Preserve those bytes on retry. Never log the envelope. Scope limits, face checks, location rules, assignment and policy checks still apply. The maximum delay is 24 hours or a shorter configured limit. Verified retries cannot change the evidence. Every valid offline event goes to manual review.
+
+### Emergency attendance
+
+In the mobile **Review Absensi** screen, authorized supervisors, HR Admins and Super Admins can select **Ajukan absensi darurat**. GET /attendance/emergencies/assignments lists eligible roster assignments around the current shift. The form records the time when opened. Verify the employee badge, select Masuk or Pulang, enter a reason and supporting witness details or a logbook reference, then submit. Do not enter identification numbers or biometric data in free text.
+
+FastAPI checks grants in the current organization for assignment lists, submissions, evidence and approval decisions. Only Super Admin has platform-wide authority. HR needs an organization-wide grant for that organization. Supervisors can submit for direct reports at their explicitly granted supervisor sites, falling back to their employee placements when there are no explicit supervisor sites. Grants from other roles do not expand those sites.
+
+POST /attendance/emergencies creates a pending action only. A second authorized person reviews the evidence in the pending list. Review uses the existing record review route. Rejecting checkout preserves the original check-in. Scope, handover and locked reporting periods remain enforced. The app does not create emergency attendance automatically after a failed sync.
+
+For controlled recovery, HR or Super Admin may attach an independently obtained signed envelope as recovered_capture to the emergency request. The capture must precede suspension or revocation, match the employee, assignment, event and time, and remain within the original window. This corroborates the manual request and never reactivates the old session. There is no client-side export of raw face evidence. If no signed evidence is available use the witnessed emergency workflow.
+
+### Pilot verification
+
+Use synthetic accounts and a disposable database. Test network loss after receiving a session, reconnect after the capture deadline, confirm one pending record, then repeat after changing the phone binding. Verify a second reviewer can see the evidence, the submitter cannot approve, and no rejected checkout closes a shift. Test actual Android Keystore behavior on physical hardware before rollout.
+
 ## Boundaries
 
 FastAPI derives the actor, employee, organization, office grants and effective policy on every operation. Resolve the employee separately from the user account. Reject missing or ambiguous mappings for attendance. Web uses the Next.js BFF and HttpOnly cookies. Mobile uses bearer credentials. Issue distinct server-controlled session audiences. Never let a platform header select a less restrictive authentication path. Web sessions cannot submit personal mobile attendance.
 
-Web requires MFA for HR, Super Admin and client portal users. Require phishing-resistant MFA for Super Admins, trusted-browser management for HR and session management for clients. Mobile attendance requires an active binding, valid session, fresh facial verification with liveness and any required location check. Reject conflicting weaker office policies at enforcement readiness. Keep scheduling, evidence, idempotency and approval rules intact.
+Web requires MFA for every dashboard and client portal role. Require phishing-resistant MFA for Super Admins, trusted-browser management for HR and session management for clients. Mobile attendance requires an active binding, valid session, fresh facial verification with liveness and any required location check. Reject conflicting weaker office policies at enforcement readiness. Keep scheduling, evidence, idempotency and approval rules intact.
 
 ## Android and registration lifecycle
 
@@ -269,7 +371,7 @@ Paths below use /api/v1. Keep existing responses for legacy cohorts. Negotiate t
 | GET /admin/devices | Scoped filters and cursor → redacted page. Retain existing GET /admin/users/{user_id}/device as a compatibility view. |
 | POST /admin/device-requests/{id}/decision | Approve or deny, reason, verified identity reference → audited decision. |
 | POST /admin/devices/{id}/revoke | Reason → revoked. Restrict legacy POST /admin/users/{user_id}/device/reset to unmigrated accounts. |
-| POST /attendance/offline-grants | Shift, action and proof → expiring one-use authorization. |
+| POST /attendance/sessions | An authenticated mobile session and eligible policy return offline_grant_id with the capture challenge. |
 | POST /attendance/sync/batches | Existing item plus grant ID, evidence digest, capture time and signature → per-item review status or rejection. |
 | POST /attendance/emergencies | Employee, shift, event time, identity check, evidence and reason → pending independent approval. |
 | POST /admin/kiosks, PATCH /admin/device-policy, POST /admin/device-outages | Authorized site and key, validated tenant overrides, or service, scope, expiry and reason → audited resource. |

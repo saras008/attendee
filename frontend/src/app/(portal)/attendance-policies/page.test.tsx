@@ -121,6 +121,32 @@ describe("Kebijakan Absensi", () => {
       ),
     );
   });
+  it("deletes an eligible multi-version draft series with a required reason", async () => {
+    const draft = catalog.items[1];
+    vi.mocked(api.get).mockResolvedValue({
+      ...catalog,
+      items: [
+        item,
+        { ...draft, id: "draft-1", series_id: "c", code: "MULTI", version: 1, historical: true },
+        { ...draft, id: "draft-2", series_id: "c", code: "MULTI", version: 2, historical: false },
+      ],
+    });
+    vi.mocked(api.delete).mockResolvedValue(undefined);
+    const user = view();
+    await user.click(await screen.findByRole("button", { name: "Aksi MULTI v2" }));
+    expect(screen.queryByText("Hapus draf")).not.toBeInTheDocument();
+    await user.click(await screen.findByText("Hapus kebijakan"));
+    const confirm = screen.getByRole("button", { name: "Hapus kebijakan" });
+    expect(confirm).toBeDisabled();
+    await user.type(screen.getByLabelText("Alasan penghapusan"), "Draf usang");
+    expect(confirm).toBeEnabled();
+    await user.click(confirm);
+    await waitFor(() =>
+      expect(api.delete).toHaveBeenCalledWith(root + "/series/c", {
+        params: { reason: "Draf usang" },
+      }),
+    );
+  });
   it("filters the current list and opens the separate editor", async () => {
     const user = view();
     await screen.findByText("Kebijakan dasar");

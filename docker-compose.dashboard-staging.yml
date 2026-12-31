@@ -1,0 +1,118 @@
+# Standalone synthetic web environment. Never merge this file with another stack.
+name: attendance-dashboard-staging
+services:
+  stage-db:
+    image: postgis/postgis:16-3.5
+    environment:
+      POSTGRES_USER: stage
+      POSTGRES_DB: attendance_staging
+      POSTGRES_PASSWORD: ${STAGE_DB_PASSWORD:?Generate staging credentials}
+    command: ["postgres", "-c", "hba_file=/stage-hba.conf"]
+    configs:
+      - source: stage-hba
+        target: /stage-hba.conf
+    volumes: [db:/var/lib/postgresql/data]
+    networks: [private]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "stage", "-d", "attendance_staging"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+  stage-replica:
+    image: postgis/postgis:16-3.5
+    networks: [private]
+    depends_on:
+      stage-db: {condition: service_healthy}
+    environment:
+      PGPASSWORD: ${STAGE_DB_PASSWORD:?Generate staging credentials}
+    entrypoint: ["sh", "-ec"]
+    command:
+      - |
+        chown postgres:postgres "$$PGDATA"
+        chmod 700 "$$PGDATA"
+        if [ ! -s "$$PGDATA/PG_VERSION" ]; then
+          gosu postgres pg_basebackup -D "$$PGDATA" -d 'host=stage-db user=stage application_name=stage_receipts' -c fast -X stream -C -S stage_receipts
+          touch "$$PGDATA/standby.signal"
+          echo "primary_conninfo = 'host=stage-db user=stage application_name=stage_receipts'" >> "$$PGDATA/postgresql.auto.conf"
+          echo "primary_slot_name = 'stage_receipts'" >> "$$PGDATA/postgresql.auto.conf"
+          chown postgres:postgres "$$PGDATA/standby.signal" "$$PGDATA/postgresql.auto.conf"
+        fi
+        exec gosu postgres postgres -D "$$PGDATA"
+    volumes: [replica:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "psql -U stage -d attendance_staging -Atc 'SELECT pg_is_in_recovery() AND EXISTS (SELECT FROM pg_stat_wal_receiver WHERE latest_end_lsn IS NOT NULL)' | grep -qx t"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+  stage-cache:
+    image: redis:7.4-alpine
+    environment:
+      REDISCLI_AUTH: ${STAGE_REDIS_PASSWORD:?Generate staging credentials}
+    command: ["sh", "-ec", 'exec redis-server --requirepass "$$REDISCLI_AUTH"']
+    networks: [private]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+  stage-api:
+    build: .
+    environment:
+      APP_ENV: production
+      APP_PROCESS: dashboard_staging
+      RECEIPT_STANDBY: stage_receipts
+      CORS_ORIGINS: https://staging.attendance.test
+      WEB_MFA_ORIGIN: https://staging.attendance.test
+      WEB_MFA_ENABLED: "true"
+      DEVICE_WEB_BFF_KEY: ${STAGE_BFF_KEY:?Generate staging credentials}
+      SECRET_KEY: ${STAGE_SECRET_KEY:?Generate staging credentials}
+      BOOTSTRAP_ADMIN_EMAIL: admin@staging.attendance.test
+      BOOTSTRAP_ADMIN_PASSWORD: ${STAGE_ADMIN_PASSWORD:?Generate staging credentials}
+      DATABASE_URL: postgresql+asyncpg://stage:${STAGE_DB_PASSWORD}@stage-db:5432/attendance_staging
+      REDIS_URL: redis://:${STAGE_REDIS_PASSWORD}@stage-cache:6379/0
+      ATTENDANCE_EVIDENCE_STORAGE_BACKEND: local
+      ATTENDANCE_EVIDENCE_LOCAL_DIR: /app/storage/attendance-evidence
+      DEVICE_NOTIFICATIONS_ENABLED: "false"
+    volumes: [evidence:/app/storage/attendance-evidence]
+    networks: [private]
+    depends_on:
+      stage-db: {condition: service_healthy}
+      stage-cache: {condition: service_healthy}
+      stage-replica: {condition: service_healthy}
+    command: ["sh", "-ec", "alembic upgrade head && python -m app.bootstrap && exec uvicorn app.main:app --host 0.0.0.0 --port 8000"]
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8000/health/ready"]
+      interval: 10s
+      timeout: 6s
+      retries: 12
+  stage-web:
+    build:
+      context: ./frontend
+      args:
+        NEXT_PUBLIC_APP_URL: https://staging.attendance.test
+        NEXT_PUBLIC_PREVIEW_PAGES_ENABLED: "false"
+    environment:
+      BACKEND_ORIGIN: http://stage-api:8000
+      BACKEND_BASE_PATH: /api/v1
+      NEXT_PUBLIC_APP_URL: https://staging.attendance.test
+      NEXT_PUBLIC_PREVIEW_PAGES_ENABLED: "false"
+      COOKIE_SECURE: "true"
+      DEVICE_WEB_BFF_KEY: ${STAGE_BFF_KEY:?Generate staging credentials}
+    ports: ["127.0.0.1:3390:3000"]
+    networks: [private, ingress]
+    depends_on:
+      stage-api: {condition: service_healthy}
+networks:
+  private:
+    internal: true
+  ingress: {}
+volumes:
+  db:
+  evidence:
+  replica:
+configs:
+  stage-hba:
+    content: |
+      local all all trust
+      host all stage all scram-sha-256
+      host replication stage all scram-sha-256

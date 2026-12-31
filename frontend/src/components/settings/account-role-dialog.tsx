@@ -26,6 +26,7 @@ type History = {
   before: Grant[]; after: Grant[];
 };
 const historyLabels: Record<string, string> = {
+  "employee.site_access_removed": "Akses lokasi dicabut", "employee.access_cleared": "Akses masa kerja dicabut",
   "account.created": "Akun dibuat", "admin.user_created": "Akun dibuat",
   "account.role_added": "Peran ditambahkan", "account.role_removed": "Peran dicabut",
 };
@@ -97,6 +98,13 @@ export function AccountRoleDialog({ account, canEdit, superAdmin, multiOrg, onCl
       {canEdit && <>
         <Button variant="outline" className="justify-self-start" disabled={save.isPending || grants.length >= 50}
           onClick={() => { save.reset(); setGrants([...grants, { name: "employee", organization_id: account.organization_id }]); }}>Tambah peran</Button>
+        {dirty && <div className="space-y-1 rounded-md border p-3 text-sm" aria-live="polite">
+          <p>Sebelum · {saved.map(grantLabel).join(", ") || "Tanpa peran"}</p>
+          <p>Sesudah · {grants.map(grantLabel).join(", ") || "Tanpa peran"}</p>
+          {grants.some(g => g.name === "auditor") && grants.some(g => ["hr_admin","office_admin","super_admin","bujp_admin"].includes(g.name)) &&
+            <p role="alert">Periksa konflik antara tugas audit dan administrasi.</p>}
+          <p>Setelah disimpan, sesi lama berakhir dan pengguna perlu masuk kembali.</p>
+        </div>}
         <label className="grid gap-1 text-sm">Alasan perubahan (opsional)
           <Textarea maxLength={500} value={reason} disabled={save.isPending} onChange={(event) => setReason(event.target.value)} />
         </label>

@@ -19,15 +19,18 @@ from app.attendance.services.audit import log_attendance_audit
 from app.attendance.services.calculator import calculate, work_target_minutes
 from app.attendance.services.calendar import non_work_reason
 from app.attendance.services.geofence import validate_geofence
-from app.attendance.services.policy import decision_policy
+from app.attendance.services.policy import decision_policy, policy_references
 from app.core.config import get_settings
 from app.biometrics.schemas.verification import VerificationCaptureRequest
 from app.biometrics.services import biometric_verification
 from app.biometrics.services._common import hash_secret, require_self_employee, utcnow
 from app.biometrics.services.pipeline import FaceProcessingPipeline
+from app.backups.receipts import fingerprint
 from app.core.exceptions import AppError, ConflictError, ForbiddenError, ValidationError
+from app.driver.policy import entry_service
+from app.driver.workday import driver_window, require_closed_break
 from app.models.entities import (
-    AttendanceEvent, AttendanceRecord, AttendanceSession, Employee, Office, Organization, RosterAssignment, Shift,
+    AttendanceEvent, AttendanceRecord, AttendanceSession, Employee, OfflineGrant, Office, Organization, RosterAssignment, Shift,
 )
 from app.permissions.context import TenantContext
 from app.schedules.services.schedule_service import resolve_work_window
@@ -51,7 +54,8 @@ class SubmissionResult:
 
 
 async def _consume_session(
-    db: AsyncSession, ctx: TenantContext, session_id: UUID, token: str, event_type: str, now: datetime
+    db: AsyncSession, ctx: TenantContext, session_id: UUID, token: str, event_type: str, now: datetime,
+    captured_at: datetime | None = None,
 ) -> AttendanceSession:
     session = await db.scalar(
         sql_update(AttendanceSession)
@@ -61,7 +65,7 @@ async def _consume_session(
             AttendanceSession.status == "issued",
             AttendanceSession.event_type == event_type,
             AttendanceSession.session_token_hash == hash_secret(token),
-            AttendanceSession.expires_at > now,
+            AttendanceSession.expires_at > (captured_at or now),
             AttendanceSession.consumed_at.is_(None),
         )
         .values(status="consumed", consumed_at=now)
@@ -81,6 +85,7 @@ async def _verify_biometric(
     session: AttendanceSession,
     evidence: BiometricEvidence,
     pipeline: FaceProcessingPipeline | None,
+    captured_at: datetime | None = None,
 ) -> BiometricEvidenceResult:
     if pipeline is None:
         return BiometricEvidenceResult(
@@ -101,9 +106,11 @@ async def _verify_biometric(
                 challenge_response=evidence.challenge_response,
                 frames=evidence.frames,
             ),
-            pipeline,
+            pipeline, captured_at=captured_at,
         )
     except AppError as exc:
+        if exc.code in {"face_consent_required", "face_cooldown"} or exc.status_code >= 500:
+            raise
         return BiometricEvidenceResult(
             status="rejected",
             verification_id=None,
@@ -152,14 +159,17 @@ def attendance_limits(window, values):
     if window.kind == "flexible":
         return window.window_start, window.window_end, window.window_end
     start, end = window.scheduled_start, window.scheduled_end
+    extra = values.get("emergency_window", {}).get("extra_minutes", 0)
     return (
         start - timedelta(minutes=values["allowed_early_checkin_minutes"]) if start else None,
-        start + timedelta(minutes=values["allowed_late_checkin_minutes"]) if start else None,
-        end + timedelta(minutes=values["allowed_late_checkout_minutes"]) if end else None,
+        start + timedelta(minutes=min(1440, values["allowed_late_checkin_minutes"] + extra)) if start else None,
+        end + timedelta(minutes=min(1440, values["allowed_late_checkout_minutes"] + extra)) if end else None,
     )
 
 
 def time_exception(window, event_type, attempted_at, values):
+    if values.get("driver_holiday") and event_type == "check_in":
+        return "driver_holiday"
     if not values.get("policy_versions"):
         return None
     if window.non_work_reason == "no_schedule_assignment" and event_type == "check_in":
@@ -172,11 +182,19 @@ def time_exception(window, event_type, attempted_at, values):
     return "outside_attendance_window" if outside else None
 
 
+def require_unscheduled_policy(values):
+    if not all(values.get(key) for key in ("allow_unscheduled_attendance", "biometric_required", "geofence_required")):
+        raise ConflictError("Kehadiran tanpa jadwal tidak tersedia. Hubungi supervisor.",
+                            code="attendance_unscheduled_disabled")
+
+
 def _time_gate(window, event_type, attempted_at, values, reason):
     code = time_exception(window, event_type, attempted_at, values)
     if not code:
         return []
-    if not reason:
+    if code == "no_schedule_assignment":
+        require_unscheduled_policy(values)
+    if not reason or not reason.strip():
         message = ("Tambahkan alasan kehadiran tanpa jadwal." if code == "no_schedule_assignment"
                    else "Tambahkan alasan absensi di luar waktu normal.")
         raise ValidationError(message, code="attendance_time_reason_required")
@@ -201,12 +219,18 @@ async def _gates(
     pipeline: FaceProcessingPipeline | None,
     now: datetime,
     source: str = "online",
+    grant: OfflineGrant | None = None,
     non_work_reason: str | None = None,
+    unscheduled: bool = False,
 ) -> tuple[GeofenceResult, BiometricEvidenceResult, list[str], str | None]:
     values = policy_snapshot.values
     exceptions: list[str] = []
+    if values.get("driver_location"):
+        _check_location_evidence(payload, values, payload.device_timestamp if source == "offline" else now)
+        if payload.gps_accuracy_meters > values["max_gps_accuracy_meters"]:
+            raise ValidationError("Akurasi GPS rendah", code="attendance_location_retry")
     if values.get("policy_versions"):
-        if values["geofence_required"]:
+        if values["geofence_required"] and not values.get("driver_location"):
             _check_location_evidence(payload, values, payload.device_timestamp if source == "offline" else now)
         if not values["biometric_required"]:
             if not get_settings().attendance_evidence_enabled or not payload.selfie_frame:
@@ -233,6 +257,11 @@ async def _gates(
     else:
         geo = GeofenceResult("unavailable", None, int(values.get("geofence_radius_meters", 100)),
                              payload.gps_accuracy_meters, session.office_id, "geofence_not_required")
+    if unscheduled and geo.status != "inside":
+        raise ValidationError("Kehadiran tanpa jadwal harus di lokasi tugas. Perbarui GPS atau hubungi supervisor.",
+                              code="attendance_location_retry")
+    if values.get("driver_location") and values["geofence_required"] and geo.status != "inside":
+        raise ValidationError("Lokasi di luar radius atau tidak dapat diverifikasi")
     if geo.status == "outside":
         exceptions.append("outside_geofence")
     elif geo.status == "poor_accuracy":
@@ -260,7 +289,8 @@ async def _gates(
     if values.get("biometric_required"):
         if payload.biometric_evidence is None:
             raise ValidationError("Biometric evidence is required")
-        bio = await _verify_biometric(db, ctx, session, payload.biometric_evidence, pipeline)
+        bio = await _verify_biometric(db, ctx, session, payload.biometric_evidence, pipeline,
+                                      payload.device_timestamp if grant else None)
         if bio.status == "rejected":
             exceptions.append("failed_face_verification")
         elif bio.status == "review_required":
@@ -285,14 +315,16 @@ def _decide(
     gate_codes: tuple[str, ...] = (),
     enforce_outside_policy: bool = False,
 ) -> tuple[str, str, list[str]]:
-    codes = [*calculation.exception_codes, *gate_codes]
+    # Missing checkout depends on the deadline, not the initial check-in event.
+    codes = [code for code in calculation.exception_codes if code != "missing_check_out"]
+    codes.extend(gate_codes)
     if non_work_reason:
         codes.append(non_work_reason)
     if geo.status == "outside":
         codes.append("outside_geofence")
         if enforce_outside_policy and values.get("outside_geofence_action") == "reject":
             codes.append("outside_geofence_rejected")
-    if bio.status == "rejected":
+    if bio.status == "rejected" or ("no_schedule_assignment" in gate_codes and bio.status != "verified"):
         codes.append("failed_face_verification")
     if any(code in codes for code in (
         "failed_face_verification", "failed_liveness", "invalid_gps_evidence",
@@ -365,6 +397,7 @@ async def _build_event(
         sync_status=sync_status,
         rejection_reason=reason,
         metadata_json={
+            "_submission_digest": fingerprint(event_type, payload),
             "policy_id": (policy_snapshot or {}).get("policy_id", str(session.policy_id)),
             "outside_geofence_action": (policy_snapshot or {}).get("outside_geofence_action", "review"),
             "policy_snapshot": policy_snapshot or {},
@@ -399,11 +432,13 @@ async def policy_window(db, employee, office, workday, now, duty, record, rules)
             grace_minutes=shift.grace_period_minutes if shift else rules.get("grace_period_minutes", 0),
             break_minutes=getattr(shift, "break_duration_minutes", 0) or 0,
         )
+    window = await driver_window(db, employee, office, window, rules, duty)
+    assigned_shift = await db.get(Shift, window.shift_id) if window.shift_id else None
+    if window.shift_id and (not assigned_shift or assigned_shift.organization_id != employee.organization_id
+                            or assigned_shift.office_id != office.id):
+        raise ConflictError("Shift tidak sesuai dengan lokasi operasional.")
     if rules.get("policy_versions"):
-        if window.shift_id:
-            assigned_shift = await db.get(Shift, window.shift_id)
-            if not assigned_shift or assigned_shift.organization_id != employee.organization_id:
-                raise ConflictError("Shift tidak sesuai dengan organisasi.")
+        if assigned_shift:
             if not assigned_shift.inherit_grace:
                 rules["shift_grace_minutes"] = assigned_shift.grace_period_minutes
         elif not duty and window.grace_minutes > 0:
@@ -411,15 +446,49 @@ async def policy_window(db, employee, office, workday, now, duty, record, rules)
     return window
 
 
+def checkout_deadline(record: AttendanceRecord) -> datetime:
+    rules = record.policy_snapshot or {}
+    window = rules.get("work_window") or {}
+    if window.get("kind") == "flexible" and window.get("window_end"):
+        return datetime.fromisoformat(window["window_end"])
+    end = record.scheduled_check_out
+    if not end and window.get("scheduled_end"):
+        end = datetime.fromisoformat(window["scheduled_end"])
+    # Legacy unscheduled records can span midnight or a full 24-hour shift.
+    if not end:
+        end = record.actual_check_in + timedelta(hours=24)
+    return end + timedelta(minutes=rules.get("allowed_late_checkout_minutes", 120))
+
+
+async def require_available_shift(db: AsyncSession, ctx: TenantContext, employee_id: UUID,
+                                  workday: date, duty, attempted_at: datetime):
+    active = await get_open_record(db, ctx.organization_id, employee_id, on_date=workday)
+    if not active:
+        return
+    same_shift = (
+        active.attendance_date == workday
+        and (not duty or not active.roster_assignment_id or active.roster_assignment_id == duty.id)
+    )
+    if same_shift or attempted_at <= checkout_deadline(active):
+        raise ConflictError(
+            f"Absen masuk tanggal {active.attendance_date:%d-%m-%Y} belum memiliki absen pulang. "
+            "Jika lupa absen pulang, ajukan koreksi kepada supervisor atau HR.",
+            code="attendance_open_shift",
+        )
+
+
 async def _prepare_context(
-    db: AsyncSession, ctx: TenantContext, session: AttendanceSession, workday: date, now: datetime, duty=None, record=None
+    db: AsyncSession, ctx: TenantContext, session: AttendanceSession, workday: date, now: datetime, duty=None, record=None, grant=None
 ):
     employee = await require_self_employee(db, ctx)
     office = await db.get(Office, session.office_id)
     await require_accessible_office(db, ctx, employee.id, session.office_id, duty_id=duty.id if duty else None)
     snapshot = await decision_policy(db, employee, office, workday, now, record=record, duty=duty)
+    if grant and (grant.assignment_id != (duty.id if duty else None)
+                  or grant.workday != workday or grant.policy != snapshot.as_dict()):
+        raise ConflictError("Offline assignment or policy changed")
     rules = snapshot.values
-    if session.policy_snapshot or rules.get("policy_versions"):
+    if session.policy_snapshot or rules.get("policy_versions") or rules.get("driver_location"):
         if session.policy_snapshot != snapshot.as_dict():
             raise ConflictError("Kebijakan atau penugasan berubah. Buat sesi baru.")
     if duty and (duty.organization_id, duty.office_id, duty.employee_id) != (
@@ -432,8 +501,10 @@ async def _prepare_context(
     calendar_reason = await non_work_reason(
         db, organization_id=ctx.organization_id, employee_id=employee.id, workday=workday
     )
+    if calendar_reason == "holiday" and rules.get("driver_holiday"):
+        calendar_reason = None
     reason = calendar_reason or (window.non_work_reason if not window.is_working_day else None)
-    if rules.get("policy_versions"):
+    if rules.get("policy_versions") or rules.get("driver_location"):
         rules["work_window"] = _WINDOW.dump_python(window, mode="json")
         rules["non_work_reason"] = reason
     return employee, window, snapshot, reason
@@ -447,11 +518,15 @@ async def check_in(
     *,
     now: datetime | None = None,
     source: str = "online",
+    grant: OfflineGrant | None = None,
     sync_status: str | None = None,
 ) -> SubmissionResult:
     server_now = now or utcnow()
     attempted_at = payload.device_timestamp if source == "offline" else server_now
     employee = await require_self_employee(db, ctx)
+    await db.scalar(select(Employee.id).where(
+        Employee.id == employee.id, Employee.organization_id == ctx.organization_id
+    ).with_for_update())
     duplicate = await get_event_by_idempotency(
         db, ctx.organization_id, employee.id, payload.idempotency_key
     )
@@ -460,6 +535,9 @@ async def check_in(
             db, ctx.organization_id, employee.id, payload.client_event_id
         )
     if duplicate is not None:
+        saved = (duplicate.metadata_json or {}).get("_submission_digest")
+        if duplicate.event_type != "check_in" or (saved and saved != fingerprint("check_in", payload)):
+            raise ConflictError("Attendance transaction content differs from original")
         record = await db.get(AttendanceRecord, duplicate.attendance_record_id) if duplicate.attendance_record_id else None
         return SubmissionResult(
             record=record,
@@ -475,7 +553,8 @@ async def check_in(
             duplicate=True,
         )
 
-    session = await _consume_session(db, ctx, payload.session_id, payload.session_token, "check_in", server_now)
+    session = await _consume_session(db, ctx, payload.session_id, payload.session_token, "check_in", server_now,
+                                     attempted_at if grant else None)
     organization = await db.get(Organization, ctx.organization_id)
     if organization is None:
         raise ConflictError("Organization not found")
@@ -488,12 +567,12 @@ async def check_in(
         workday = duty.duty_date
         if duty.attendance_record_id:
             raise ConflictError("Penugasan ini sudah memiliki catatan absensi.")
-    if await get_open_record(db, ctx.organization_id, employee.id, on_date=workday):
-        raise ConflictError("Selesaikan absen pulang sebelum memulai penugasan berikutnya.")
-    employee, window, snapshot, reason = await _prepare_context(db, ctx, session, workday, server_now, duty)
+    await require_available_shift(db, ctx, employee.id, workday, duty, attempted_at)
+    employee, window, snapshot, reason = await _prepare_context(db, ctx, session, workday, attempted_at, duty, grant=grant)
     time_codes = _time_gate(window, session.event_type, attempted_at, snapshot.values, payload.time_exception_reason)
     geo, bio, gate_codes, _ = await _gates(
-        db, ctx, session, payload, snapshot, pipeline, server_now, source=source, non_work_reason=reason
+        db, ctx, session, payload, snapshot, pipeline, server_now, source=source, grant=grant, non_work_reason=reason,
+        unscheduled="no_schedule_assignment" in time_codes,
     )
     calculation = calculate(
         window,
@@ -514,6 +593,7 @@ async def check_in(
         raise ConflictError("An active check-in already exists for this workday")
     if existing is None or status == "rejected":
         record = AttendanceRecord(
+            service_line_at_entry=entry_service(employee, duty),
             organization_id=ctx.organization_id,
             employee_id=employee.id,
             office_id=session.office_id,
@@ -554,6 +634,7 @@ async def check_in(
         db.add(record)
     else:
         record = existing
+        record.service_line_at_entry = entry_service(employee, duty)
         record.roster_assignment_id = duty.id if duty else None
         record.status = "pending" if status == "pending_review" else "active"
         record.actual_check_in = attempted_at
@@ -571,6 +652,19 @@ async def check_in(
             "model_version": bio.model_version,
         }
     await db.flush()
+    if snapshot.values.get("driver_holiday") and status != "rejected":
+        from app.driver.scope import reviewers
+        from app.models.entities import PolicyNotice
+        scope = await reviewers(db, ctx)
+        for recipient in scope.recipients(record.office_id, employee.id)[0]:
+            db.add(PolicyNotice(organization_id=employee.organization_id, user_id=recipient,
+                event=f"driver-holiday:{record.id}", message="Driver melaporkan kerja hari libur. Periksa kehadiran.",
+                push_pending=True, email_pending=False))
+    if snapshot.values.get("driver_auto_assignment") and status != "rejected":
+        from app.models.entities import DriverDuty
+        db.add(DriverDuty(attendance_id=record.id, organization_id=employee.organization_id,
+                          employee_id=employee.id, office_id=office.id, workday=workday,
+                          work_mode=snapshot.values["driver_work_mode"], started_at=attempted_at))
     if record.check_in_status == "accepted" and source != "offline":
         await sync_roster_attendance(db, record)
     event = await _build_event(
@@ -613,7 +707,8 @@ async def check_in(
         latitude=payload.latitude,
         longitude=payload.longitude,
         gps_accuracy_meters=payload.gps_accuracy_meters,
-        captured_at=attempted_at,
+        captured_at=payload.device_timestamp or attempted_at,
+        proof_id=payload.idempotency_key,
         server_received_at=server_now,
     )
     await log_attendance_audit(
@@ -627,9 +722,50 @@ async def check_in(
         employee_id=employee.id,
         attendance_record_id=record.id,
         after={"attendance_status": status, "event_type": "check_in"},
+        metadata=policy_references(snapshot.values),
     )
     await db.flush()
     return SubmissionResult(record, event, status, approval, geo, bio, calculation, sorted(set(codes)))
+
+
+async def checkout_calculation(db, record, window, attempted_at, rules, reason):
+    from app.models.entities import AttendanceBreak
+
+    breaks = [
+        (item.started_at, item.ended_at)
+        for item in (await db.scalars(
+            select(AttendanceBreak).where(
+                AttendanceBreak.attendance_record_id == record.id,
+                AttendanceBreak.status == "closed",
+                AttendanceBreak.ended_at.is_not(None),
+            )
+        )).all()
+    ]
+    prior_work_minutes = 0
+    completed = await db.scalars(select(AttendanceRecord).where(
+        AttendanceRecord.organization_id == record.organization_id,
+        AttendanceRecord.employee_id == record.employee_id,
+        AttendanceRecord.id != record.id,
+        AttendanceRecord.attendance_status.notin_(("rejected", "cancelled")),
+        AttendanceRecord.actual_check_out.is_not(None),
+        AttendanceRecord.actual_check_in < attempted_at,
+        (AttendanceRecord.attendance_date == record.attendance_date)
+        | (AttendanceRecord.actual_check_out > record.actual_check_in),
+    ))
+    for previous in completed:
+        if previous.actual_check_out > record.actual_check_in:
+            raise ConflictError("Waktu kehadiran bertumpang tindih dengan penugasan lain.")
+        prior_work_minutes += previous.actual_work_minutes or 0
+    return calculate(
+        window,
+        roster_assigned=record.roster_assignment_id is not None,
+        check_in=record.actual_check_in,
+        check_out=attempted_at,
+        breaks=breaks,
+        policy=record.policy_snapshot or rules,
+        prior_work_minutes=prior_work_minutes,
+        non_work_reason=reason,
+    )
 
 
 async def check_out(
@@ -640,11 +776,15 @@ async def check_out(
     *,
     now: datetime | None = None,
     source: str = "online",
+    grant: OfflineGrant | None = None,
     sync_status: str | None = None,
 ) -> SubmissionResult:
     server_now = now or utcnow()
     attempted_at = payload.device_timestamp if source == "offline" else server_now
     employee = await require_self_employee(db, ctx)
+    await db.scalar(select(Employee.id).where(
+        Employee.id == employee.id, Employee.organization_id == ctx.organization_id
+    ).with_for_update())
     duplicate = await get_event_by_idempotency(
         db, ctx.organization_id, employee.id, payload.idempotency_key
     )
@@ -653,6 +793,9 @@ async def check_out(
             db, ctx.organization_id, employee.id, payload.client_event_id
         )
     if duplicate is not None:
+        saved = (duplicate.metadata_json or {}).get("_submission_digest")
+        if duplicate.event_type != "check_out" or (saved and saved != fingerprint("check_out", payload)):
+            raise ConflictError("Attendance transaction content differs from original")
         record = await db.get(AttendanceRecord, duplicate.attendance_record_id) if duplicate.attendance_record_id else None
         rejected = (duplicate.metadata_json or {}).get("attendance_status") == "rejected"
         return SubmissionResult(
@@ -667,7 +810,8 @@ async def check_out(
             exceptions=[duplicate.rejection_reason] if duplicate.rejection_reason else [], duplicate=True,
         )
 
-    session = await _consume_session(db, ctx, payload.session_id, payload.session_token, "check_out", server_now)
+    session = await _consume_session(db, ctx, payload.session_id, payload.session_token, "check_out", server_now,
+                                     attempted_at if grant else None)
     organization = await db.get(Organization, ctx.organization_id)
     if organization is None:
         raise ConflictError("Organization not found")
@@ -684,6 +828,7 @@ async def check_out(
         raise ValidationError("Waktu absen pulang mendahului absen masuk.")
     if record.check_out_status == "pending_review":
         raise ConflictError("Absen pulang sedang menunggu review.")
+    await require_closed_break(db, record)
     if record.check_in_status == "pending_review":
         raise ConflictError("Absen masuk harus ditinjau sebelum absen pulang.")
     if session.office_id != record.office_id:
@@ -691,52 +836,15 @@ async def check_out(
     workday = record.attendance_date or local_today
     duty = await db.get(RosterAssignment, record.roster_assignment_id) if record.roster_assignment_id else None
     employee, window, snapshot, reason = await _prepare_context(
-        db, ctx, session, workday, server_now, duty, record=record
+        db, ctx, session, workday, attempted_at, duty, record=record, grant=grant
     )
     office = await db.get(Office, session.office_id)
     override_reason = getattr(payload, "handover_override_reason", None)
     time_codes = _time_gate(window, session.event_type, attempted_at, snapshot.values, payload.time_exception_reason)
     geo, bio, gate_codes, _ = await _gates(
-        db, ctx, session, payload, snapshot, pipeline, server_now, source=source, non_work_reason=reason
+        db, ctx, session, payload, snapshot, pipeline, server_now, source=source, grant=grant, non_work_reason=reason
     )
-    from app.models.entities import AttendanceBreak
-
-    breaks = [
-        (item.started_at, item.ended_at)
-        for item in (await db.scalars(
-            select(AttendanceBreak).where(
-                AttendanceBreak.attendance_record_id == record.id,
-                AttendanceBreak.status == "closed",
-                AttendanceBreak.ended_at.is_not(None),
-            )
-        )).all()
-    ]
-    prior_work_minutes = 0
-    if snapshot.values.get("policy_versions"):
-        completed = await db.scalars(select(AttendanceRecord).where(
-            AttendanceRecord.organization_id == ctx.organization_id,
-            AttendanceRecord.employee_id == employee.id,
-            AttendanceRecord.id != record.id,
-            AttendanceRecord.attendance_date == workday,
-            AttendanceRecord.attendance_status != "rejected",
-            AttendanceRecord.actual_check_out.is_not(None),
-        ))
-        for previous in completed:
-            if previous.actual_check_in and previous.actual_check_in < attempted_at and (
-                previous.actual_check_out > record.actual_check_in
-            ):
-                raise ConflictError("Waktu kehadiran bertumpang tindih dengan penugasan lain.")
-            prior_work_minutes += previous.actual_work_minutes or 0
-    calculation = calculate(
-        window,
-        roster_assigned=duty is not None,
-        check_in=record.actual_check_in,
-        check_out=attempted_at,
-        breaks=breaks,
-        policy=record.policy_snapshot or snapshot.values,
-        prior_work_minutes=prior_work_minutes,
-        non_work_reason=reason,
-    )
+    calculation = await checkout_calculation(db, record, window, attempted_at, snapshot.values, reason)
     status, approval, codes = _decide(
         calculation, non_work_reason=reason, geo=geo, bio=bio,
         values=snapshot.values, gate_codes=tuple(gate_codes + time_codes), enforce_outside_policy=True,
@@ -820,7 +928,8 @@ async def check_out(
         latitude=payload.latitude,
         longitude=payload.longitude,
         gps_accuracy_meters=payload.gps_accuracy_meters,
-        captured_at=attempted_at,
+        captured_at=payload.device_timestamp or attempted_at,
+        proof_id=payload.idempotency_key,
         server_received_at=server_now,
     )
     await log_attendance_audit(
@@ -835,6 +944,7 @@ async def check_out(
         attendance_record_id=record.id,
         after={"attendance_status": status, "actual_work_minutes": calculation.actual_work_minutes,
                "overtime_minutes": calculation.overtime_minutes},
+        metadata=policy_references(snapshot.values),
     )
     await db.flush()
     return SubmissionResult(record, event, status, approval, geo, bio, calculation, sorted(set(codes)))

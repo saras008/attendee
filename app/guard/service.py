@@ -1,15 +1,12 @@
-import base64
 import hashlib
 import json
 from hmac import compare_digest
 from secrets import token_urlsafe
 from types import SimpleNamespace
 from datetime import date, datetime, time, timedelta, timezone
-from io import BytesIO
 from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo
 
-from PIL import Image
 from sqlalchemy import cast, and_, case, delete, or_, select, text, func, literal_column
 from sqlalchemy.dialects.postgresql import JSONB, insert
 from sqlalchemy.exc import IntegrityError
@@ -17,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.schedules.services.team_workflow import _timezone
 from app.schedules.services.shift_matrix_service import _week_query, _window
 
+from app.backups.receipts import fingerprint
 from app.core.exceptions import ConflictError, ForbiddenError, NotFoundError, ValidationError
 from app.core.timezones import DEFAULT_TIMEZONE
 from app.models.entities import (
@@ -24,6 +22,8 @@ from app.models.entities import (
     AuditLog,
     User,
     CommandNotification,
+    ClientCompany,
+    ClientServiceContract,
     Employee,
     EmployeeDailyShift,
     EmployeeOffice,
@@ -47,6 +47,7 @@ from app.models.entities import (
 from app.guard.schemas import GuardCheckpointResponse, PatrolRouteAssignmentCreate
 from app.permissions.context import DIRECT_REPORT_REVIEW_ROLES, EMPLOYEE, SUPERVISOR, TenantContext
 from app.repositories.base import paginate
+from app.services.photo_formats import decode_operational_photo
 from app.services.media_retention import operational_photo_is_expired
 from app.services.media_object_keys import server_photo_key, site_date
 from app.services.attendance_evidence_service import put_storage_bytes, signed_url_for
@@ -74,30 +75,6 @@ async def _get_office(db: AsyncSession, ctx: TenantContext, office_id: UUID) -> 
     if not ctx.can_access_office(office.organization_id, office.id):
         raise ForbiddenError("Office scope required")
     return office
-
-
-def _decode_photo(photo_base64: str) -> tuple[bytes, str]:
-    raw_b64 = photo_base64.split(",", 1)[1] if "," in photo_base64 else photo_base64
-    try:
-        raw = base64.b64decode(raw_b64, validate=False)
-    except Exception as exc:
-        raise ValidationError("Invalid photo encoding") from exc
-    if len(raw) > 2 * 1024 * 1024:
-        raise ValidationError("Photo exceeds 2MB limit")
-    try:
-        with Image.open(BytesIO(raw)) as img:
-            img.verify()
-        with Image.open(BytesIO(raw)) as img:
-            fmt = (img.format or "JPEG").upper()
-            w, h = img.size
-    except Exception as exc:
-        raise ValidationError("Invalid photo image") from exc
-    if w < 64 or h < 64 or w > 2048 or h > 2048:
-        raise ValidationError("Photo dimensions must be between 64 and 2048 px")
-    if fmt not in {"JPEG", "JPG", "PNG", "WEBP"}:
-        raise ValidationError("Unsupported photo format")
-    content_type = "image/jpeg" if fmt in {"JPEG", "JPG"} else f"image/{fmt.lower()}"
-    return raw, content_type
 
 
 async def _checkpoint_geofence(db: AsyncSession, *, checkpoint: GuardCheckpoint, latitude: float, longitude: float, gps_accuracy_meters: float) -> dict:
@@ -199,7 +176,7 @@ async def checkpoint_registration_sites(db, ctx):
 async def create_checkpoint_draft(db, ctx, payload, request):
     if not ctx.roles & FIELD_CHECKPOINT_ROLES:
         raise ForbiddenError("Pendaftaran checkpoint lapangan tersedia untuk Danru dan Korlap.")
-    photo, content_type = _decode_photo(payload.reference_photo_base64)
+    photo, content_type = decode_operational_photo(payload.reference_photo_base64)
     item = await create_checkpoint(db, ctx, payload, request, field_draft=True)
     storage_key = f"guard/checkpoint-reference/{item.organization_id}/{item.id}/{uuid4()}"
     target = await get_active_target(db)
@@ -379,6 +356,42 @@ def _read_office_ids(ctx: TenantContext) -> list[UUID] | None:
     return list(allowed)
 
 
+def _security_contracts():
+    contract = ClientServiceContract
+    return select(contract.id).join(ClientCompany, and_(
+        ClientCompany.id == contract.client_company_id,
+        ClientCompany.organization_id == contract.organization_id,
+    )).where(contract.service_line == "security", contract.status == "active", ClientCompany.status == "active")
+
+
+def _client_covers(client_id, model, day):
+    contract = ClientServiceContract
+    return _security_contracts().where(
+        contract.client_company_id == client_id,
+        contract.organization_id == model.organization_id,
+        contract.office_id == model.office_id,
+        contract.start_date <= day,
+        or_(contract.end_date.is_(None), contract.end_date >= day),
+    ).exists()
+
+
+async def patrol_clients(db, ctx):
+    """Include all periods so the same filter works for multi-day summaries."""
+    contract = ClientServiceContract
+    stmt = _security_contracts().join(Office, and_(
+        Office.id == contract.office_id, Office.organization_id == contract.organization_id,
+    )).with_only_columns(ClientCompany.id, ClientCompany.name, Office.id, Office.name)
+    if not ctx.is_super_admin:
+        stmt = stmt.where(contract.organization_id.in_(ctx.organization_ids))
+        if not ctx.roles & READ_ALL_ROLES:
+            stmt = stmt.where(contract.office_id.in_(ctx.office_ids or ctx.employee_office_ids))
+    clients = {}
+    for key, name, office, site in await db.execute(stmt.distinct().order_by(ClientCompany.name, Office.name)):
+        item = clients.setdefault(key, dict(id=key, name=name, offices=[]))
+        item["offices"].append(dict(id=office, name=site))
+    return list(clients.values())
+
+
 async def list_scans(
     db: AsyncSession,
     ctx: TenantContext,
@@ -393,6 +406,7 @@ async def list_scans(
     shift_id: UUID | None = None,
     assignment_id: UUID | None = None,
     include_evidence: bool = True,
+    client_id: UUID | None = None,
 ):
     known_timezone = select(literal_column("pg_timezone_names.name")).select_from(text("pg_timezone_names"))
     site_timezone = case((Office.timezone.in_(known_timezone), Office.timezone), else_=DEFAULT_TIMEZONE)
@@ -424,6 +438,8 @@ async def list_scans(
         allowed = _read_office_ids(ctx)
         if allowed is not None:
             stmt = stmt.where(PatrolScan.office_id.in_(allowed))
+    if client_id:
+        stmt = stmt.where(_client_covers(client_id, PatrolScan, duty_day))
     date_column = duty_day if duty_basis else func.date(PatrolScan.scanned_at)
     if date_from:
         stmt = stmt.where(date_column >= date_from)
@@ -765,8 +781,9 @@ def _security_shift_query(organization_id: UUID, office_id: UUID, duty_date: dat
             EmployeeDailyShift.work_date == duty_date,
         ))
         .join(Shift, and_(
-            Shift.id == EmployeeDailyShift.shift_id,
+            EmployeeDailyShift.includes_shift(Shift.id),
             Shift.organization_id == organization_id,
+            Shift.office_id == office_id,
             Shift.status == "active",
         ))
         .join(Position, and_(
@@ -1303,6 +1320,8 @@ async def create_post_duty(db, ctx, payload, request):
     shift = await db.get(Shift, payload.shift_id)
     start, end = _round_window(payload.duty_date, shift, office, payload.planned_start, payload.planned_end)
     await _validate_patrol_worker(db, office, payload.employee_id, payload.duty_date, start, end)
+    from app.services.qualifications import require_for_duty
+    await require_for_duty(db, office.organization_id, payload.employee_id, "security", office.id, post.id, payload.duty_date)
     duty = RosterAssignment(
         organization_id=office.organization_id, office_id=office.id, post_id=post.id,
         employee_id=payload.employee_id, shift_id=shift.id, service_line="security", duty_date=payload.duty_date,
@@ -1379,7 +1398,7 @@ async def preview_patrol_pattern(db, ctx, payload):
         raise ValidationError("Shift tujuan harus terbit dan memiliki jadwal Security.")
     source_shift = await db.get(Shift, payload.source_shift_id)
     target_shift = await db.get(Shift, payload.target_shift_id)
-    if not source_shift or source_shift.organization_id != office.organization_id:
+    if not source_shift or source_shift.office_id != office.id or source_shift.status != "active" or source_shift.organization_id != office.organization_id:
         raise ValidationError("Shift sumber tidak tersedia di organisasi ini.")
     tz = _timezone(office)
     source_start, _ = _window(payload.source_date, source_shift, tz)
@@ -1485,7 +1504,7 @@ async def patrol_exceptions(db, ctx, *, office_id, duty_date):
 
 async def list_route_assignments(
     db: AsyncSession, ctx: TenantContext, *, office_id: UUID | None, duty_date: date | None,
-    date_to: date | None = None, shift_id: UUID | None = None,
+    date_to: date | None = None, shift_id: UUID | None = None, client_id: UUID | None = None,
 ):
     stmt = (
         select(
@@ -1511,6 +1530,8 @@ async def list_route_assignments(
             if not allowed:
                 return []
             stmt = stmt.where(PatrolRouteAssignment.office_id.in_(allowed))
+    if client_id:
+        stmt = stmt.where(_client_covers(client_id, PatrolRouteAssignment, PatrolRouteAssignment.duty_date))
     if date_to and duty_date:
         stmt = stmt.where(PatrolRouteAssignment.duty_date.between(duty_date, date_to))
     elif duty_date:
@@ -1776,8 +1797,17 @@ async def _scan_assignment(db, ctx, checkpoint, payload):
 async def scan_checkpoint(db: AsyncSession, ctx: TenantContext, payload, request=None) -> tuple[PatrolScan, bool]:
     if ctx.employee_id is None:
         raise ForbiddenError("Employee context required")
-    existing = await db.scalar(select(PatrolScan).where(PatrolScan.employee_id == ctx.employee_id, PatrolScan.idempotency_key == payload.idempotency_key))
+    await db.scalar(select(Employee.id).where(Employee.id == ctx.employee_id,
+                    Employee.organization_id == ctx.organization_id).with_for_update())
+    digest = fingerprint("scan", payload)
+    existing = await db.scalar(select(PatrolScan).where(
+        PatrolScan.organization_id == ctx.organization_id, PatrolScan.employee_id == ctx.employee_id,
+        PatrolScan.idempotency_key == payload.idempotency_key))
     if existing:
+        if existing.office_id and not ctx.can_access_office(ctx.organization_id, existing.office_id):
+            raise ForbiddenError("Office scope required")
+        if (existing.metadata_json or {}).get("_request_digest") != digest:
+            raise ConflictError("Kunci sudah digunakan atau transaksi lama perlu diperiksa.")
         return existing, True
 
     checkpoint = await db.get(GuardCheckpoint, payload.checkpoint_id)
@@ -1845,7 +1875,7 @@ async def scan_checkpoint(db: AsyncSession, ctx: TenantContext, payload, request
         except ValueError as exc:
             raise ValidationError("idempotency_key must be a UUID for direct uploads") from exc
         metadata = await verify_direct_upload(
-            db,
+            db, expected_sha256=payload.photo_sha256,
             organization_id=ctx.organization_id,
             category="patrol",
             event_uuid=event_uuid,
@@ -1862,7 +1892,7 @@ async def scan_checkpoint(db: AsyncSession, ctx: TenantContext, payload, request
         photo_sha = payload.photo_sha256
         photo_ct = "image/jpeg"
     elif payload.photo_base64:
-        photo_bytes, photo_ct = _decode_photo(payload.photo_base64)
+        photo_bytes, photo_ct = decode_operational_photo(payload.photo_base64)
         photo_sha = hashlib.sha256(photo_bytes).hexdigest()
         photo_size = len(photo_bytes)
         photo_key = server_photo_key(
@@ -1904,7 +1934,7 @@ async def scan_checkpoint(db: AsyncSession, ctx: TenantContext, payload, request
         scanned_at=payload.scanned_at,
         server_received_at=_now(),
         idempotency_key=payload.idempotency_key,
-        metadata_json={"checkpoint_code": checkpoint.code},
+        metadata_json={"checkpoint_code": checkpoint.code, "_request_digest": digest},
     )
     db.add(scan)
     await db.flush()
@@ -1984,11 +2014,41 @@ def _ensure_sos_scope(ctx: TenantContext, event: SosEvent) -> None:
         raise ForbiddenError("Office scope required")
 
 
+def _matches_legacy_sos(event: SosEvent, payload) -> bool:
+    # Pre-receipt releases persisted every SOS field but no request digest.
+    # Fail closed if the request schema gains a field we cannot compare.
+    fields = {
+        "office_id", "latitude", "longitude", "gps_accuracy_meters",
+        "note", "event_type", "triggered_at", "idempotency_key",
+    }
+    values = payload.model_dump()
+    return values.keys() == fields and all(
+        getattr(event, name) == value for name, value in values.items()
+    )
+
+
 async def create_sos(db: AsyncSession, ctx: TenantContext, payload, request=None) -> tuple[SosEvent, bool]:
     if ctx.employee_id is None:
         raise ForbiddenError("Employee context required")
-    existing = await db.scalar(select(SosEvent).where(SosEvent.employee_id == ctx.employee_id, SosEvent.idempotency_key == payload.idempotency_key))
+    if await db.scalar(select(Employee.id).where(Employee.id == ctx.employee_id,
+            Employee.organization_id == ctx.organization_id, Employee.service_line == "driver")):
+        raise ConflictError("Gunakan SOS Driver saat terhubung.")
+    await db.scalar(select(Employee.id).where(Employee.id == ctx.employee_id,
+                    Employee.organization_id == ctx.organization_id).with_for_update())
+    digest = fingerprint("sos", payload)
+    existing = await db.scalar(select(SosEvent).where(
+        SosEvent.organization_id == ctx.organization_id, SosEvent.employee_id == ctx.employee_id,
+        SosEvent.idempotency_key == payload.idempotency_key))
     if existing:
+        if existing.office_id and not ctx.can_access_office(ctx.organization_id, existing.office_id):
+            raise ForbiddenError("Office scope required")
+        metadata = existing.metadata_json or {}
+        if "_request_digest" in metadata:
+            matches = metadata["_request_digest"] == digest
+        else:
+            matches = _matches_legacy_sos(existing, payload)
+        if not matches:
+            raise ConflictError("Kunci sudah digunakan atau transaksi lama perlu diperiksa.")
         return existing, True
 
     office_id = payload.office_id
@@ -2008,7 +2068,7 @@ async def create_sos(db: AsyncSession, ctx: TenantContext, payload, request=None
         triggered_at=payload.triggered_at,
         server_received_at=_now(),
         idempotency_key=payload.idempotency_key,
-        metadata_json={"timeline": []},
+        metadata_json={"timeline": [], "_request_digest": digest},
     )
     db.add(event)
     await db.flush()

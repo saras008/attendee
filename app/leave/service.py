@@ -1,21 +1,22 @@
 from datetime import date
 from uuid import UUID
-from zoneinfo import ZoneInfo
 
 from fastapi import Request
-from sqlalchemy import func, or_, select, update
+from sqlalchemy import or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.biometrics.services._common import require_self_employee, utcnow
 from app.core.exceptions import ConflictError, ForbiddenError, NotFoundError, ValidationError
+from app.core.timezones import local_zone
 from app.leave.schemas import LeaveRequestResponse
 from app.models.entities import (
+    CommandNotification,
     CompanyHoliday,
     Employee,
+    EmployeeOffice,
     LeaveAbsence,
     LeaveRequest,
-    EmployeeOffice,
-    CommandNotification,
+    Office,
     Organization,
 )
 from app.permissions.context import DIRECT_REPORT_REVIEW_ROLES, TenantContext
@@ -33,42 +34,60 @@ ACTIVE_STATUSES = ("pending", "approved")
 def annual_quota_for(employee: Employee, year: int) -> int:
     """Full quota unless the employee was hired during `year`; then prorate by remaining days (rounded down)."""
     year_start = date(year, 1, 1)
-    next_year_start = date(year + 1, 1, 1)
+    year_end = date(year, 12, 31)
     hire_date = employee.hire_date
     if hire_date is None or hire_date < year_start:
         return ANNUAL_LEAVE_QUOTA_DAYS
-    if hire_date >= next_year_start:
+    if hire_date > year_end:
         return 0
-    remaining_days = (next_year_start - hire_date).days
-    return ANNUAL_LEAVE_QUOTA_DAYS * remaining_days // (next_year_start - year_start).days
+    remaining_days = (year_end - hire_date).days + 1
+    return ANNUAL_LEAVE_QUOTA_DAYS * remaining_days // ((year_end - year_start).days + 1)
 
 
-async def _org_today(db: AsyncSession, organization_id: UUID) -> date:
+async def _employee_today(db: AsyncSession, organization_id: UUID, employee_id: UUID) -> date:
     organization = await db.get(Organization, organization_id)
     if organization is None:
         raise NotFoundError("Organization not found")
-    return utcnow().astimezone(ZoneInfo(organization.timezone)).date()
+    timezone = await db.scalar(
+        select(Office.timezone)
+        .join(EmployeeOffice, EmployeeOffice.office_id == Office.id)
+        .where(
+            EmployeeOffice.employee_id == employee_id,
+            EmployeeOffice.organization_id == organization_id,
+            EmployeeOffice.is_primary.is_(True),
+            Office.organization_id == organization_id,
+            Office.deleted_at.is_(None),
+        )
+    )
+    return utcnow().astimezone(local_zone(timezone, local_zone(organization.timezone))).date()
+
+
+def _days_in_year(start: date, end: date, year: int) -> int:
+    first = max(start, date(year, 1, 1))
+    last = min(end, date(year, 12, 31))
+    return max(0, (last - first).days + 1)
 
 
 async def _annual_usage(db: AsyncSession, ctx: TenantContext, employee_id: UUID, year: int) -> dict[str, int]:
     rows = await db.execute(
-        select(LeaveRequest.status, func.coalesce(func.sum(LeaveRequest.days), 0))
-        .where(
+        select(LeaveRequest.status, LeaveRequest.start_date, LeaveRequest.end_date).where(
             LeaveRequest.organization_id == ctx.organization_id,
             LeaveRequest.employee_id == employee_id,
             LeaveRequest.leave_type == "annual",
             LeaveRequest.status.in_(ACTIVE_STATUSES),
-            LeaveRequest.start_date >= date(year, 1, 1),
-            LeaveRequest.start_date < date(year + 1, 1, 1),
+            LeaveRequest.end_date >= date(year, 1, 1),
+            LeaveRequest.start_date <= date(year, 12, 31),
         )
-        .group_by(LeaveRequest.status)
     )
-    return {status: int(total) for status, total in rows.all()}
+    usage = {"pending": 0, "approved": 0}
+    for status, start, end in rows:
+        usage[status] += _days_in_year(start, end, year)
+    return usage
 
 
 async def get_balance(db: AsyncSession, ctx: TenantContext, year: int | None) -> dict:
     employee = await require_self_employee(db, ctx)
-    target_year = year or (await _org_today(db, ctx.organization_id)).year
+    target_year = year or (await _employee_today(db, ctx.organization_id, employee.id)).year
     quota = annual_quota_for(employee, target_year)
     usage = await _annual_usage(db, ctx, employee.id, target_year)
     used = usage.get("approved", 0)
@@ -108,11 +127,12 @@ async def create_request(db: AsyncSession, ctx: TenantContext, payload, request:
     await db.scalar(select(Employee.id).where(Employee.id == employee.id).with_for_update())
     days = (payload.end_date - payload.start_date).days + 1
     if payload.leave_type == "annual":
-        quota = annual_quota_for(employee, payload.start_date.year)
-        usage = await _annual_usage(db, ctx, employee.id, payload.start_date.year)
-        remaining = quota - usage.get("approved", 0) - usage.get("pending", 0)
-        if days > remaining:
-            raise ValidationError(f"Insufficient annual leave balance: {max(remaining, 0)} day(s) remaining")
+        for year in range(payload.start_date.year, payload.end_date.year + 1):
+            quota = annual_quota_for(employee, year)
+            usage = await _annual_usage(db, ctx, employee.id, year)
+            remaining = quota - usage["approved"] - usage["pending"]
+            if _days_in_year(payload.start_date, payload.end_date, year) > remaining:
+                raise ValidationError(f"Sisa cuti tahunan {year} hanya {max(remaining, 0)} hari.")
     await _assert_no_overlap(db, ctx, employee.id, payload.start_date, payload.end_date)
     leave = LeaveRequest(
         organization_id=ctx.organization_id,
@@ -193,6 +213,7 @@ async def _load_for_read(
 async def list_requests(
     db: AsyncSession, ctx: TenantContext, *, status: str | None,
     employee_id: UUID | None, review_stage: str | None = None,
+    offset: int = 0, limit: int = 200,
 ) -> list[LeaveRequest]:
     stmt = select(LeaveRequest).where(LeaveRequest.organization_id == ctx.organization_id)
     if status:
@@ -217,7 +238,7 @@ async def list_requests(
         if not conditions:
             raise ForbiddenError("Leave requests are not available for this account")
         stmt = stmt.where(or_(*conditions))
-    rows = await db.execute(stmt.order_by(LeaveRequest.created_at.desc(), LeaveRequest.id.desc()).limit(200))
+    rows = await db.execute(stmt.order_by(LeaveRequest.created_at.desc(), LeaveRequest.id.desc()).offset(offset).limit(limit))
     return list(rows.scalars().all())
 
 
@@ -237,6 +258,10 @@ def _can_decide(ctx: TenantContext, leave: LeaveRequest, manager_id: UUID | None
     return False
 
 
+def _cancellable(leave: LeaveRequest, today: date) -> bool:
+    return leave.status == "pending" or (leave.status == "approved" and leave.start_date > today)
+
+
 async def request_responses(db: AsyncSession, ctx: TenantContext, leaves: list[LeaveRequest]) -> list[LeaveRequestResponse]:
     employee_ids = {leave.employee_id for leave in leaves}
     if not employee_ids:
@@ -246,11 +271,17 @@ async def request_responses(db: AsyncSession, ctx: TenantContext, leaves: list[L
         Employee.id.in_(employee_ids),
     ))).all()
     employees = {row.id: row for row in rows}
+    # Only the requester can cancel. Resolve their local date once for the entire list.
+    today = (
+        await _employee_today(db, ctx.organization_id, ctx.employee_id)
+        if ctx.employee_id in employee_ids else None
+    )
     return [
         LeaveRequestResponse.model_validate(leave).model_copy(update={
             "employee_name": employee.full_name if employee else None,
             "review_stage": _review_stage(leave),
             "can_decide": _can_decide(ctx, leave, employee.manager_id if employee else None),
+            "can_cancel": today is not None and leave.employee_id == ctx.employee_id and _cancellable(leave, today),
             "is_own_request": leave.employee_id == ctx.employee_id,
             "has_supervisor": bool(employee and employee.manager_id),
         })
@@ -268,9 +299,8 @@ async def cancel_request(db: AsyncSession, ctx: TenantContext, request_id: UUID,
     leave = await _load_for_read(db, ctx, request_id, lock=True)
     if leave.employee_id != ctx.employee_id:
         raise ForbiddenError("Only the requesting employee can cancel this leave request")
-    today = await _org_today(db, ctx.organization_id)
-    cancellable = leave.status == "pending" or (leave.status == "approved" and leave.start_date > today)
-    if not cancellable:
+    today = await _employee_today(db, ctx.organization_id, leave.employee_id)
+    if not _cancellable(leave, today):
         raise ConflictError(f"Leave request in status '{leave.status}' cannot be cancelled")
     previous = leave.status
     leave.status = "cancelled"

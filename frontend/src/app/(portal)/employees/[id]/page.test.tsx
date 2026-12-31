@@ -43,3 +43,25 @@ it("lets HR grant Komandan regu from the roles array with an assigned site", asy
     `${employeePath}/account/roles`, { name: "squad_leader", organization_id: "org", office_id: "site" },
   ));
 });
+
+it("keeps the identifier read-only and separates employment, access and readiness", async () => {
+  vi.mocked(api.get).mockImplementation(async path => {
+    if (path.endsWith("/offices") || path === "admin/roles") return [];
+    if (path.endsWith("/account")) return null;
+    return {
+      organization_id: "org", id: employeeId, full_name: "Petugas Uji", employee_number: "UJI-1",
+      status: "active", service_line: "security", employment_status: "active", account_status: "inactive",
+      readiness: "missing_account", employment_history: [
+        { period: 1, employment_status: "terminated", effective_at: "2026-03-31T10:00:00Z", source: "change" },
+      ],
+    };
+  });
+  render(<QueryClientProvider client={new QueryClient()}><EmployeeDetailPage /></QueryClientProvider>);
+  const user = userEvent.setup();
+  expect(await screen.findByText("Akun · Nonaktif")).toBeVisible();
+  expect(screen.getByText("Kesiapan · Perlu akun aktif")).toBeVisible();
+  await user.click(screen.getByRole("tab", { name: "Riwayat kerja" }));
+  expect(screen.getByText("Periode 1 · Berhenti")).toBeVisible();
+  await user.click(screen.getByRole("tab", { name: "Profile" }));
+  expect(screen.getByDisplayValue("UJI-1")).toHaveAttribute("readonly");
+});

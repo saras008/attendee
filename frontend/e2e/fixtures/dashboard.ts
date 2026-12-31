@@ -81,12 +81,12 @@ export const dashboardFixture = {
     id: "shortfall-office-1", severity: "kritis",
     title: "6 kekurangan personel di Kantor Pusat",
     detail: "12 dari 18 kebutuhan shift berjalan terisi",
-    office_id: office.id, href: null, target: "roster", roster_status: null,
+    office_id: office.id, href: null, target: "shortfall", shortfall_by_service: { security: 6 }, roster_status: null,
   }, {
     id: "not-checked-in", severity: "tinggi",
     title: "1 shift berjalan belum check-in melewati toleransi",
     detail: "Lihat petugas, lokasi, dan jam mulai",
-    office_id: null, href: null, target: "roster", roster_status: "not_checked_in",
+    office_id: null, href: null, target: "roster", roster_status: "not_checked_in_overdue",
   }],
   unavailable_signals: [],
   has_unfinished_shifts: true,
@@ -115,6 +115,12 @@ export const dashboardFixture = {
   activity_pages: 1,
 };
 
+export const sosFixture = {
+  active: 0,
+  latest_received_at: null,
+  checked_at: dashboardFixture.generated_at,
+};
+
 export function summarySectionResponse(fixture: typeof dashboardFixture, sections?: string | null) {
   if (!sections || sections === "all") return fixture;
   const keys = new Set(sections.split(","));
@@ -126,7 +132,7 @@ export function summarySectionResponse(fixture: typeof dashboardFixture, section
   };
   const live = {
     active_employees: fixture.active_employees, employment: fixture.employment,
-    roster: fixture.roster, roster_rows: fixture.roster_rows, roster_pages: fixture.roster_pages,
+    roster: fixture.roster, roster_rows: fixture.roster_rows, roster_details_allowed: true, roster_pages: fixture.roster_pages,
     site_attendance: fixture.site_attendance, running_shift: fixture.running_shift,
     kpis: fixture.kpis, alerts: fixture.alerts, unavailable_signals: fixture.unavailable_signals,
     has_unfinished_shifts: fixture.has_unfinished_shifts, final_day: fixture.final_day,

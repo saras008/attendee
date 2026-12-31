@@ -1,0 +1,9 @@
+versi,status,profil,modul,lingkup,agregat,detail,tambah,ubah,nonaktifkan,setujui,terbitkan,ekspor,sensitif,kelola_akses
+v1,usulan,Direktur,kehadiran,organisasi,ya,tidak,tidak,tidak,tidak,tidak,tidak,tidak,tidak,tidak
+v1,usulan,Direktur,cakupan,organisasi,ya,tidak,tidak,tidak,tidak,tidak,tidak,tidak,tidak,tidak
+v1,usulan,Finance,kehadiran,organisasi,ya,tidak,tidak,tidak,tidak,tidak,tidak,tidak,tidak,tidak
+v1,usulan,Finance,cakupan,organisasi,tidak,tidak,tidak,tidak,tidak,tidak,tidak,tidak,tidak,tidak
+v1,usulan,Manajer Operasional,kehadiran,lokasi_organisasi,ya,tidak,tidak,tidak,tidak,tidak,tidak,tidak,tidak,tidak
+v1,usulan,Manajer Operasional,cakupan,lokasi_organisasi,ya,tidak,tidak,tidak,tidak,tidak,tidak,tidak,tidak,tidak
+v1,usulan,Koordinator Wilayah,kehadiran,lokasi_ditunjuk,ya,tidak,tidak,tidak,tidak,tidak,tidak,tidak,tidak,tidak
+v1,usulan,Koordinator Wilayah,cakupan,lokasi_ditunjuk,ya,tidak,tidak,tidak,tidak,tidak,tidak,tidak,tidak,tidak

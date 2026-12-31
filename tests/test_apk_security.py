@@ -79,8 +79,8 @@ def policy(tmp_path, monkeypatch):
         monkeypatch.setattr(settings, name, value)
 
     def evidence(key, message, *, boot=0, level=1, challenge=None, signer="ab"*32, package=PACKAGE,
-                 foreign=False, **kwargs):
-        signals = json.dumps(dict({"package": PACKAGE, "version": 5, "signers": ["ab"*32], "apk": "cd"*32,
+                 foreign=False, reported_package=PACKAGE, **kwargs):
+        signals = json.dumps(dict({"package": reported_package, "version": 5, "signers": ["ab"*32], "apk": "cd"*32,
                              "root": False, "emulator": False, "debugger": False, "debuggable": False,
                              "splits": False}, **kwargs))
         nonce = nonce_for(message, key.public_key(), signals)
@@ -236,3 +236,21 @@ def test_refresh_rechecks_policy_and_distinguishes_outage(client, enrolled_emplo
     assert request(refresh, payload).status_code == 503
     os.utime(status, (now, now))
     assert request(refresh, payload).json()["refresh_token"] != payload["refresh_token"]
+
+
+@pytest.mark.parametrize(("environment", "suffix"), [
+    ("development", ".dev"), ("staging", ".staging"), ("production", ""),
+])
+def test_package_must_match_server_environment(policy, monkeypatch, environment, suffix):
+    settings, evidence, _ = policy
+    monkeypatch.setattr(settings, "app_env", environment)
+    key = ec.generate_private_key(ec.SECP256R1())
+    expected = PACKAGE + suffix
+    other = PACKAGE if suffix else PACKAGE + ".staging"
+    for claimed, attested in [(expected, expected), (expected, other), (other, expected)]:
+        proof = evidence(key, b"login", reported_package=claimed, package=attested)
+        result = evaluate(proof, b"login", key.public_key(), settings)
+        if claimed == attested == expected:
+            assert result.verdict == "low"
+        else:
+            assert "package_mismatch" in result.reasons

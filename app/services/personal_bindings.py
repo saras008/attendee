@@ -13,7 +13,7 @@ from app.core.security import create_access_token, hash_token, new_refresh_token
 from app.schemas import TokenResponse
 from app.core.exceptions import ConflictError, ForbiddenError
 from app.models.entities import DeviceReplacement, Employee, InstallationKey, PersonalBinding, RefreshToken, User
-from app.core.device_sessions import linked_employee
+from app.core.device_sessions import allows_multiple_browsers, linked_employee, requires_web_mfa
 from app.services.audit_service import log_audit
 from app.services.device_notices import queue_notice
 
@@ -113,12 +113,19 @@ async def activate_verified_key(db: AsyncSession, *, user: User, key_id: UUID,
 
 async def start_session(db: AsyncSession, user: User, *, audience: str | None,
                         legacy_device_id: UUID | None = None, binding_id: UUID | None = None,
-                        signed_login: bool = False, verified_browser_id: UUID | None = None) -> TokenResponse:
+                        signed_login: bool = False, trusted_dashboard: bool = False,
+                        verified_browser_id: UUID | None = None, web_method: str = "webauthn",
+                        legacy_mobile: bool = False) -> TokenResponse:
     """Called after authentication with the owner locked and the audience chosen by the server."""
     settings = get_settings()
     if verified_browser_id and audience != "web":
         raise ForbiddenError("Invalid browser scope")
-    if not user.is_active or (not verified_browser_id and (user.binding_migrated_at is None) != (audience is None)):
+    if not user.is_active or (audience is None and user.binding_migrated_at is not None):
+        raise ForbiddenError("Invalid session scope")
+    if user.binding_migrated_at is None and audience and not verified_browser_id and not (
+        audience == "web" and trusted_dashboard and await allows_multiple_browsers(db, user)
+        and not await requires_web_mfa(db, user)
+    ):
         raise ForbiddenError("Invalid session scope")
     if audience == "mobile":
         active = await db.scalar(select(PersonalBinding.id).join(
@@ -138,10 +145,11 @@ async def start_session(db: AsyncSession, user: User, *, audience: str | None,
         user_id=user.id,
         user_device_id=legacy_device_id, binding_id=binding_id,
         token_hash=hash_token(raw_refresh),
-        expires_at=expires,
+        expires_at=min(expires, now + timedelta(hours=12)) if audience == "web" else expires,
+        web_activity_at=now if audience == "web" else None,
         family_id=family_id, audience=audience,
         browser_id=verified_browser_id, mfa_at=now if signed_login or verified_browser_id else None,
-        mfa_method="webauthn" if verified_browser_id else "password_installation" if signed_login else None,
+        mfa_method="legacy_mobile" if legacy_mobile else web_method if verified_browser_id else "password_installation" if signed_login else None,
     ))
     await db.execute(update(User).where(User.id == user.id)
                      .values(last_login_at=func.greatest(User.last_login_at, now))
@@ -150,7 +158,7 @@ async def start_session(db: AsyncSession, user: User, *, audience: str | None,
 
     return TokenResponse(
         access_token=create_access_token(str(user.id), user.token_version,
-                                         audience=audience, family_id=family_id, binding_id=binding_id),
+                                         audience=audience, family_id=family_id if audience or legacy_mobile else None, binding_id=binding_id),
         refresh_token=raw_refresh,
         expires_in=settings.access_token_expire_minutes * 60,
         device_bound=bool(binding_id or legacy_device_id) or not settings.device_binding_required,

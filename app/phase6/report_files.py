@@ -8,6 +8,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Request, Response
 from pydantic import BaseModel
 from sqlalchemy import select, update, or_
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import AsyncSessionLocal, get_db
@@ -127,6 +128,12 @@ async def personnel_export(action: Literal["preview", "export"], payload: person
         if action == "preview":
             return dict(count=len(rows), kind=kind, **{
                 key: sum(p[key] for p in rows) for key in ("expected", "present", "late", "absent")})
+        if len(people) > 1:
+            from app.services.independent_review import require_review
+            await require_review(db, ctx, "Ekspor personel", payload.office_id or ctx.organization_id,
+                                 [payload.model_dump(mode="json"), rows],
+                                 f"{len(people)} personel · {payload.date_from} – {payload.date_to}",
+                                 org=payload.organization_id)
         content = await asyncio.to_thread(personnel_render.render, payload, rows)
         result = Response(content, media_type=TYPES[kind], headers={
             "Cache-Control": "private, no-store",
@@ -158,6 +165,11 @@ async def download(job_id: UUID, request: Request, ctx: TenantContext = Depends(
     await db.refresh(job, ["content", "state", "expires"])
     if not job.content or info(job)["state"] != "ready":
         raise ConflictError("Berkas kedaluwarsa")
+    if job.personnel_options or job.kind in ("xlsx", "pdf"):
+        from hashlib import sha256
+        from app.services.independent_review import require_review
+        await require_review(db, ctx, "Unduh laporan", job.id, [job.expires, sha256(job.content).hexdigest()],
+                             f"{job.kind} · {job.start} – {job.end}", org=org)
     response = Response(content=job.content, media_type=TYPES[job.kind], headers={
         "Cache-Control": "private, no-store",
         "Content-Disposition": f'attachment; filename="laporan-{job.id}.{job.kind}"'})
@@ -230,8 +242,12 @@ async def run_once(factory=AsyncSessionLocal):
         async with factory() as db:
             content, people = await build(db, await db.get(File, job_id))
         values = dict(state="ready", content=content, employee_scope=people, expires=now()+timedelta(hours=24))
+    except (OperationalError, ConnectionError, TimeoutError):
+        # Preserve the committed processing lease for bounded retry after an outage.
+        # A concurrent owner cannot finalize over a newer lease.
+        raise
     except Exception:
-        log.exception("Ekspor gagal %s", job_id)
+        log.error("Ekspor gagal")
         values = dict(state="failed", content=None)
     async with factory() as db, db.begin():
         await db.execute(update(File).where(File.id == job_id, File.started == lease,

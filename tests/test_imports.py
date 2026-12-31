@@ -9,15 +9,18 @@ HEADER = (
 def _seed_codes(client, seed):
     headers = auth_headers(client)
     client.post(
-        f"/api/v1/departments?organization_id={seed['org'].id}", headers=headers,
+        f"/api/v1/departments?organization_id={seed['org'].id}",
+        headers=headers,
         json={"name": "Engineering", "code": "ENG"},
     )
     client.post(
-        f"/api/v1/positions?organization_id={seed['org'].id}", headers=headers,
+        f"/api/v1/positions?organization_id={seed['org'].id}",
+        headers=headers,
         json={"name": "Developer", "code": "DEV"},
     )
     office = client.post(
-        f"/api/v1/offices?organization_id={seed['org'].id}", headers=headers,
+        f"/api/v1/offices?organization_id={seed['org'].id}",
+        headers=headers,
         json={"name": "HQ", "code": "HQ", "latitude": -6.2, "longitude": 106.8},
     ).json()
     return office["id"]
@@ -125,7 +128,9 @@ def test_hr_validates_and_imports_cleaning_profile_in_own_organization(client, s
 
     def upload(path, service, target=org_id):
         return client.post(
-            f"{url}{path}", params={"organization_id": target}, headers=hr,
+            f"{url}{path}",
+            params={"organization_id": target},
+            headers=hr,
             files={"file": ("employees.csv", (header + row + service + "\n").encode(), "text/csv")},
         )
 
@@ -142,19 +147,106 @@ def test_hr_validates_and_imports_cleaning_profile_in_own_organization(client, s
     assert imported.status_code == 200, imported.text
     assert imported.json()["created"] == 1
     worker_id = imported.json()["imported_ids"][0]
-    assert client.get(f"/api/v1/employees/{worker_id}", headers=hr).json()["service_line"] == "cleaning"
+    assert (
+        client.get(f"/api/v1/employees/{worker_id}", headers=hr).json()["service_line"]
+        == "cleaning"
+    )
     assert len(client.get(f"/api/v1/employees/{worker_id}/offices", headers=hr).json()) == 1
     repeated = upload("", "cleaning")
     assert repeated.status_code == 200, repeated.text
     assert repeated.json()["created"] == 0
     assert repeated.json()["invalid_rows"] == 1
 
-    account = client.post(f"/api/v1/employees/{worker_id}/account", headers=hr, json={
-        "email": "testcleaner@primary.example.com", "password": ADMIN_PASSWORD,
-        "roles": [{"name": "employee"}],
-    })
+    account = client.post(
+        f"/api/v1/employees/{worker_id}/account",
+        headers=hr,
+        json={
+            "email": "testcleaner@primary.example.com",
+            "password": ADMIN_PASSWORD,
+            "roles": [{"name": "employee"}],
+        },
+    )
     assert account.status_code == 200, account.text
     employee = auth_headers(client, "testcleaner@primary.example.com")
     permissions = client.get("/api/v1/auth/permissions", headers=employee)
     assert permissions.status_code == 200, permissions.text
     assert permissions.json()["service_type"] == "cleaning"
+
+
+def test_retry_only_failed_rows_and_compare_existing(client, seed):
+    import csv
+    import io
+
+    good = "MAR-1,March Person,mar@primary.example.com,,,,2031-03-31,full_time,active,,,\n"
+    bad = "APR-1,April Person,invalid,,,,2031-04-01,full_time,active,,,\n"
+    content = HEADER + good + bad
+    result = _upload(client, seed, content, data={"atomic": "false"}).json()
+    assert [item["outcome"] for item in result["preview"]] == ["created", "invalid"]
+    retry = result["retry_csv"]
+    assert len(list(csv.DictReader(io.StringIO(retry)))) == 1 and "MAR-1" not in retry
+    fixed = _upload(client, seed, retry.replace("invalid", "apr@primary.example.com")).json()
+    assert fixed["created"] == 1
+    conflict = _upload(
+        client, seed, HEADER + good.replace("March", "Other"), path="/validate"
+    ).json()
+    assert conflict["preview"][0]["outcome"] == "conflict"
+    assert "full_name" in conflict["preview"][0]["differences"]
+    original = client.get(
+        "/api/v1/employees/" + result["imported_ids"][0], headers=auth_headers(client)
+    ).json()
+    assert original["full_name"] == "March Person" and original["hire_date"] == "2031-03-31"
+
+
+def test_partial_import_savepoint_and_formula_safe_retry(client, seed, monkeypatch):
+    from sqlalchemy.exc import IntegrityError
+
+    from app.services import employee_identity
+
+    original = employee_identity.record
+
+    def fail_one(db, employee, *args, **kwargs):
+        if employee.employee_number == "FAIL":
+            raise IntegrityError("synthetic", {}, Exception())
+        return original(db, employee, *args, **kwargs)
+
+    monkeypatch.setattr(employee_identity, "record", fail_one)
+    content = (
+        HEADER
+        + "FAIL,=SUM(1),bad@primary.example.com,,,,,full_time,active,,,\nOK,Success,ok@primary.example.com,,,,,full_time,active,,,\n"
+    )
+    result = _upload(client, seed, content, data={"atomic": "false"}).json()
+    assert result["created"] == 1 and result["skipped"] == 1
+    assert "'=SUM(1)" in result["retry_csv"] and "Success" not in result["retry_csv"]
+    assert client.get("/api/v1/employees", headers=auth_headers(client)).json()["total"] == 1
+
+
+def test_excel_template_dates_conflict_and_formula(client, seed):
+    import io
+    from datetime import date
+
+    from openpyxl import load_workbook
+
+    hr = secondary_headers(client, seed, email="importer@primary.example.com", roles=["hr_admin"])
+    url = "/api/v1/employees/import"
+    template = client.get(url + "/template?xlsx=true", headers=hr)
+    book = load_workbook(io.BytesIO(template.content))
+    sheet = book.active
+    sheet.append(["N004", "Karyawan Uji", None, None, None, None, date(2031, 4, 1)])
+
+    def upload(path):
+        output = io.BytesIO()
+        book.save(output)
+        return client.post(
+            url + path,
+            params={"organization_id": str(seed["org"].id)},
+            headers=hr,
+            files={"file": ("data.xlsx", output.getvalue(), "application/octet-stream")},
+        )
+
+    assert upload("/validate").json()["valid_rows"] == 1
+    assert upload("").json()["created"] == 1
+    sheet["G2"] = date(2031, 5, 1)
+    diff = upload("/validate").json()["preview"][0]
+    assert diff["changes"]["hire_date"] == ["2031-04-01", "2031-05-01"]
+    sheet["B2"] = "=1+2"
+    assert upload("").status_code == 422

@@ -83,3 +83,33 @@ def test_patrol_audit_resolves_checkpoint_reference_label(client, seed, employee
         params={"action": "guard.checkpoint_created"},
     ).json()
     assert logs["items"][0]["resource_label"] == "Lobby Utama (LOBBY-01)"
+
+
+def test_denied_export_has_safe_correlated_audit(client, seed):
+    import asyncio
+    from sqlalchemy import select
+    from sqlalchemy.ext.asyncio import AsyncSession
+    from app.models.entities import AuditLog
+    from tests.conftest import engine
+
+    headers = secondary_headers(client, seed, email="restricted@example.com", roles=["hr_admin"])
+    response = client.get("/api/v1/reports/attendance/export",
+                          headers={**headers, "X-Request-ID": "private-input"},
+                          params={"organization_id": str(seed["other"].id), "document": "hidden-data"})
+    assert response.status_code == 403
+    request_id = response.headers["X-Request-ID"]
+    assert request_id != "private-input"
+
+    async def read():
+        async with AsyncSession(engine) as db:
+            return (await db.scalars(select(AuditLog).where(AuditLog.action == "security.export_denied"))).one()
+    event = asyncio.run(read())
+    assert event.actor_id and event.organization_id == seed["org"].id
+    assert event.metadata_json["request_id"] == request_id
+    assert event.metadata_json["status"] == 403
+    items = client.get("/api/v1/audit-logs", headers=auth_headers(client), params={"request_id": request_id}).json()["items"]
+    assert len(items) == 1 and items[0]["request_id"] == request_id
+    assert items[0]["category"] == "security" and items[0]["result"] == "denied"
+    assert event.before_data is None and event.after_data is None
+    assert not any(value in str(event.metadata_json) for value in (
+        "hidden-data", "private-input", headers["Authorization"], str(seed["other"].id)))

@@ -1,0 +1,29 @@
+{
+  "result": "hold",
+  "environment": "local_synthetic",
+  "sync_target_ms": 60000,
+  "observations": {
+    "registered": 1000,
+    "preparation_s": 182.53,
+    "fixture_access_minutes": 1440,
+    "people": 300,
+    "success_ratio": 1.0,
+    "not_started": 0,
+    "drain_with_retries_s": 131.507,
+    "process_cpu_s": 35.106,
+    "process_peak_rss_mib": 306.55,
+    "isolated_face_threads": true,
+    "unique_received": 300,
+    "retries": 300,
+    "concurrency": 8,
+    "queue_p95_ms": 123264.7,
+    "api_p95_ms": 3294.1,
+    "sync_p95_ms": 125093.2,
+    "accepted_p95_ms": 125093.2,
+    "sync_max_ms": 131164.8,
+    "inference_jobs": 600,
+    "inference_peak_outstanding": 3,
+    "inference_limit": 4,
+    "inference_p95_ms": 4.9
+  }
+}

@@ -15,6 +15,7 @@ class ApkEvidence(BaseModel):
 
 
 class Signature(BaseModel):
+    play_integrity_token: str | None = Field(default=None, max_length=16384, repr=False, exclude=True)
     apk: ApkEvidence | None = None
     challenge_id: UUID
     signature: str = Field(max_length=128)
@@ -38,6 +39,7 @@ class RegistrationCapture(BaseModel):
 
 
 class Challenge(BaseModel):
+    play_integrity_requested: bool = False
     apk_evidence_requested: bool = False
     operation: str
     challenge_id: UUID

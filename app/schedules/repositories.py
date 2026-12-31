@@ -191,8 +191,8 @@ async def find_overlapping_shift_assignment(
 ) -> EmployeeShiftAssignment | None:
     stmt = select(EmployeeShiftAssignment).where(
         EmployeeShiftAssignment.employee_id == employee_id,
-        EmployeeShiftAssignment.effective_from < effective_until,
-        effective_from < EmployeeShiftAssignment.effective_until,
+        EmployeeShiftAssignment.effective_from <= effective_until,
+        effective_from <= EmployeeShiftAssignment.effective_until,
     )
     if exclude_id is not None:
         stmt = stmt.where(EmployeeShiftAssignment.id != exclude_id)

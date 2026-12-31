@@ -8,6 +8,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.attendance.contracts import PolicySnapshot
+from app.driver.policy import driver_policy
 from app.core.config import get_settings
 from app.core.exceptions import ValidationError
 from app.core.timezones import DEFAULT_TIMEZONE
@@ -15,7 +16,7 @@ from app.attendance.schemas import PolicyPreview, PolicyRules, VersionRules
 from app.attendance.services.policy_versions import (
     effective_layers, lock_organization, merge_rules, record_legacy,
 )
-from app.models.entities import AttendancePolicy, AttendancePolicyVersion, Office, Organization
+from app.models.entities import AttendanceEmergencyPolicy, AttendancePolicy, AttendancePolicyVersion, Office, Organization
 
 DEFAULT_MAX_GPS_ACCURACY_METERS = 50
 DEFAULT_MAX_CLOCK_SKEW_SECONDS = 300
@@ -282,9 +283,29 @@ async def decision_policy(db, employee, office, workday, now, *, record=None, du
         org_id, employee.id, office.id
     ):
         raise ValidationError("Invalid attendance record scope")
+    async def finalize(snapshot):
+        snapshot = await driver_policy(db, snapshot, employee, record, duty, _setting_bool("biometric_enabled"), office.id, workday)
+        # Re-evaluate the temporary window for each event without changing the original rules.
+        snapshot.values.pop("emergency_window", None)
+        if snapshot.values.get("policy_versions"):
+            rule = await db.scalar(select(AttendanceEmergencyPolicy).where(
+                AttendanceEmergencyPolicy.organization_id == org_id,
+                AttendanceEmergencyPolicy.office_id == office.id,
+                AttendanceEmergencyPolicy.status == "approved",
+                AttendanceEmergencyPolicy.decided_at <= now,
+                AttendanceEmergencyPolicy.starts_at <= now,
+                AttendanceEmergencyPolicy.ends_at > now,
+            ))
+            if rule:
+                snapshot.values["emergency_window"] = {
+                    "id": str(rule.id), "extra_minutes": rule.extra_minutes,
+                    "starts_at": rule.starts_at.isoformat(), "ends_at": rule.ends_at.isoformat(),
+                }
+        return snapshot
+
     saved = record.policy_snapshot if record else None
-    if saved and saved.get("policy_versions"):
-        return PolicySnapshot(UUID(saved["policy_id"]), org_id, office.id, dict(saved))
+    if saved and (saved.get("policy_versions") or saved.get("driver_location")):
+        return await finalize(PolicySnapshot(UUID(saved["policy_id"]), org_id, office.id, dict(saved)))
 
     scope = PolicyPreview(office_id=office.id, position_id=employee.position_id, on_date=workday)
     layers = await effective_layers(db, org_id, scope)
@@ -292,7 +313,7 @@ async def decision_policy(db, employee, office, workday, now, *, record=None, du
         legacy = await resolve_policy(
             db, organization_id=org_id, office_id=office.id, on_date=workday, now=now
         )
-        return snapshot_policy(legacy, office)
+        return await finalize(snapshot_policy(legacy, office))
 
     merged = merge_rules(layers, office)
     rules = VersionRules.model_validate(merged["rules"]).model_dump()
@@ -310,4 +331,13 @@ async def decision_policy(db, employee, office, workday, now, *, record=None, du
         workday=workday.isoformat(), assignment_id=str(duty.id) if duty else None,
         max_clock_skew_seconds=_setting_int("attendance_max_clock_skew_seconds", 300),
     )
-    return PolicySnapshot(selected.id, org_id, office.id, rules)
+    return await finalize(PolicySnapshot(selected.id, org_id, office.id, rules))
+
+
+def policy_references(rules):
+    """Reference the original policy and the event-specific extension without exposing evidence."""
+    return {
+        "policy_id": rules.get("policy_id"),
+        "policy_versions": rules.get("policy_versions", []),
+        "emergency_policy_id": (rules.get("emergency_window") or {}).get("id"),
+    }

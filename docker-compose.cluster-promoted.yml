@@ -1,0 +1,12 @@
+# Append to COMPOSE_FILE only after fenced promotion. Never allocate fresh data.
+services:
+  postgres:
+    environment:
+      PGDATA: /var/lib/postgresql/data/replica
+volumes:
+  postgres_data:
+    external: true
+    name: ${PROMOTED_POSTGRES_VOLUME:?Retain the verified standby volume}
+  redis_data:
+    external: true
+    name: ${PROMOTED_REDIS_VOLUME:?Retain the verified standby volume}

@@ -8,8 +8,9 @@ import LeaveRequestsPage from "./page";
 
 vi.mock("@/lib/api/client", () => ({ api: { get: vi.fn(), post: vi.fn() }, ApiError: Error }));
 vi.mock("@/components/ui/toast", () => ({ useToast: () => ({ toast: vi.fn() }) }));
+const params = vi.hoisted(() => ({ value: "" }));
 vi.mock("next/navigation", () => ({
-  useSearchParams: () => new URLSearchParams(),
+  useSearchParams: () => new URLSearchParams(params.value),
 }));
 
 it("shows HR a read-only supervisor queue and confirms final approval from the HR queue", async () => {
@@ -40,4 +41,20 @@ it("shows HR a read-only supervisor queue and confirms final approval from the H
   await user.type(dialog.getByLabelText("Catatan keputusan"), "Disetujui");
   await user.click(dialog.getByRole("button", { name: "Konfirmasi" }));
   await waitFor(() => expect(api.post).toHaveBeenCalledWith("leave/requests/req-1/approve", { note: "Disetujui" }));
+});
+
+it("does not pin a dashboard request under an unrelated status", async () => {
+  params.value = "stage=hr&request=selected";
+  const request = {
+    id: "selected", employee_name: "Pemohon", leave_type: "annual", days: 1,
+    start_date: "2031-01-01", end_date: "2031-01-01", status: "pending", review_stage: "hr",
+  };
+  vi.mocked(api.get).mockImplementation(async (path) => path.endsWith("/selected") ? request : []);
+  const user = userEvent.setup();
+  render(<QueryClientProvider client={new QueryClient()}><LeaveRequestsPage /></QueryClientProvider>);
+  await screen.findByText("Pemohon");
+  await user.click(screen.getByRole("button", { name: "Ditolak" }));
+  await screen.findByText("Belum ada pengajuan");
+  expect(screen.queryByText("Pemohon")).toBeNull();
+  params.value = "";
 });

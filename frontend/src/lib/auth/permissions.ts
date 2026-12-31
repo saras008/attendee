@@ -1,6 +1,9 @@
 import type { PermissionKey, PermissionsPayload } from "@/lib/api/types";
 
 export const ALL_PERMISSIONS: PermissionKey[] = [
+  "driver.portal_only",
+  "driver.reports",
+  "driver.monitor",
   "dashboard.read",
   "client_portal.read",
   "organizations.read",
@@ -18,6 +21,7 @@ export const ALL_PERMISSIONS: PermissionKey[] = [
   "employees.import",
   "accounts.manage",
   "reports.read",
+  "reports.photo_backup",
   "reports.export",
   "reports.personal_detail",
   "reports.payroll",
@@ -65,6 +69,10 @@ export interface NavItem {
   roles?: string[];
   keywords?: string;
   preview?: boolean;
+  // Halaman di dalam modul tetap memiliki aturan akses dan URL sendiri.
+  moduleHref?: string;
+  moduleTab?: boolean;
+  activeTab?: string;
   // Grup submenu: href berisi tujuan default (anak pertama), item induk tidak punya halaman sendiri.
   children?: NavItem[];
 }
@@ -78,7 +86,11 @@ export const NAV_SECTIONS: Array<{ title: string; items: NavItem[] }> = [
     title: "Organisasi",
     items: [
       { label: "Lokasi operasional", href: "/offices", permission: "offices.read", roles: SITE_CLIENT_ROLES, keywords: "site client lokasi kontrak personel geofence" },
+      { label: "Penempatan tim", moduleHref: "/offices", moduleTab: true, href: "/offices/placements", permission: "employees.write", roles: ["hr_admin", "office_admin", "super_admin"] },
+      { label: "Penempatan Driver", moduleHref: "/offices", activeTab: "/offices/placements", href: "/driver/placements", permission: "employees.write", roles: ["super_admin", "hr_admin"] },
       { label: "Karyawan", href: "/employees", permission: "employees.read" },
+      { label: "Administrasi Driver", moduleHref: "/employees", moduleTab: true, href: "/driver", permission: "employees.write", roles: ["super_admin", "hr_admin"], keywords: "kendaraan SIM pengemudi" },
+      { label: "Kendaraan", activeTab: "/driver", moduleHref: "/employees", href: "/driver/vehicles", permission: "employees.write", roles: ["super_admin", "hr_admin"] },
       { label: "Divisi & Jabatan", href: "/structure", permission: "departments.read", anyPermissions: ["positions.read"], keywords: "department position divisi jabatan struktur organisasi" },
       { label: "Pengumuman", href: "/announcements", permission: "employees.read", roles: ANNOUNCEMENT_ROLES, keywords: "pengumuman broadcast info karyawan" },
     ],
@@ -132,14 +144,23 @@ export const NAV_SECTIONS: Array<{ title: string; items: NavItem[] }> = [
     ],
   },
   {
+    title: "Driver",
+    items: [
+      { label: "Dashboard Driver", moduleHref: "/driver/monitor", href: "/driver/dashboard", permission: "driver.monitor", roles: ["supervisor", "hr_admin"] },
+      { label: "Penjadwalan Driver", moduleHref: "/schedules", href: "/driver/scheduling", permission: "employees.write", roles: ["super_admin", "hr_admin"] },
+      { label: "Perjalanan", moduleHref: "/driver/monitor", href: "/driver/journeys", permission: "driver.monitor", roles: ["supervisor", "hr_admin"] },
+      { label: "Monitoring", href: "/driver/monitor", permission: "driver.monitor", roles: ["supervisor", "hr_admin"] },
+    ],
+  },
+  {
     title: "Klien & layanan",
     items: [
+      { label: "Portal Driver", href: "/driver/portal", permission: "driver.reports", roles: ["client_viewer"] },
       {
         label: "Portal operasional klien",
         href: "/client-portal",
         permission: "client_portal.read",
         keywords: "pelanggan pemantauan patroli mutasi",
-        preview: true,
       },
     ],
   },
@@ -152,10 +173,20 @@ export const NAV_SECTIONS: Array<{ title: string; items: NavItem[] }> = [
         permission: "reports.read",
         anyPermissions: ["client_portal.read"],
       },
+      { label: "Laporan Driver", moduleHref: "/reports", moduleTab: true, href: "/driver/reports", permission: "driver.reports" },
       { label: "Log audit", href: "/audit", permission: "audit.read" },
+      { label: "Pusat Bantuan", href: "/support", permission: "dashboard.read" },
+      { label: "Aplikasi Mobile", href: "/mobile-config", roles: ["super_admin", "hr_admin"], permission: "users.read" },
       { label: "Akun & Hak Akses", href: "/settings", permission: "users.read", keywords: "pengaturan pengguna user account role hak akses" },
       { label: "Kesehatan sistem", href: "/system-health", permission: "system_health.read" },
       { label: "Penyimpanan bukti", href: "/storage-settings", permission: "storage_settings.manage" },
+      { label: "Backup Foto", href: "/photo-backups", permission: "reports.photo_backup" },
+    ],
+  },
+  {
+    title: "Pengaturan Sistem",
+    items: [
+      { label: "Backup & Restore", href: "/database-backups", permission: "system_health.read", roles: ["super_admin"], keywords: "pengaturan sistem cadangan database pemulihan" },
     ],
   },
 ];
@@ -165,6 +196,7 @@ export function hasPermission(
   permission: PermissionKey,
 ): boolean {
   if (!permissions) return false;
+  if (permission === "client_portal.read" && permissions.release_features?.client_portal !== true) return false;
   return permissions.permissions?.[permission] === true;
 }
 
@@ -185,6 +217,9 @@ export function hasAnyRole(permissions: PermissionsPayload | null | undefined, r
 }
 
 function isNavItemVisible(item: NavItem, permissions: PermissionsPayload | null | undefined, previewEnabled: boolean): boolean {
+  if (item.href === "/offices/placements" && !hasPermission(permissions, "offices.read")) return false;
+  if (permissions?.driver_outsourcing && ["/driver/vehicles", "/driver/journeys"].includes(item.href)) return false;
+  if (["/driver", "/driver/placements", "/driver/scheduling", "/driver/vehicles"].includes(item.href) && !permissions?.driver_admin) return false;
   if (item.preview && !previewEnabled) return false;
   if (item.children) {
     return item.children.some((child) => isNavItemVisible(child, permissions, previewEnabled));
@@ -199,6 +234,8 @@ function isNavItemVisible(item: NavItem, permissions: PermissionsPayload | null 
 
 // Memeriksa izin dan peran untuk href halaman; halaman tanpa entri navigasi dianggap bebas.
 export function canAccessNavHref(href: string, permissions: PermissionsPayload | null | undefined): boolean {
+  if (/^\/client-portal(?:\/|$)/.test(href)) return hasPermission(permissions, "client_portal.read");
+  if (/^\/(billing|roster)(?:\/|$)/.test(href)) return false; // No standalone preview pages.
   for (const section of NAV_SECTIONS) {
     const item = flattenNavItems(section.items).find((entry) => entry.href === href);
     if (item) return isNavItemVisible(item, permissions, true);
@@ -211,18 +248,31 @@ export function visibleNavigation(permissions: PermissionsPayload | null | undef
   return NAV_SECTIONS.map((section) => ({
     ...section,
     items: section.items
-      .filter((item) => isNavItemVisible(item, permissions, previewEnabled))
-      .map((item) =>
-        item.children
-          ? { ...item, children: item.children.filter((child) => isNavItemVisible(child, permissions, previewEnabled)) }
-          : item,
-      ),
+      .filter((item) => !item.moduleHref && isNavItemVisible(item, permissions, previewEnabled))
+      .map((item) => item.children
+        ? { ...item, children: item.children.filter((child) => isNavItemVisible(child, permissions, previewEnabled)) }
+        : item),
   })).filter((section) => section.items.length > 0);
 }
 
 // Mengembalikan item yang bisa menjadi halaman (grup submenu diganti anak-anaknya).
 export function flattenNavItems(items: NavItem[]): NavItem[] {
   return items.flatMap((item) => (item.children ? flattenNavItems(item.children) : [item]));
+}
+
+const pages = flattenNavItems(NAV_SECTIONS.flatMap((section) => section.items));
+
+export function moduleHref(pathname: string) {
+  return pages.find((page) => page.href === pathname)?.moduleHref ?? pathname;
+}
+
+export function moduleTabs(pathname: string, permissions: PermissionsPayload) {
+  const parent = moduleHref(pathname);
+  const tabs = pages.filter((page) =>
+    (page.href === parent || (page.moduleTab && page.moduleHref === parent)) &&
+    isNavItemVisible(page, permissions, isPreviewFeatureEnabled()),
+  );
+  return tabs.length > 1 ? tabs : [];
 }
 
 // Memilih href paling spesifik agar path anak tidak ikut menyalakan item induknya.

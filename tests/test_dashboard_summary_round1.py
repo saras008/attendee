@@ -85,7 +85,7 @@ def test_running_shift_uses_staffing_target_and_approved_leave_keeps_shortfall(c
     start, end = now - timedelta(hours=1), now + timedelta(hours=2)
     day = now.date()
 
-    shift = Shift(organization_id=org_id, name="Running", code="RUN-" + uuid.uuid4().hex[:6],
+    shift = Shift(office_id=office["id"], organization_id=org_id, name="Running", code="RUN-" + uuid.uuid4().hex[:6],
                   start_time=start.time(), end_time=end.time())
     async def add_shift():
         async with AsyncSession(engine, expire_on_commit=False) as db:
@@ -128,6 +128,8 @@ def test_running_shift_uses_staffing_target_and_approved_leave_keeps_shortfall(c
     assert data["kpis"]["izin_sakit_cuti"] == 1
     assert data["alerts"][0]["severity"] == "kritis"
     assert "2 kekurangan personel" in data["alerts"][0]["title"]
+    assert data["alerts"][0]["target"] == "shortfall"
+    assert data["alerts"][0]["shortfall_by_service"] == {"security": 2}
     assert any(alert["severity"] == "tinggi" and "belum check-in" in alert["title"] for alert in data["alerts"])
     assert data["unavailable_signals"] == []
     site = data["site_attendance"][0]
@@ -195,6 +197,15 @@ def test_overnight_shift_in_site_timezone_and_sections(client, seed):
     assert live.status_code == 200, live.text
     data = live.json()
     assert data["snapshot_timezone"] == "Asia/Makassar"
+    assert data["roster"]["scheduled"] == 0
+    assert data["roster_rows"] == []
+    for status in ("running", "not_checked_in_overdue"):
+        running = client.get(URL, headers=headers, params={
+            "office_id": office["id"], "section": "live", "roster_status": status,
+        }).json()
+        assert len(running["roster_rows"]) == 1
+        assert running["roster_rows"][0]["status"] == "not_checked_in"
+        assert "employee_id" not in running["roster_rows"][0]
     assert data["running_shift"]["need"] == 1
     assert data["site_attendance"][0]["status"] == "kekurangan"
     assert data["site_attendance"][0]["local_date"] == wita.date().isoformat()
@@ -203,7 +214,7 @@ def test_overnight_shift_in_site_timezone_and_sections(client, seed):
 
     queue = client.get(URL, headers=headers, params={"section": "queue"}).json()
     assert "kpis" not in queue
-    assert "alerts" not in queue
+    assert queue["alerts"] == []
     trends = client.get(URL, headers=headers, params={"section": "trends"}).json()
     assert len(trends["attendance"]) == 7
     assert "kpis" not in trends

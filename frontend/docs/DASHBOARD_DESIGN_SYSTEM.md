@@ -1,5 +1,24 @@
 # Dashboard design system
 
+## Visual identity
+
+The dashboard follows the GRM attendance emblem.
+
+- Navy `#132B47` anchors the navigation, KPI band and coverage console.
+- Silver `#F3F6FA` frames white panels.
+- Blue `#155BA8` identifies actions and information. Pale blue marks selections.
+- Green `#187345` signals attendance and healthy states, amber `#E9A100`
+  calls for review, and red `#B42339` flags critical risk.
+- Barlow for body/UI and Barlow Condensed for page titles, section titles, and
+  KPI numerals, loaded through `next/font/google` with tokens in `globals.css`;
+- low-radius (3–4px) borders and flat panels instead of floating shadow cards;
+- boldness concentrated in the integrated KPI band and dark shift-coverage
+  console, while maps, tables, trends, queues, and activity stay quiet and
+  scannable.
+
+Keep status text and icons alongside color, preserve Indonesian product copy,
+and keep the responsive density and reduced-motion safeguards below.
+
 ## Information priority
 
 1. Critical alert.

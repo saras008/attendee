@@ -15,11 +15,13 @@ def _create(client, headers, start, end, leave_type="annual"):
     )
 
 
-def _employee_with_account(client, seed, *, number, roles, manager_id=None, hire_date=None):
+def _employee_with_account(client, seed, *, number, roles, manager_id=None, hire_date=None, office_id=None):
     email = f"{number.lower()}@primary.example.com"
     org_id = str(seed["org"].id)
     admin = auth_headers(client)
     body = {"employee_number": number, "full_name": number, "email": email}
+    if office_id:
+        body["office_ids"]=[office_id]
     if manager_id:
         body["manager_id"] = manager_id
     if hire_date:
@@ -30,7 +32,7 @@ def _employee_with_account(client, seed, *, number, roles, manager_id=None, hire
     account = client.post(
         f"/api/v1/employees/{employee_id}/account", headers=admin,
         json={"email": email, "password": ADMIN_PASSWORD,
-              "roles": [{"name": role, "organization_id": org_id} for role in roles]},
+              "roles": [{"name": role, "organization_id": org_id, "office_id": office_id if role=="squad_leader" else None} for role in roles]},
     )
     assert account.status_code == 200, account.text
     return {"id": employee_id, "headers": auth_headers(client, email)}
@@ -142,6 +144,7 @@ def test_employee_cannot_approve_own_request_and_can_cancel_pending(client, seed
     cancelled = client.post(f"/api/v1/leave/requests/{leave_id}/cancel", headers=headers)
     assert cancelled.status_code == 200, cancelled.text
     assert cancelled.json()["status"] == "cancelled"
+    assert not cancelled.json()["can_cancel"]
     assert client.post(f"/api/v1/leave/requests/{leave_id}/cancel", headers=headers).status_code == 409
 
 
@@ -178,9 +181,9 @@ def test_supervisor_decides_only_for_direct_reports(client, seed, employee):
 
 
 def test_squad_leader_decides_leave_only_for_direct_reports(client, seed, employee):
-    danru = _employee_with_account(client, seed, number="LEAVE-DANRU", roles=["squad_leader"])
+    danru = _employee_with_account(client, seed, number="LEAVE-DANRU", roles=["squad_leader"], office_id=employee["office_id"])
     report = _employee_with_account(
-        client, seed, number="LEAVE-DANRU-RPT", roles=["employee"], manager_id=danru["id"],
+        client, seed, number="LEAVE-DANRU-RPT", roles=["employee"], manager_id=danru["id"], office_id=employee["office_id"],
     )
     report_leave = _create(client, report["headers"], "2031-05-01", "2031-05-01", leave_type="sick").json()["id"]
     other_leave = _create(client, employee["headers"], "2031-05-02", "2031-05-02", leave_type="sick").json()["id"]
@@ -230,3 +233,34 @@ def test_only_hr_and_admins_can_create_accounts(client, seed, employee):
 
     hr = secondary_headers(client, seed, email="hr.akun@primary.example.com", roles=["hr_admin"])
     assert client.post(url, headers=hr, json=payload).status_code == 200
+
+
+def test_leave_offset_and_server_cancellation(client, seed, employee):
+    headers = employee["headers"]
+    first = _create(client, headers, "2031-03-01", "2031-03-01", "sick").json()
+    second = _create(client, headers, "2031-03-03", "2031-03-03", "sick").json()
+    assert first["can_cancel"]
+    url = "/api/v1/leave/requests?limit=1"
+    assert client.get(url, headers=headers).json()[0]["id"] == second["id"]
+    assert client.get(url + "&offset=1", headers=headers).json()[0]["id"] == first["id"]
+    assert client.get(url + "&offset=2", headers=headers).json() == []
+
+
+def test_cross_year_quota_checks_each_year_and_releases_on_cancel(client, seed, employee):
+    headers = employee["headers"]
+
+    def remaining(year):
+        return client.get(f"/api/v1/leave/balances?year={year}", headers=headers).json()["remaining_days"]
+
+    assert _create(client, headers, "2031-01-01", "2031-01-11").status_code == 201
+    request = _create(client, headers, "2031-12-31", "2032-01-02")
+    assert request.status_code == 201, request.text
+    assert request.json()["days"] == 3
+    assert (remaining(2031), remaining(2032)) == (0, 10)
+    url = f"/api/v1/leave/requests/{request.json()['id']}/cancel"
+    assert client.post(url, headers=headers).status_code == 200
+    assert (remaining(2031), remaining(2032)) == (1, 12)
+    assert _create(client, headers, "2032-03-01", "2032-03-11").status_code == 201
+    rejected = _create(client, headers, "2031-12-31", "2032-01-02")
+    assert rejected.status_code == 422 and "2032" in rejected.text
+    assert (remaining(2031), remaining(2032)) == (1, 1)

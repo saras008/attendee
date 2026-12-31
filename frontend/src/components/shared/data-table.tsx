@@ -52,9 +52,9 @@ export function DataTable<T extends { id?: string }>({
   data,
   columns,
   isLoading = false,
-  stickyHeader = false,
-  emptyTitle = "No records found",
-  emptyDescription = "Adjust the filters or create the first record.",
+  stickyHeader = true,
+  emptyTitle = "Belum ada data",
+  emptyDescription = "Periksa filter atau tambahkan data pertama.",
   getRowId,
   onRowClick,
 }: DataTableProps<T>) {
@@ -97,7 +97,7 @@ export function DataTable<T extends { id?: string }>({
         {table.getHeaderGroups().map((headerGroup) => (
           <TableRow key={headerGroup.id}>
             {headerGroup.headers.map((header) => (
-              <TableHead key={header.id} className={header.column.columnDef.meta?.headClassName}>
+              <TableHead scope="col" key={header.id} className={header.column.columnDef.meta?.headClassName}>
                 {header.isPlaceholder ? null : <table.FlexRender header={header} />}
               </TableHead>
             ))}
@@ -108,6 +108,13 @@ export function DataTable<T extends { id?: string }>({
         {table.getRowModel().rows.map((row) => (
           <TableRow
             key={row.id}
+            tabIndex={onRowClick ? 0 : undefined}
+            onKeyDown={onRowClick ? (event) => {
+              if (event.target === event.currentTarget && ["Enter", " "].includes(event.key)) {
+                event.preventDefault();
+                onRowClick(row.original);
+              }
+            } : undefined}
             onClick={onRowClick ? () => onRowClick(row.original) : undefined}
             className={cn(onRowClick && "cursor-pointer")}
           >

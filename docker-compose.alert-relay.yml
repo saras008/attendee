@@ -1,0 +1,29 @@
+# Optional overlay on the production stack. No application env_file or data network.
+services:
+  alert-relay:
+    build: .
+    profiles: [monitoring]
+    command: ["python", "-m", "app.jobs.alert_relay"]
+    environment:
+      MONITOR_ALERT_DIR: /app/alerts
+      ALERT_RECEIVER: ${ALERT_RECEIVER:?Set the independent HTTPS receiver}
+    secrets:
+      - source: alert-token
+        target: alert-token
+    volumes:
+      - ops_alerts:/app/alerts
+    networks: [alert-egress]
+    read_only: true
+    tmpfs: ["/tmp:size=16m"]
+    init: true
+    restart: unless-stopped
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    deploy:
+      resources:
+        limits: {cpus: "0.15", memory: 128M, pids: 32}
+networks:
+  alert-egress: {}
+secrets:
+  alert-token:
+    file: ${ALERT_TOKEN_FILE:?Set the receiver token file path}

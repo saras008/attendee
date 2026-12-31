@@ -15,12 +15,6 @@ export const COOKIE_SECURE = process.env.COOKIE_SECURE === "true";
 export const COOKIE_SAME_SITE =
   process.env.COOKIE_SAME_SITE === "strict" ? "strict" : "lax";
 
-// The client portal uses live API data but remains preview-gated in production.
-// Hidden in production by default; enable explicitly with NEXT_PUBLIC_PREVIEW_PAGES_ENABLED=true.
-export const PREVIEW_PAGES_ENABLED =
-  process.env.NODE_ENV !== "production" ||
-  process.env.NEXT_PUBLIC_PREVIEW_PAGES_ENABLED === "true";
-
 export const ACCESS_COOKIE = "sa_access";
 export const REFRESH_COOKIE = "sa_refresh";
 export const CSRF_COOKIE = "sa_csrf";

@@ -21,6 +21,28 @@ x-evidence-environment: &evidence-environment
   PATROL_PHOTO_RETENTION_DAYS: ${PATROL_PHOTO_RETENTION_DAYS:-}
   ISSUE_PHOTO_RETENTION_DAYS: ${ISSUE_PHOTO_RETENTION_DAYS:-}
 
+x-queue-worker: &queue-worker
+  build: .
+  init: true
+  restart: unless-stopped
+  stop_grace_period: 30s
+  security_opt: ["no-new-privileges:true"]
+  env_file: .env
+  environment: &queue-environment
+    <<: *evidence-environment
+    APP_ENV: ${APP_ENV:-development}
+    DATABASE_URL: postgresql+asyncpg://attendance:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@postgres:5432/attendance
+    REDIS_URL: redis://:${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}@redis:6379/0
+    CLEANUP_STATE_PATH: /app/storage/state/cleanup.json
+    ISOLATED_QUEUE_PROCESS: "1"
+  depends_on:
+    api:
+      condition: service_healthy
+  networks: [attendance]
+  volumes:
+    - ops_state:/app/storage/state
+  logging: *default-logging
+
 services:
   postgres:
     image: postgis/postgis:16-3.4
@@ -37,9 +59,15 @@ services:
       - "127.0.0.1:${POSTGRES_HOST_PORT:-15432}:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
+      - db_capacity:/capacity
     shm_size: "256mb"
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U attendance -d attendance"]
+      test:
+        - CMD-SHELL
+        - >-
+          (df -Pk /var/lib/postgresql/data | awk 'NR==2 {print $$4}' > /capacity/free.tmp &&
+          mv /capacity/free.tmp /capacity/free) || true;
+          pg_isready -U attendance -d attendance
       interval: 5s
       timeout: 5s
       retries: 15
@@ -94,9 +122,15 @@ services:
     init: true
     stop_grace_period: 30s
     security_opt: ["no-new-privileges:true"]
-    env_file: .env
+    env_file:
+      - .env
+      - path: ./storage/database-backup/.env
+        required: false
     environment:
       APP_ENV: ${APP_ENV:-development}
+      SEPARATE_QUEUE_WORKERS: "1"
+      MONITOR_REQUESTS: "1"
+      RECEIPT_STANDBY: ${RECEIPT_STANDBY:-}
       <<: *evidence-environment
       DATABASE_URL: postgresql+asyncpg://attendance:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@postgres:5432/attendance
       REDIS_URL: redis://:${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}@redis:6379/0
@@ -105,6 +139,7 @@ services:
       BIOMETRIC_REQUIRE_ONNX_MODELS: ${BIOMETRIC_REQUIRE_ONNX_MODELS:-true}
       CLEANUP_STATE_PATH: /app/storage/state/cleanup.json
       BACKUP_STATE_PATH: /app/backups/health.json
+      DATABASE_BACKUP_DIR: /app/database-archives
     ports:
       - "${API_BIND_ADDRESS:-127.0.0.1}:8000:8000"
     volumes:
@@ -113,6 +148,7 @@ services:
       - attendance_evidence_data:/app/storage/attendance-evidence
       - ops_state:/app/storage/state
       - ./backups:/app/backups:ro
+      - ./backups/database:/app/database-archives:rw
     depends_on:
       postgres:
         condition: service_healthy
@@ -134,11 +170,82 @@ services:
           cpus: "0.5"
           memory: 512M
     logging: *default-logging
-    command: >
-      sh -c "alembic upgrade head &&
-             python -m app.bootstrap &&
-             uvicorn app.main:app --host 0.0.0.0 --port 8000"
+    command:
+      - sh
+      - -ec
+      - |
+        case "$$APP_ENV" in
+          development|test) ;;
+          *) echo "Use the dedicated staging or production Compose configuration" >&2; exit 1 ;;
+        esac
+        alembic upgrade head
+        python -m app.bootstrap
+        exec uvicorn app.main:app --host 0.0.0.0 --port 8000
     networks: [attendance]
+
+  database-backup:
+    build:
+      context: .
+      dockerfile: docker/database-backup.Dockerfile
+    restart: unless-stopped
+    init: true
+    read_only: true
+    env_file:
+      - path: ./storage/database-backup/.env
+        required: false
+      - path: ./storage/database-backup/.env.receipts
+        required: false
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      DATABASE_URL: postgresql+asyncpg://attendance:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@postgres:5432/attendance
+      DATABASE_BACKUP_DIR: /app/database-archives
+      RECEIPT_STANDBY: ${RECEIPT_STANDBY:-}
+    volumes:
+      - ./backups/database:/app/database-archives
+      - db_capacity:/capacity:ro
+    depends_on:
+      api:
+        condition: service_healthy
+    networks: [attendance]
+    logging: *default-logging
+
+  backup-worker:
+    profiles: ["photo-backups"]
+    build: .
+    command: python -m app.backups.worker
+    init: true
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      <<: *evidence-environment
+      DATABASE_URL: postgresql+asyncpg://attendance:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@postgres:5432/attendance
+      REDIS_URL: redis://:${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}@redis:6379/0
+    depends_on:
+      api:
+        condition: service_healthy
+    networks: [attendance]
+    security_opt: ["no-new-privileges:true"]
+    logging: *default-logging
+
+  photo-worker:
+    profiles: ["photo-reports"]
+    build: .
+    command: python -m app.phase6.photos.worker
+    init: true
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      <<: *evidence-environment
+      DATABASE_URL: postgresql+asyncpg://attendance:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@postgres:5432/attendance
+      REDIS_URL: redis://:${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}@redis:6379/0
+    depends_on:
+      api:
+        condition: service_healthy
+    volumes:
+      - attendance_evidence_data:/app/storage/attendance-evidence
+    networks: [attendance]
+    security_opt: ["no-new-privileges:true"]
+    logging: *default-logging
 
   web:
     build:
@@ -186,6 +293,92 @@ services:
           memory: 256M
     logging: *default-logging
     networks: [attendance]
+
+  sos-worker:
+    <<: *queue-worker
+    command: ["python", "-m", "app.jobs.priority_worker", "sos"]
+    healthcheck:
+      test: ["CMD", "python", "-m", "app.jobs.priority_worker", "sos", "--health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+    deploy:
+      resources:
+        limits: {cpus: "0.5", memory: 512M, pids: 100}
+
+  notifications-worker:
+    <<: *queue-worker
+    command: ["python", "-m", "app.jobs.priority_worker", "notifications"]
+    healthcheck:
+      test: ["CMD", "python", "-m", "app.jobs.priority_worker", "notifications", "--health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+    deploy:
+      resources:
+        limits: {cpus: "0.3", memory: 512M, pids: 100}
+
+  reports-worker:
+    <<: *queue-worker
+    command: ["python", "-m", "app.jobs.priority_worker", "reports"]
+    healthcheck:
+      test: ["CMD", "python", "-m", "app.jobs.priority_worker", "reports", "--health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+    deploy:
+      resources:
+        limits: {cpus: "0.5", memory: 1G, pids: 100}
+
+  service-monitor:
+    <<: *queue-worker
+    profiles: ["monitoring"]
+    depends_on: []
+    command: ["python", "-m", "app.jobs.service_monitor"]
+    environment:
+      <<: *queue-environment
+      MONITOR_API: http://api:8000
+      MONITOR_ALERT_DIR: /app/alerts
+      MONITOR_STAGE: ${MONITOR_STAGE:-pilot}
+      MONITOR_TLS_HOST: ${MONITOR_TLS_HOST:-}
+      BACKUP_STATE_PATH: /app/backups/health.json
+    volumes:
+      - ops_state:/app/storage/state
+      - ops_alerts:/app/alerts
+      - ./backups:/app/backups:ro
+      - attendance_evidence_data:/app/storage/attendance-evidence:ro
+    deploy:
+      resources:
+        limits: {cpus: "0.25", memory: 512M, pids: 80}
+
+  driver-transfers:
+    build: .
+    container_name: attendance-driver-transfers
+    restart: unless-stopped
+    init: true
+    stop_grace_period: 20s
+    security_opt: ["no-new-privileges:true"]
+    env_file: .env
+    environment:
+      APP_ENV: ${APP_ENV:-development}
+      <<: *evidence-environment
+      DATABASE_URL: postgresql+asyncpg://attendance:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@postgres:5432/attendance
+      REDIS_URL: redis://:${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}@redis:6379/0
+    depends_on:
+      api:
+        condition: service_healthy
+    networks: [attendance]
+    logging: *default-logging
+    command: ["python", "-m", "app.jobs.driver_transfers"]
+    healthcheck:
+      test: ["CMD", "python", "-m", "app.jobs.driver_transfers", "--health"]
+      interval: 60s
+      timeout: 10s
+      retries: 3
+      start_period: 90s
 
   # Daily retention lifecycle runner. State is shared with the API so
   # system-health can surface failures and staleness.
@@ -250,9 +443,11 @@ services:
 volumes:
   postgres_data:
     name: smart-attendance_postgres_recovered_data
+  db_capacity:
   redis_data:
   attendance_evidence_data:
   ops_state:
+  ops_alerts:
 
 networks:
   attendance:

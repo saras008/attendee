@@ -15,6 +15,12 @@ OID = x509.ObjectIdentifier("1.3.6.1.4.1.11129.2.1.17")
 PACKAGE = "com.smartattendance.employee"
 
 
+def expected_package(app_env: str) -> str:
+    """Choose the only valid package from the server environment."""
+    suffix = {"development": ".dev", "dev": ".dev", "staging": ".staging", "stg": ".staging"}
+    return PACKAGE + suffix.get(app_env.strip().lower(), "")
+
+
 class TrustUnavailable(Exception):
     pass
 
@@ -128,6 +134,6 @@ def verify(chain, signature, nonce, settings):
     packages, digests = _members(_octets(sw[709] if 709 in sw else hw[709]))
     package, = _members(packages, 17)
     name, code = _members(package)
-    if _octets(name) != PACKAGE.encode():
+    if _octets(name) != expected_package(settings.app_env).encode():
         raise Rejected("package_mismatch")
     return _integer(code), {_octets(digest).hex() for digest in _members(digests, 17)}

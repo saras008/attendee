@@ -6,14 +6,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models import Shift
 from tests.conftest import OFFICE_FIXTURE_PAYLOAD, auth_headers, engine
 
-WEEK_START = "2026-06-01"  # Monday
+WEEK_START = "2037-06-01"  # Monday
 
 
-def _create_shift(seed, *, name, code, start, end):
+def _create_shift(seed, office_id, *, name, code, start, end):
     async def _insert():
         async with AsyncSession(engine, expire_on_commit=False) as db:
             shift = Shift(
-                organization_id=seed["org"].id, name=name, code=code,
+                office_id=office_id, organization_id=seed["org"].id, name=name, code=code,
                 start_time=start, end_time=end,
             )
             db.add(shift)
@@ -53,7 +53,7 @@ def _matrix_office(client, seed):
 
 def test_matrix_can_filter_employees_by_service_line(client, seed):
     office_id = _matrix_office(client, seed)
-    _create_shift(seed, name="Pagi", code="P", start=time(7, 0), end=time(15, 0))
+    _create_shift(seed, office_id, name="Pagi", code="P", start=time(7, 0), end=time(15, 0))
     admin = auth_headers(client)
     for number, line in (("LINE-S", "security"), ("LINE-C", "cleaning")):
         response = client.post(
@@ -100,8 +100,8 @@ def test_matrix_can_filter_employees_by_service_line(client, seed):
     matrix = client.get("/api/v1/shift-matrix", headers=admin, params=params).json()
     rows = {row["employee_number"]: row for row in matrix["rows"]}
     assert rows["LINE-C"]["cells"] == {}
-    assert rows["LINE-S"]["cells"]["2026-06-02"] is None
-    assert rows["LINE-S"]["cells"]["2026-06-06"] is not None
+    assert rows["LINE-S"]["cells"]["2037-06-02"] is None
+    assert rows["LINE-S"]["cells"]["2037-06-06"] is not None
     assert matrix["affected_employees"] == 1
     assert matrix["kpi"]["incomplete_employees"] == 1
 
@@ -111,7 +111,7 @@ def test_matrix_can_filter_employees_by_service_line(client, seed):
     assert update.status_code == 200, update.text
     matrix = client.get("/api/v1/shift-matrix", headers=admin, params=params).json()
     security_row = next(row for row in matrix["rows"] if row["employee_number"] == "LINE-S")
-    assert any("batas mingguan" in warning for warning in security_row["warnings"]["2026-06-07"])
+    assert any("batas mingguan" in warning for warning in security_row["warnings"]["2037-06-07"])
 
     stale_preview = client.post(
         "/api/v1/shift-matrix/generate", headers=admin, json={**generation, "expected_filled": 7}
@@ -139,7 +139,7 @@ def test_matrix_pagination_returns_distinct_pages(client, seed):
 def test_cell_edit_creates_revision_and_generate_fills_rows(client, seed):
     office_id = _matrix_office(client, seed)
     (employee_id,) = _add_employees(client, seed, office_id, 1)
-    morning = _create_shift(seed, name="Pagi", code="P", start=time(7), end=time(15))
+    morning = _create_shift(seed, office_id, name="Pagi", code="P", start=time(7), end=time(15))
     headers = auth_headers(client)
     week = {"office_id": office_id, "week_start": WEEK_START}
 
@@ -165,7 +165,7 @@ def test_cell_edit_creates_revision_and_generate_fills_rows(client, seed):
     assert matrix["status"] == "draft"
     row = matrix["rows"][0]
     assert row["cells"][WEEK_START] is None
-    assert row["cells"]["2026-06-02"] == morning
+    assert row["cells"]["2037-06-02"] == morning
 
 
 def test_non_manager_cannot_publish_or_edit(client, seed, employee):
@@ -182,8 +182,8 @@ def test_non_manager_cannot_publish_or_edit(client, seed, employee):
 
 def test_self_service_reads_only_published_days(client, seed, employee):
     office_id = employee["office_id"]
-    _create_shift(seed, name="Pagi", code="P", start=time(7), end=time(15))
-    evening = _create_shift(seed, name="Malam", code="M", start=time(19), end=time(23))
+    _create_shift(seed, office_id, name="Pagi", code="P", start=time(7), end=time(15))
+    evening = _create_shift(seed, office_id, name="Malam", code="M", start=time(19), end=time(23))
     headers = auth_headers(client)
     week = {"office_id": office_id, "week_start": WEEK_START}
     me = employee["headers"]
@@ -206,7 +206,7 @@ def test_self_service_reads_only_published_days(client, seed, employee):
     assert monday.json()["shift_code"] == "M"
     assert monday.json()["is_off"] is False
 
-    saturday = client.get("/api/v1/employees/me/shift/current", headers=me, params={"on_date": "2026-06-06"})
+    saturday = client.get("/api/v1/employees/me/shift/current", headers=me, params={"on_date": "2037-06-06"})
     assert saturday.status_code == 200, saturday.text
     assert saturday.json()["is_off"] is True
     assert saturday.json()["shift_id"] is None
@@ -269,7 +269,7 @@ def test_pic_publish_is_scoped_and_hr_can_approve_weekly_exception(client, seed)
     security = add_employee("DIRECT-S", "security", lead)
     pic = auth_headers(client, email)
 
-    shift_id = _create_shift(seed, name="Pagi", code="P", start=time(7), end=time(15))
+    shift_id = _create_shift(seed, office_id, name="Pagi", code="P", start=time(7), end=time(15))
     week = {"office_id": office_id, "week_start": WEEK_START}
     assert [office["id"] for office in client.get("/api/v1/shift-matrix/offices", headers=pic).json()] == [office_id]
     assert client.get("/api/v1/shift-matrix", headers=pic, params={**week, "office_id": other_office}).status_code == 403
@@ -317,7 +317,7 @@ def test_pic_publish_is_scoped_and_hr_can_approve_weekly_exception(client, seed)
     assert admin_view["status"] == "draft"
     assert admin_view["affected_employees"] == 1
     assert admin_view["coverage_warnings"]
-    next_week = {**week, "week_start": "2026-06-08", "copy_previous": True, "workdays": [0, 5]}
+    next_week = {**week, "week_start": "2037-06-08", "copy_previous": True, "workdays": [0, 5]}
     copied = client.post("/api/v1/shift-matrix/generate", headers=pic, json=next_week)
     assert copied.status_code == 200 and copied.json()["filled"] == 2, copied.text
     team = client.get("/api/v1/shift-matrix/team/today", headers=pic, params={"office_id": office_id})
@@ -356,7 +356,7 @@ def test_danru_can_move_and_replace_a_today_duty(client, seed):
     pic = auth_headers(client, email)
     tz = ZoneInfo("Asia/Jakarta")
     day = datetime.now(tz).date()
-    shift_id = _create_shift(seed, name="Pagi", code="P", start=time(7), end=time(15))
+    shift_id = _create_shift(seed, office_id, name="Pagi", code="P", start=time(7), end=time(15))
     for employee_id in (original, replacement, outsider):
         response = client.put("/api/v1/shift-matrix/cell", headers=admin, json={
             "office_id": office_id, "work_date": day.isoformat(), "employee_id": employee_id, "shift_id": shift_id,
@@ -398,3 +398,25 @@ def test_danru_can_move_and_replace_a_today_duty(client, seed):
     assert not members[original]["duties"]
     assert members[replacement]["duties"][0]["label"] == "POS-B"
     assert members[replacement]["duties"][0]["replaces"] == "PETUGAS"
+
+
+def test_matrix_rejects_other_site_and_stale_draft_but_allows_off(client, seed, employee):
+    from tests.test_shifts_api import _create_office
+
+    admin = auth_headers(client)
+    site = employee["office_id"]
+    other = _create_office(client, admin, seed["org"].id)["id"]
+    local, foreign = [_create_shift(seed, x, name="Pagi", code="P", start=time(7), end=time(15))
+                      for x in (site, other)]
+    path = "/api/v1/shift-matrix"
+    week = dict(office_id=site, week_start=WEEK_START)
+    cell = dict(office_id=site, employee_id=employee["employee_id"], work_date=WEEK_START)
+    matrix = client.get(path, headers=admin, params=week).json()
+    assert [s["id"] for s in matrix["shifts"]] == [local]
+    for template, expected in ((foreign,422),(local,200)):
+        response = client.put(path+"/cell", headers=admin, json=dict(**cell, shift_id=template))
+        assert response.status_code == expected, response.text
+    assert client.patch("/api/v1/admin/shifts/"+local, headers=admin, json={"status":"inactive"}).status_code == 200
+    assert client.post(path+"/publish", headers=admin, json=week).status_code == 422
+    assert client.put(path+"/cell", headers=admin, json=dict(**cell, shift_id=None)).status_code == 200
+    assert client.post(path+"/publish", headers=admin, json=week).status_code == 200

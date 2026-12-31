@@ -1,4 +1,7 @@
 export type PermissionKey =
+  | "driver.portal_only"
+  | "driver.reports"
+  | "driver.monitor"
   | "dashboard.read"
   | "client_portal.read"
   | "organizations.read"
@@ -16,6 +19,7 @@ export type PermissionKey =
   | "employees.import"
   | "accounts.manage"
   | "reports.read"
+  | "reports.photo_backup"
   | "reports.export"
   | "reports.personal_detail"
   | "reports.payroll"
@@ -30,6 +34,9 @@ export type PermissionKey =
   | "storage_settings.manage";
 
 export interface PermissionsPayload {
+  release_features?: Partial<Record<"client_portal" | "roster" | "billing" | "client_complaints" | "client_requests" | "client_documents", boolean>>;
+  driver_outsourcing?: boolean;
+  driver_admin?: boolean;
   user_id: string;
   email: string;
   full_name: string;
@@ -42,12 +49,15 @@ export interface PermissionsPayload {
   is_super_admin: boolean;
   is_auditor: boolean;
   can_read_all: boolean;
-  permissions: Record<PermissionKey, boolean>;
+  permissions: Record<PermissionKey, boolean> & { "reports.photo_export"?: boolean };
   reports_modes?: ReportMode[];
   reports_monitoring_source?: "summary" | "client_portal" | null;
 }
 
 export interface AuditLogItem {
+  request_id?: string | null;
+  category?: string | null;
+  result?: string | null;
   id: string;
   organization_id: string;
   organization_name?: string | null;
@@ -67,6 +77,8 @@ export interface AuditLogItem {
 
 export interface SessionPayload {
   user: {
+    web_session?: boolean;
+    monitor_only?: boolean;
     id: string;
     email: string;
     full_name: string;
@@ -101,9 +113,24 @@ export interface ShiftMatrixRow {
   full_name: string;
   position_name: string | null;
   cells: Record<string, string | null>;
+  shift_ids?: Record<string, string[]>;
+  overtime_minutes?: number;
+  leave_types?: Record<string, string>;
   leave_dates: string[];
   warnings: Record<string, string[]>;
   total_minutes: number;
+}
+
+export interface MatrixCoverage {
+  date: string;
+  shift_id: string;
+  service_line: string;
+  destination_id: string | null;
+  destination_name: string | null;
+  required: number;
+  scheduled: number;
+  shortage: number;
+  critical?: boolean;
 }
 
 export interface ShiftMatrixResponse {
@@ -117,6 +144,9 @@ export interface ShiftMatrixResponse {
   today: string;
   affected_employees: number;
   coverage_warnings: string[];
+  destinations?: { id: string; name: string; service_line: string }[];
+  coverage?: MatrixCoverage[];
+  follow_up?: MatrixCoverage[];
   shifts: ShiftMatrixShift[];
   rows: ShiftMatrixRow[];
   kpi: {
@@ -258,7 +288,7 @@ export interface DepartmentOrganizationSummary {
   departments_inactive: number;
   employees_without_department: number;
   contracted_services: Array<{
-    service_line: "security" | "cleaning" | "manpower";
+    service_line: "security" | "cleaning" | "manpower" | "driver";
     active_contracts: number;
   }>;
 }
@@ -301,7 +331,7 @@ export interface PositionOrganizationSummary {
   positions_active: number;
   employees_without_position: number;
   contracted_services: Array<{
-    service_line: "security" | "cleaning" | "manpower";
+    service_line: "security" | "cleaning" | "manpower" | "driver";
     active_contracts: number;
     active_clients: number;
   }>;
@@ -324,6 +354,10 @@ export interface PositionOverviewData {
 }
 
 export interface Employee {
+  updated_at?: string;
+  account_status?: "active" | "inactive" | "unlinked" | null;
+  readiness?: string | null;
+  employment_history?: { period: number; employment_status: string; effective_at: string; hire_date?: string | null; source: string }[];
   id: string;
   organization_id: string;
   organization_name?: string | null;
@@ -340,7 +374,7 @@ export interface Employee {
   employment_type?: string | null;
   employment_status?: string | null;
   status: string;
-  service_line: "security" | "cleaning" | "manpower";
+  service_line: "security" | "cleaning" | "manpower" | "driver";
   user_id?: string | null;
   department_id?: string | null;
   position_id?: string | null;
@@ -401,6 +435,11 @@ export interface BiometricStatus {
 }
 
 export interface AttendanceRecord {
+  service_line?: string | null;
+  organization_name?: string | null;
+  post_name?: string | null;
+  office_timezone?: string | null;
+  roster_assignment_id?: string | null;
   id: string;
   organization_id: string;
   employee_id: string;
@@ -702,7 +741,7 @@ export interface DashboardCommandCenter {
 }
 
 export interface DashboardClientServiceOverview {
-  service_line: "security" | "cleaning" | "manpower";
+  service_line: "security" | "cleaning" | "manpower" | "driver";
   active_clients: number;
   active_contracts: number;
   active_offices: number;
@@ -1003,6 +1042,17 @@ export interface DashboardSummaryData {
 }
 
 export interface ReportEntry {
+  office_id?: string | null;
+  service_line?: string | null;
+  actual?: number | null;
+  planned?: number | null;
+  regular?: number | null;
+  unapproved?: number | null;
+  overlap?: boolean;
+  stale_decision?: boolean;
+  requested_by_me?: boolean;
+  can_request?: boolean;
+  can_decide?: boolean;
   record_id?: string;
   assignment_id?: string | null;
   review?: boolean;
@@ -1145,6 +1195,7 @@ export interface ShiftReferenceSummary {
 }
 
 export interface Shift {
+  office_id: string;
   id: string;
   organization_id: string;
   name: string;

@@ -18,7 +18,7 @@ export function Pagination({
   return (
     <div className="flex flex-col items-center justify-between gap-3 border-t px-4 py-3 sm:flex-row">
       <p className="text-xs text-muted-foreground">
-        Page {page} of {result.pages} · {result.total} record{result.total === 1 ? "" : "s"}
+        Halaman {page} dari {result.pages} · {result.total} data
       </p>
       <div className="flex items-center gap-2">
         <Button
@@ -27,7 +27,7 @@ export function Pagination({
           disabled={page <= 1}
           onClick={() => onPageChange(page - 1)}
         >
-          <ChevronLeft /> Previous
+          <ChevronLeft /> Sebelumnya
         </Button>
         <Button
           variant="outline"
@@ -35,7 +35,7 @@ export function Pagination({
           disabled={page >= result.pages}
           onClick={() => onPageChange(page + 1)}
         >
-          Next <ChevronRight />
+          Berikutnya <ChevronRight />
         </Button>
       </div>
     </div>

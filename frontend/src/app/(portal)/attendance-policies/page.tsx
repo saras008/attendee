@@ -33,6 +33,7 @@ import {
 } from "./policy";
 import { RuleTable } from "./rule-table";
 import { Decision, Files, Inbox } from "./workflow";
+import { EmergencyPolicies } from "./emergency-policies";
 import { Simulation } from "./simulation";
 
 const editor = "/attendance-policies/editor";
@@ -59,14 +60,27 @@ function Workspace({ data }: { data: Catalog }) {
   const [page, setPage] = useState(1);
   const [selected, setSelected] = useState<Version>();
   const [compare, setCompare] = useState("");
-  const [remove, setRemove] = useState<Version>();
+  const [remove, setRemove] = useState<{ kind: "draft" | "series"; row: Version }>();
+  const [removeReason, setRemoveReason] = useState("");
   const [simulation, setSimulation] = useState<Version>();
   const client = useQueryClient();
+  function closeRemove() {
+    setRemove(undefined);
+    setRemoveReason("");
+  }
   const discard = useMutation({
     mutationFn: (id: string) => api.delete(root + "/drafts/" + id),
     onSuccess: async () => {
       await client.invalidateQueries({ queryKey: ["attendance-policies"] });
-      setRemove(undefined);
+      closeRemove();
+    },
+  });
+  const discardSeries = useMutation({
+    mutationFn: ({ id, reason }: { id: string; reason: string }) =>
+      api.delete(root + "/series/" + id, { params: { reason } }),
+    onSuccess: async () => {
+      await client.invalidateQueries({ queryKey: ["attendance-policies"] });
+      closeRemove();
     },
   });
   const history = tab === "Riwayat Perubahan";
@@ -169,9 +183,9 @@ function Workspace({ data }: { data: Catalog }) {
         ))}
       <nav
         aria-label="Tampilan kebijakan"
-        className="flex justify-between gap-1 border-b sm:justify-start sm:gap-5"
+        className="flex flex-wrap justify-between gap-1 border-b sm:justify-start sm:gap-5"
       >
-        {["Daftar Kebijakan", "Simulasi", ...(data.manage ? ["Riwayat Perubahan"] : [])].map((t) => (
+        {["Daftar Kebijakan", "Simulasi", ...(data.manage ? ["Kebijakan Darurat", "Riwayat Perubahan"] : [])].map((t) => (
           <button
             key={t}
             aria-current={tab === t ? "page" : undefined}
@@ -191,7 +205,9 @@ function Workspace({ data }: { data: Catalog }) {
           </button>
         ))}
       </nav>
-      {tab === "Simulasi" ? (
+      {tab === "Kebijakan Darurat" && data.manage ? (
+        <EmergencyPolicies key={data.viewer_id} data={data} />
+      ) : tab === "Simulasi" ? (
         <Simulation data={data} initial={simulation} />
       ) : (
         <section className="rounded-xl border bg-card">
@@ -287,6 +303,16 @@ function Workspace({ data }: { data: Catalog }) {
                     !v.historical &&
                     v.state === "draft" &&
                     ["not_submitted", "cancelled", "rejected"].includes(v.approval_status);
+                  const seriesRows = data.items.filter((o) => o.series_id === v.series_id);
+                  const deleteSeries =
+                    editable &&
+                    seriesRows.length > 1 &&
+                    seriesRows.every(
+                      (o) =>
+                        !o.legacy &&
+                        o.state === "draft" &&
+                        ["not_submitted", "cancelled", "rejected"].includes(o.approval_status),
+                    );
                   return (
                     <tr
                       key={v.id}
@@ -390,15 +416,26 @@ function Workspace({ data }: { data: Catalog }) {
                                 <DropdownMenuItem asChild>
                                   <Link href={editor + "?copy=" + v.id}>Duplikat kebijakan</Link>
                                 </DropdownMenuItem>
-                                {editable && (
+                                {editable && !deleteSeries && (
                                   <DropdownMenuItem
                                     destructive
                                     onSelect={() => {
                                       discard.reset();
-                                      setRemove(v);
+                                      setRemove({ kind: "draft", row: v });
                                     }}
                                   >
                                     Hapus draf
+                                  </DropdownMenuItem>
+                                )}
+                                {deleteSeries && (
+                                  <DropdownMenuItem
+                                    destructive
+                                    onSelect={() => {
+                                      discardSeries.reset();
+                                      setRemove({ kind: "series", row: v });
+                                    }}
+                                  >
+                                    Hapus kebijakan
                                   </DropdownMenuItem>
                                 )}
                               </>
@@ -485,25 +522,70 @@ function Workspace({ data }: { data: Catalog }) {
           )}
         </DialogContent>
       </Dialog>
-      <Dialog open={Boolean(remove)} onOpenChange={() => setRemove(undefined)}>
+      <Dialog open={Boolean(remove)} onOpenChange={closeRemove}>
         <DialogContent>
-          <DialogTitle>
-            Hapus draf {remove?.code} v{remove?.version}?
-          </DialogTitle>
-          <DialogDescription>Versi aktif tetap berlaku. Draf ini tidak dapat dipulihkan.</DialogDescription>
-          {discard.error && <Alert variant="destructive">{discard.error.message}</Alert>}
-          <div className="flex justify-end gap-2">
-            <Button variant="outline" onClick={() => setRemove(undefined)}>
-              Batal
-            </Button>
-            <Button
-              variant="destructive"
-              disabled={discard.isPending}
-              onClick={() => remove && discard.mutate(remove.id)}
-            >
-              Hapus draf
-            </Button>
-          </div>
+          {remove?.kind === "series" ? (
+            <>
+              <DialogTitle>Hapus kebijakan {remove.row.code}?</DialogTitle>
+              <DialogDescription>
+                {data.items.filter((o) => o.series_id === remove.row.series_id).length} versi draf pada
+                seri ini belum pernah berlaku dan akan dihapus permanen. Tindakan ini tidak dapat
+                dipulihkan.
+              </DialogDescription>
+              <label className="block text-sm" htmlFor="policy-delete-reason">
+                Alasan penghapusan
+                <textarea
+                  id="policy-delete-reason"
+                  className="mt-1 block w-full rounded-md border p-2"
+                  maxLength={500}
+                  value={removeReason}
+                  onChange={(e) => setRemoveReason(e.target.value)}
+                />
+              </label>
+              {discardSeries.error && (
+                <Alert variant="destructive">{discardSeries.error.message}</Alert>
+              )}
+              <div className="flex justify-end gap-2">
+                <Button variant="outline" onClick={closeRemove}>
+                  Batal
+                </Button>
+                <Button
+                  variant="destructive"
+                  disabled={discardSeries.isPending || !removeReason.trim()}
+                  onClick={() =>
+                    discardSeries.mutate({
+                      id: remove.row.series_id,
+                      reason: removeReason.trim(),
+                    })
+                  }
+                >
+                  Hapus kebijakan
+                </Button>
+              </div>
+            </>
+          ) : (
+            <>
+              <DialogTitle>
+                Hapus draf {remove?.row.code} v{remove?.row.version}?
+              </DialogTitle>
+              <DialogDescription>
+                Versi aktif tetap berlaku. Draf ini tidak dapat dipulihkan.
+              </DialogDescription>
+              {discard.error && <Alert variant="destructive">{discard.error.message}</Alert>}
+              <div className="flex justify-end gap-2">
+                <Button variant="outline" onClick={closeRemove}>
+                  Batal
+                </Button>
+                <Button
+                  variant="destructive"
+                  disabled={discard.isPending}
+                  onClick={() => remove && discard.mutate(remove.row.id)}
+                >
+                  Hapus draf
+                </Button>
+              </div>
+            </>
+          )}
         </DialogContent>
       </Dialog>
     </div>

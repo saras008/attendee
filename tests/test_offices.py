@@ -103,3 +103,18 @@ def test_office_status_and_listing(client, seed):
     )
     assert status_response.status_code == 200
     assert status_response.json()["status"] == "inactive"
+
+
+def test_office_pages_do_not_overlap_for_equal_status(client, seed):
+    headers = auth_headers(client)
+    url = "/api/v1/offices"
+    for code in ("HQ1", "HQ2"):
+        created = client.post(url, params={"organization_id": str(seed["org"].id)},
+                              headers=headers, json={**OFFICE_PAYLOAD, "name": code, "code": code})
+        assert created.status_code == 201, created.text
+    ids = [
+        client.get(url, headers=headers, params={"page": page, "page_size": 1, "sort_by": "status",
+                                                "search": "HQ"}).json()["items"][0]["id"]
+        for page in (1, 2)
+    ]
+    assert len(set(ids)) == 2

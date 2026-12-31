@@ -1,3 +1,4 @@
+from app.services.independent_review import account_review, creation_review, role_review
 import json
 from collections import defaultdict
 from datetime import date, datetime, timedelta, timezone
@@ -11,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.attendance.repositories import can_read_all, get_record
 from app.attendance.services import approval_service
+from app.driver.report_access import access as driver_report_access
 from app.core.config import get_settings
 from app.core.timezones import local_now, local_today
 from app.core.exceptions import ConflictError, ForbiddenError, NotFoundError, ValidationError
@@ -39,7 +41,7 @@ from app.repositories.tenant import primary_office_id
 from app.services import employee_account_service
 from app.services.attendance_evidence_service import get_record_evidence_artifacts, resolve_evidence_access
 from app.services.audit_service import log_audit
-from app.services.role_scope import validate_role_scope
+from app.services.role_scope import protect_super_admin, validate_role_scope
 from app.services.storage_profile_service import active_storage_backend
 
 
@@ -94,13 +96,13 @@ def scoped_employee_ids(ctx: TenantContext):
     """Subquery of employee IDs the caller may see, derived only from TenantContext."""
     if ctx.is_super_admin:
         return select(Employee.id).where(Employee.deleted_at.is_(None))
-    if HR_ADMIN in ctx.roles or AUDITOR in ctx.roles:
+    if ctx.organization_wide_reports:
         return select(Employee.id).where(
             Employee.deleted_at.is_(None),
             Employee.organization_id.in_(ctx.organization_ids),
         )
-    if ctx.roles & {OFFICE_ADMIN, BUJP_ADMIN, SQUAD_LEADER, KORLAP}:
-        allowed = ctx.office_ids or ctx.employee_office_ids
+    if ctx.roles & {OFFICE_ADMIN, BUJP_ADMIN, SQUAD_LEADER, KORLAP, AUDITOR}:
+        allowed = ctx.report_office_ids
         if not allowed:
             return select(Employee.id).where(literal(False))
         return (
@@ -114,10 +116,15 @@ def scoped_employee_ids(ctx: TenantContext):
             .distinct()
         )
     if SUPERVISOR in ctx.roles and ctx.employee_id:
-        return select(Employee.id).where(
-            Employee.deleted_at.is_(None),
+        team = select(Employee.id).where(
+            Employee.deleted_at.is_(None), Employee.organization_id == ctx.organization_id,
             Employee.manager_id == ctx.employee_id,
         )
+        if any(g.name == SUPERVISOR and g.office_id for g in ctx.grants):
+            team = team.where(Employee.id.in_(select(EmployeeOffice.employee_id).where(
+                EmployeeOffice.office_id.in_(ctx.report_office_ids)
+            )))
+        return team
     if ctx.employee_id:
         return select(Employee.id).where(Employee.id == ctx.employee_id)
     return select(Employee.id).where(literal(False))
@@ -137,10 +144,12 @@ def accessible_organization_ids(ctx: TenantContext) -> list[UUID] | None:
 
 
 async def permissions_payload(db: AsyncSession, ctx: TenantContext) -> dict[str, Any]:
+    from app.core.release_features import CAPABILITIES, enabled
+    features = {name: enabled(name) for name in CAPABILITIES}
     roles = set(ctx.roles)
     read_all = can_read_all(ctx)
     permissions = {
-        "dashboard.read": CLIENT_VIEWER not in roles or bool({SUPER_ADMIN, HR_ADMIN, OFFICE_ADMIN, SUPERVISOR, AUDITOR, BUJP_ADMIN} & roles),
+        "dashboard.read": ctx.can_read_dashboard,
         "organizations.read": True,
         "organizations.write": ctx.is_super_admin,
         "offices.read": True,
@@ -165,8 +174,41 @@ async def permissions_payload(db: AsyncSession, ctx: TenantContext) -> dict[str,
         "patrol.read": bool(roles & {SUPER_ADMIN, HR_ADMIN, OFFICE_ADMIN, SUPERVISOR, SQUAD_LEADER, BUJP_ADMIN, KORLAP, AUDITOR, EMPLOYEE}),
         "sos.write": bool(roles & {SUPER_ADMIN, HR_ADMIN, OFFICE_ADMIN, SUPERVISOR, SQUAD_LEADER, BUJP_ADMIN, KORLAP, EMPLOYEE}),
     }
-    effective_office_ids = sorted(ctx.office_ids or ctx.employee_office_ids)
+    effective_office_ids = sorted(ctx.report_office_ids)
     organization = await db.get(Organization, ctx.organization_id)
+    permissions["driver.reports"], permissions["driver.portal_only"] = await driver_report_access(db, ctx, organization)
+    permissions["driver.outsourcing"] = bool(organization and organization.driver_enabled and organization.driver_outsourcing)
+    permissions["driver.monitor"] = bool(
+        organization and organization.driver_enabled and organization.status == "active" and not organization.deleted_at
+        and not ctx.is_client_viewer and not ctx.is_auditor and any(
+            g.organization_id == ctx.organization_id and (g.name == SUPERVISOR or g.name == HR_ADMIN and not g.office_id)
+            for g in ctx.grants))
+    driver_admin = ctx.is_super_admin
+    if not driver_admin and HR_ADMIN in roles:
+        hr_orgs = [grant.organization_id for grant in ctx.all_grants if grant.name == HR_ADMIN and grant.office_id is None]
+        driver_admin = bool(await db.scalar(select(Organization.id).where(
+            Organization.id.in_(hr_orgs), Organization.driver_enabled.is_(True),
+            Organization.deleted_at.is_(None), Organization.status == "active",
+        ).limit(1)))
+    if ctx.is_client_viewer and (not organization or organization.deleted_at):
+        features["client_portal"] = False
+    if ctx.is_client_viewer and features["client_portal"]:
+        from app.client_portal.service import _client_contract_scope
+        from app.core.timezones import local_zone
+        try:
+            today = datetime.now(timezone.utc).astimezone(local_zone(organization.timezone)).date()
+            await _client_contract_scope(db, ctx, today=today)
+        except ForbiddenError:
+            features["client_portal"] = False
+    permissions["client_portal.read"] &= features["client_portal"]
+    modes = allowed_report_modes(ctx)
+    source = monitoring_source(ctx)
+    if source == "client_portal" and not features["client_portal"]:
+        source = None
+        modes = [mode for mode in modes if mode != "monitoring"]
+        if ctx.is_client_viewer:
+            permissions["reports.read"] = permissions["reports.export"] = False
+            modes = []
     tenant_name = organization.name if organization and not organization.deleted_at else None
     service_type = organization.service_type if organization and not organization.deleted_at else None
     site_name = None
@@ -200,13 +242,16 @@ async def permissions_payload(db: AsyncSession, ctx: TenantContext) -> dict[str,
         "is_super_admin": ctx.is_super_admin,
         "is_auditor": ctx.is_auditor,
         "can_read_all": read_all,
+        "driver_admin": driver_admin,
+        "driver_outsourcing": bool(organization and organization.driver_outsourcing),
         "tenant_name": tenant_name,
         "site_name": site_name,
         "service_type": service_type,
         "biometric_enabled": get_settings().biometric_enabled,
         "permissions": permissions,
-        "reports_modes": allowed_report_modes(ctx),
-        "reports_monitoring_source": monitoring_source(ctx),
+        "release_features": features,
+        "reports_modes": modes,
+        "reports_monitoring_source": source,
     }
 
 
@@ -535,7 +580,11 @@ def _state_signal(
         payload = json.loads(Path(path).read_text(encoding="utf-8"))
         recorded = datetime.fromisoformat(payload["checked_at"])
         age_hours = (checked_at - recorded).total_seconds() / 3600
-        healthy = payload.get("status") == "ok" and age_hours <= max_age_hours
+        healthy = payload.get("status") == "ok" and 0 <= age_hours <= max_age_hours
+        if key == "backup_freshness":
+            from app.core.service_history import backup_verified
+
+            healthy = healthy and backup_verified(payload, get_settings().app_env)
         return {
             "key": key,
             "label": label,
@@ -543,7 +592,7 @@ def _state_signal(
             "detail": (
                 ok_detail
                 if healthy
-                else f"Terakhir tercatat {age_hours:.1f} jam lalu dengan status {payload.get('status')}."
+                else f"Terakhir tercatat {age_hours:.1f} jam lalu. Periksa umur dan kelengkapan hasil."
             ),
             "checked_at": checked_at,
             "source": "application",
@@ -675,27 +724,13 @@ async def system_health_payload(db: AsyncSession) -> dict[str, Any]:
         )
     )
 
-    signals.extend(
-        [
-            {
-                "key": "geofence",
-                "label": "Validasi lokasi",
-                "status": "unknown",
-                "detail": "Belum tersedia pemeriksaan kesehatan PostGIS yang terpisah.",
-                "checked_at": None,
-                "source": "application",
-            },
-            {
-                "key": "background_jobs",
-                "label": "Proses latar",
-                "status": "unknown",
-                "detail": "Belum ada heartbeat worker yang dapat diverifikasi dari aplikasi.",
-                "checked_at": None,
-                "source": "application",
-            },
-        ]
-    )
-    statuses = [signal["status"] for signal in signals]
+    import asyncio
+    from app.core.service_history import signals as monitor_signals
+
+    signals.extend(await asyncio.to_thread(
+        monitor_signals, Path(ops_settings.cleanup_state_path).parent, int(checked_at.timestamp() // 60)
+    ))
+    statuses = [signal["status"] for signal in signals if not signal["key"].startswith("incident_")]
     overall = (
         "unavailable"
         if "unavailable" in statuses
@@ -730,8 +765,8 @@ async def _dashboard_command_center(
         off_stmt = off_stmt.where(Office.organization_id.in_(selected_org_ids))
     if office_id:
         off_stmt = off_stmt.where(Office.id == office_id)
-    elif not ctx.is_super_admin and not (HR_ADMIN in roles or AUDITOR in roles):
-        allowed = ctx.office_ids or ctx.employee_office_ids
+    elif not ctx.organization_wide_reports:
+        allowed = ctx.report_office_ids
         off_stmt = off_stmt.where(Office.id.in_(allowed) if allowed else literal(False))
     offices = (await db.execute(off_stmt.order_by(Office.name))).all()
     office_ids = [o.id for o in offices]
@@ -904,8 +939,8 @@ async def _dashboard_client_service_overview(
         conditions.append(ClientServiceContract.organization_id.in_(selected_org_ids))
     if office_id:
         conditions.append(ClientServiceContract.office_id == office_id)
-    elif not ctx.is_super_admin and not (ctx.roles & {HR_ADMIN, AUDITOR}):
-        allowed_office_ids = ctx.office_ids or ctx.employee_office_ids
+    elif not ctx.organization_wide_reports:
+        allowed_office_ids = ctx.report_office_ids
         conditions.append(
             ClientServiceContract.office_id.in_(allowed_office_ids)
             if allowed_office_ids
@@ -1130,7 +1165,7 @@ async def _dashboard_client_service_overview(
 
     return [
         overview[service_line]
-        for service_line in ("security", "cleaning", "manpower")
+        for service_line in ("security", "cleaning", "manpower", "driver")
         if service_line in overview
     ]
 
@@ -1144,8 +1179,9 @@ async def dashboard_payload(
     date_from: date | None = None,
     date_to: date | None = None,
 ) -> dict[str, Any]:
-    if ctx.is_client_viewer:
-        raise ForbiddenError("Client users must use the contract-scoped client portal")
+    ctx = ctx.for_report(organization_id)
+    if not ctx.can_read_dashboard:
+        raise ForbiddenError("Dashboard access required")
     today = datetime.now(timezone.utc).date()
     generated_at = datetime.now(timezone.utc)
     end = date_to or today
@@ -1165,7 +1201,7 @@ async def dashboard_payload(
         office = await db.get(Office, office_id)
         if office is None or office.deleted_at:
             raise NotFoundError("Office not found")
-        if not ctx.can_access_office(office.organization_id, office.id):
+        if not ctx.can_read_report_office(office.organization_id, office.id):
             raise ForbiddenError("Office is outside your scope")
         if selected_org_ids is not None and office.organization_id not in selected_org_ids:
             raise ForbiddenError("Office is outside selected organization scope")
@@ -1196,8 +1232,8 @@ async def dashboard_payload(
         office_stmt = office_stmt.where(Office.organization_id.in_(selected_org_ids))
     if office_id:
         office_stmt = office_stmt.where(Office.id == office_id)
-    elif OFFICE_ADMIN in ctx.roles and not ctx.is_super_admin:
-        allowed = ctx.office_ids or ctx.employee_office_ids
+    elif not ctx.organization_wide_reports:
+        allowed = ctx.report_office_ids
         office_stmt = office_stmt.where(Office.id.in_(allowed) if allowed else literal(False))
     office_count = int((await db.scalar(office_stmt)) or 0)
 
@@ -1330,8 +1366,8 @@ async def dashboard_payload(
         offices_stmt = offices_stmt.where(Office.organization_id.in_(selected_org_ids))
     if office_id:
         offices_stmt = offices_stmt.where(Office.id == office_id)
-    elif OFFICE_ADMIN in ctx.roles and not ctx.is_super_admin:
-        allowed = ctx.office_ids or ctx.employee_office_ids
+    elif not ctx.organization_wide_reports:
+        allowed = ctx.report_office_ids
         offices_stmt = offices_stmt.where(Office.id.in_(allowed) if allowed else literal(False))
     offices = (await db.execute(offices_stmt.order_by(Office.name))).all()
     for o in offices:
@@ -1737,6 +1773,12 @@ async def global_approval_history(
 
 
 def _metric_columns():
+    from app.phase6.overtime_evidence import overlap_exists
+
+    # Keep conflicting records as evidence, out of totals until reconciliation.
+    conflict = overlap_exists()
+    effective_work = case((conflict, 0), else_=AttendanceRecord.actual_work_minutes)
+    effective_overtime = case((conflict, 0), else_=AttendanceRecord.overtime_minutes)
     return [
         func.count().label("total"),
         func.coalesce(func.sum(case((AttendanceRecord.attendance_status == "present", 1), else_=0)), 0).label("present"),
@@ -1745,9 +1787,9 @@ def _metric_columns():
         func.coalesce(func.sum(case((AttendanceRecord.attendance_status == "rejected", 1), else_=0)), 0).label("rejected"),
         func.coalesce(func.sum(case((AttendanceRecord.approval_status == "approved", 1), else_=0)), 0).label("approved"),
         func.coalesce(func.sum(case((AttendanceRecord.early_departure_minutes > 0, 1), else_=0)), 0).label("early_departures"),
-        func.coalesce(func.sum(case((AttendanceRecord.overtime_minutes > 0, 1), else_=0)), 0).label("overtime_entries"),
-        func.coalesce(func.sum(AttendanceRecord.actual_work_minutes), 0).label("work_minutes"),
-        func.coalesce(func.sum(AttendanceRecord.overtime_minutes), 0).label("overtime_minutes"),
+        func.coalesce(func.sum(case((effective_overtime > 0, 1), else_=0)), 0).label("overtime_entries"),
+        func.coalesce(func.sum(effective_work), 0).label("work_minutes"),
+        func.coalesce(func.sum(effective_overtime), 0).label("overtime_minutes"),
         func.coalesce(func.sum(AttendanceRecord.late_minutes), 0).label("late_minutes_total"),
     ]
 
@@ -1846,7 +1888,7 @@ async def report_payload(
         raise ForbiddenError("Cross-organization access is not allowed")
     if office_id and not ctx.is_client_viewer:
         office = await db.get(Office, office_id)
-        if office is None or office.deleted_at is not None or not ctx.can_access_office(
+        if office is None or office.deleted_at is not None or not ctx.can_read_report_office(
             office.organization_id, office_id
         ):
             raise ForbiddenError("Office is outside your scope")
@@ -1866,10 +1908,8 @@ async def report_payload(
             raise ForbiddenError("Employee is outside your scope")
 
     office_ids = {office_id} if office_id else None
-    if not ctx.is_super_admin and not ctx.roles & {HR_ADMIN, AUDITOR} and ctx.roles & {
-        OFFICE_ADMIN, BUJP_ADMIN, SQUAD_LEADER, KORLAP,
-    }:
-        allowed = ctx.office_ids or ctx.employee_office_ids
+    if not ctx.organization_wide_reports and not ctx.is_client_viewer:
+        allowed = ctx.report_office_ids
         office_ids = allowed if office_ids is None else office_ids & allowed
 
     if selected_sites is not None:
@@ -1878,7 +1918,7 @@ async def report_payload(
     if selected_people is not None:
         record_scope = and_(record_scope, AttendanceRecord.employee_id.in_(selected_people))
     if ctx.is_client_viewer:
-        from app.client_portal.service import _client_contract_scope
+        from app.client_portal.service import _client_contract_scope, ambiguous_duty
         today = local_today()
         company, scope = await _client_contract_scope(db, ctx, today=today)
         if office_id and office_id not in scope:
@@ -1892,6 +1932,7 @@ async def report_payload(
                 ClientServiceContract.organization_id == RosterAssignment.organization_id,
             ),
         ).where(
+            ~ambiguous_duty(company.id),
             RosterAssignment.attendance_record_id == AttendanceRecord.id,
             RosterAssignment.status.in_(("assigned", "checked_in", "checked_out", "completed")),
             or_(*(and_(RosterAssignment.office_id == office, RosterAssignment.service_line.in_(lines))
@@ -2040,7 +2081,7 @@ async def report_payload(
         locations = locations.where(Office.id.in_(office_ids))
     assignments = [] if include_detail and report_permissions(ctx)["reports.personal_detail"] else None
     coverage, _, _, _ = await roster_coverage(
-        db, expected_employee_stmt, set((await db.scalars(locations)).all()),
+        db, expected_employee_stmt, locations.correlate(None),
         date_from, date_to, local_now(), None, include_calendar=True, detail_rows=assignments,
     )
     summary["on_leave"] = sum(day["on_leave"] for day in coverage.values())
@@ -2055,7 +2096,7 @@ async def report_payload(
     if assignments is not None:
         from app.phase6.report_detail import personal_views
         detail = await personal_views(db, stmt, assignments, date_from, date_to,
-                                      bool(attendance_status or approval_status))
+                                      bool(attendance_status or approval_status), ctx=ctx)
         if not report_permissions(ctx)["reports.payroll"]:
             for entry in detail["entries"]:
                 entry.pop("payroll", None)
@@ -2152,7 +2193,7 @@ async def schedule_policy_overview_payload(
 
     # Shifts
     if org_ids:
-        shift_rows = (await db.scalars(select(Shift).where(Shift.organization_id.in_(org_ids)))).all()
+        shift_rows = (await db.scalars(select(Shift).where(Shift.organization_id.in_(org_ids), Shift.office_id.is_not(None)))).all()
         for sh in shift_rows:
             c = counts_by_org.get(sh.organization_id)
             if not c:
@@ -2290,7 +2331,7 @@ async def governance_report_payload(
     account_stmt = select(
         func.count(User.id).label("total"),
         func.coalesce(func.sum(case((User.is_active.is_(True), 1), else_=0)), 0).label("active"),
-    )
+    ).where(User.deleted_at.is_(None))
     if organization_id:
         account_stmt = account_stmt.where(User.organization_id == organization_id)
     account_stats = (await db.execute(account_stmt)).mappings().one()
@@ -2510,7 +2551,7 @@ async def list_users(
     employee_match = select(Employee.id).where(
         Employee.user_id == User.id, Employee.organization_id == User.organization_id, Employee.deleted_at.is_(None),
     )
-    stmt = select(User, active_device.label("device_bound")).order_by(User.created_at.desc(), User.id)
+    stmt = select(User, active_device.label("device_bound")).where(User.deleted_at.is_(None)).order_by(User.created_at.desc(), User.id)
     if device_bound is not None:
         stmt = stmt.where(active_device if device_bound else ~active_device)
     for requested_office in {office_id, work_office_id} - {None}:
@@ -2876,6 +2917,17 @@ async def create_rotation_assignment(
     )
     if overlap:
         raise ConflictError("Employee already has an overlapping rotation assignment")
+    templates = list(await db.scalars(select(Shift).join(
+        ShiftRotationItem, ShiftRotationItem.shift_id == Shift.id
+    ).where(ShiftRotationItem.rotation_id == rotation_id).with_for_update(read=True)))
+    sites = set(await db.scalars(select(EmployeeOffice.office_id).where(
+        EmployeeOffice.employee_id == employee.id, EmployeeOffice.organization_id == employee.organization_id
+    )))
+    if (len({s.office_id for s in templates}) != 1 or any(
+        s.organization_id != employee.organization_id or s.status != "active" or s.office_id not in sites
+        or not ctx.can_manage_office(employee.organization_id, s.office_id) for s in templates
+    )):
+        raise ValidationError("Rotasi harus memakai template aktif dari satu lokasi penempatan")
     item = ShiftRotationAssignment(
         organization_id=rotation.organization_id,
         rotation_id=rotation_id,
@@ -2974,7 +3026,12 @@ async def _validate_admin_role_grants(
             raise ValidationError(f"Unknown role: {grant.name}")
         if grant.name == SUPER_ADMIN and not ctx.is_super_admin:
             raise ForbiddenError("Only super_admin can grant super_admin")
-        org_id = grant.organization_id or target_org
+        if grant.name == SUPER_ADMIN:
+            if grant.office_id or grant.organization_id not in (None, target_org):
+                raise ValidationError("Super Admin berlaku global tanpa batasan lokasi.")
+            org_id = None
+        else:
+            org_id = grant.organization_id or target_org
         if not ctx.is_super_admin and not ctx.can_manage_organization(org_id):
             raise ForbiddenError("Organization management permission required for role grant")
         office_id = grant.office_id
@@ -2997,23 +3054,30 @@ async def create_user_account(
         raise ForbiddenError("User management access required")
     ctx.assert_read_only()
     target_org = await _resolve_admin_org(ctx, payload.organization_id)
+    if not await db.scalar(select(Organization.id).where(
+        Organization.id == target_org, Organization.deleted_at.is_(None), Organization.status == "active"
+    )):
+        raise ValidationError("Pilih perusahaan aktif.")
     email = str(payload.email).lower().strip()
-    if await db.scalar(select(User.id).where(User.email == email)):
+    if await db.scalar(select(User.id).where(func.lower(User.email) == email)):
         raise ConflictError("Email already registered")
     for grant in payload.roles:
         validate_role_scope(grant.name, grant.office_id)
     validated_roles = await _validate_admin_role_grants(db, ctx, target_org, payload.roles)
     employee = None
     if payload.employee_id:
-        employee = await db.get(Employee, payload.employee_id)
+        employee = await db.get(Employee, payload.employee_id, with_for_update=True, populate_existing=True)
         if (
             not employee
             or employee.deleted_at
             or employee.organization_id != target_org
         ):
             raise ValidationError("Employee must belong to the selected organization")
+        await employee_account_service.require_eligible_profile(db, employee)
+        await employee_account_service.check_creation_grants(db, employee, validated_roles)
         if employee.user_id:
             raise ConflictError("Employee already linked to a user account")
+    await creation_review(db, ctx, target_org, payload, validated_roles)
     user = User(
         organization_id=target_org,
         email=email,
@@ -3054,41 +3118,54 @@ async def create_user_account(
     }
 
 
+async def change_admin_email(db, ctx, user_id, email, request):
+    if not ctx.is_super_admin or user_id == ctx.user.id:
+        raise ForbiddenError("Perubahan email harus dilakukan oleh Super Admin lain.")
+    user = await db.get(User, user_id, with_for_update=True)
+    if not user or user.deleted_at or not await protect_super_admin(db, ctx, user):
+        raise NotFoundError("Super Admin tidak ditemukan.")
+    if user.email == email:
+        return
+    if await db.scalar(select(User.id).where(func.lower(User.email) == email, User.id != user_id)):
+        raise ConflictError("Email sudah digunakan.")
+    previous = user.email
+    await account_review(db, ctx, user, "Ubah email", [user.email, email])
+    user.email = email
+    user.token_version += 1
+    try:
+        await db.flush()
+    except IntegrityError as exc:
+        raise ConflictError("Email sudah digunakan.") from exc
+    await db.execute(update(RefreshToken).where(
+        RefreshToken.user_id == user.id, RefreshToken.revoked_at.is_(None)
+    ).values(revoked_at=datetime.now(timezone.utc)))
+    await log_audit(db, ctx, action="account.email_changed", resource_type="user_account",
+                    resource_id=user.id, organization_id=user.organization_id,
+                    before={"email": previous}, after={"email": email}, request=request)
+
+
 async def update_user_status(
     db: AsyncSession, ctx: TenantContext, user_id: UUID, is_active: bool, request: Any = None
 ) -> dict[str, Any]:
     if not {SUPER_ADMIN, HR_ADMIN} & ctx.roles:
         raise ForbiddenError("User management access required")
     ctx.assert_read_only()
-    user = await db.get(User, user_id)
-    if not user:
+    user = await db.get(User, user_id, with_for_update=True)
+    if not user or user.deleted_at:
         raise NotFoundError("User not found")
     if str(user.id) == str(ctx.user.id) and not is_active:
         raise ValidationError("You cannot deactivate your own account")
     if not ctx.is_super_admin and not ctx.can_manage_organization(user.organization_id):
         raise ForbiddenError("Cross-organization access is not allowed")
-    if not is_active:
-        target_roles = set(
-            (await db.execute(
-                select(Role.name)
-                .join(UserRole, UserRole.role_id == Role.id)
-                .where(UserRole.user_id == user.id)
-            )).scalars().all()
+    await protect_super_admin(db, ctx, user, removing_access=not is_active)
+    if is_active:
+        linked = await db.scalars(
+            select(Employee).where(Employee.user_id == user.id).execution_options(populate_existing=True)
         )
-        if SUPER_ADMIN in target_roles:
-            active_super_admin_count = int(
-                await db.scalar(
-                    select(func.count(func.distinct(User.id)))
-                    .select_from(User)
-                    .join(UserRole, UserRole.user_id == User.id)
-                    .join(Role, Role.id == UserRole.role_id)
-                    .where(User.is_active.is_(True), Role.name == SUPER_ADMIN)
-                )
-                or 0
-            )
-            if active_super_admin_count <= 1:
-                raise ValidationError("The active super_admin account cannot be deactivated")
+        for employee in linked:
+            await employee_account_service.require_eligible_profile(db, employee)
     before = {"is_active": user.is_active}
+    await account_review(db, ctx, user, "Status akun", [user.is_active, is_active])
     user.is_active = is_active
     if not is_active:
         user.token_version += 1
@@ -3119,7 +3196,7 @@ async def replace_user_roles(
         raise ValidationError("At least one role grant is required")
 
     user = await db.get(User, user_id, with_for_update=True)
-    if not user:
+    if not user or user.deleted_at:
         raise NotFoundError("User not found")
     if str(user.id) == str(ctx.user.id):
         raise ValidationError("You cannot change role grants on your own signed-in account")
@@ -3146,26 +3223,19 @@ async def replace_user_roles(
             validate_role_scope(role.name, office_id)
             if office_id and (await db.get(Office, office_id)).status != "active":
                 raise ValidationError("Pilih lokasi pemberian peran yang aktif.")
+    employee = await db.scalar(select(Employee).where(Employee.user_id == user.id, Employee.organization_id == user.organization_id))
+    if employee:
+        await employee_account_service.check_creation_grants(db, employee, validated)
     new_role_names = {role.name for role, _, _ in validated}
     if SUPER_ADMIN in existing_roles and SUPER_ADMIN not in new_role_names:
-        active_super_admin_count = int(
-            await db.scalar(
-                select(func.count(User.id))
-                .select_from(User)
-                .join(UserRole, UserRole.user_id == User.id)
-                .join(Role, Role.id == UserRole.role_id)
-                .where(User.is_active.is_(True), Role.name == SUPER_ADMIN)
-            )
-            or 0
-        )
-        if active_super_admin_count <= 1:
-            raise ValidationError("The active super_admin account cannot lose its last Super Admin role")
+        await protect_super_admin(db, ctx, user, removing_access=True)
 
     before = [
         {"name": name, "organization_id": str(grant.organization_id) if grant.organization_id else None,
          "office_id": str(grant.office_id) if grant.office_id else None}
         for grant, name in existing
     ]
+    await role_review(db, ctx, user, validated, reason)
     for grant, _ in existing:
         await db.delete(grant)
     await db.flush()
@@ -3177,6 +3247,7 @@ async def replace_user_roles(
             office_id=office_id,
         ))
     await db.flush()
+    await employee_account_service.invalidate(db, user)
     await log_audit(
         db,
         ctx,
@@ -3215,8 +3286,8 @@ async def delete_user_account(db: AsyncSession, ctx: TenantContext, user_id: UUI
     if not {SUPER_ADMIN, HR_ADMIN} & ctx.roles:
         raise ForbiddenError("User management access required")
     ctx.assert_read_only()
-    user = await db.get(User, user_id)
-    if not user:
+    user = await db.get(User, user_id, with_for_update=True)
+    if not user or user.deleted_at:
         raise NotFoundError("User not found")
     if str(user.id) == str(ctx.user.id):
         raise ValidationError("You cannot delete your own account")
@@ -3224,21 +3295,8 @@ async def delete_user_account(db: AsyncSession, ctx: TenantContext, user_id: UUI
         raise ForbiddenError("Cross-organization access is not allowed")
     # prevent deleting super_admin unless super_admin
     target_roles = {r for r in (await db.execute(select(Role.name).join(UserRole, UserRole.role_id==Role.id).where(UserRole.user_id==user.id))).scalars().all()}
-    if SUPER_ADMIN in target_roles and not ctx.is_super_admin:
-        raise ForbiddenError("Only super_admin can delete a super_admin account")
-    if SUPER_ADMIN in target_roles:
-        active_super_admin_count = int(
-            await db.scalar(
-                select(func.count(func.distinct(User.id)))
-                .select_from(User)
-                .join(UserRole, UserRole.user_id == User.id)
-                .join(Role, Role.id == UserRole.role_id)
-                .where(User.is_active.is_(True), Role.name == SUPER_ADMIN)
-            )
-            or 0
-        )
-        if active_super_admin_count <= 1:
-            raise ValidationError("The last active super_admin account cannot be deleted")
+    retiring_admin = await protect_super_admin(db, ctx, user, removing_access=True)
+    await account_review(db, ctx, user, "Hapus akun", user.is_active)
     # detach employees
     await db.execute(update(Employee).where(Employee.user_id == user.id).values(user_id=None))
     await db.execute(update(RefreshToken).where(RefreshToken.user_id == user.id, RefreshToken.revoked_at.is_(None)).values(revoked_at=datetime.now(timezone.utc)))
@@ -3246,7 +3304,15 @@ async def delete_user_account(db: AsyncSession, ctx: TenantContext, user_id: UUI
         await db.delete(ur)
     await log_audit(db, ctx, action="admin.user_deleted", resource_type="user", resource_id=user.id,
                     organization_id=user.organization_id, before={"email": user.email, "full_name": user.full_name, "roles": sorted(target_roles)}, request=request)
-    await db.delete(user)
+    if retiring_admin:
+        # Historic audit records and sessions reference this identity.
+        user.deleted_at = datetime.now(timezone.utc)
+        user.is_active = False
+        user.token_version += 1
+        user.email = f"deleted-{user.id}@deleted.invalid"
+        user.password_hash = "!"
+    else:
+        await db.delete(user)
     await db.flush()
 
 
@@ -3254,11 +3320,13 @@ async def reset_user_password(db: AsyncSession, ctx: TenantContext, user_id: UUI
     if not {SUPER_ADMIN, HR_ADMIN} & ctx.roles:
         raise ForbiddenError("User management access required")
     ctx.assert_read_only()
-    user = await db.get(User, user_id)
-    if not user:
+    user = await db.get(User, user_id, with_for_update=True)
+    if not user or user.deleted_at:
         raise NotFoundError("User not found")
     if not ctx.is_super_admin and not ctx.can_manage_organization(user.organization_id):
         raise ForbiddenError("Cross-organization access is not allowed")
+    await protect_super_admin(db, ctx, user)
+    await account_review(db, ctx, user, "Reset kata sandi", new_password)
     user.password_hash = hash_password(new_password)
     user.token_version += 1
     await db.execute(update(RefreshToken).where(RefreshToken.user_id == user.id, RefreshToken.revoked_at.is_(None)).values(revoked_at=datetime.now(timezone.utc)))
@@ -3283,7 +3351,8 @@ async def user_role_history(db, ctx, user_id, *, page, page_size):
         AuditLog.organization_id == user.organization_id,
         AuditLog.resource_type.in_(("user", "user_account")),
         AuditLog.action.in_(("admin.user_roles_changed", "admin.user_created", "account.created",
-                             "account.roles_changed", "account.role_added", "account.role_removed")),
+                             "account.roles_changed", "account.role_added", "account.role_removed",
+                             "employee.site_access_removed", "employee.access_cleared")),
     ).order_by(AuditLog.created_at.desc(), AuditLog.id)
     rows, total = await paginate(db, stmt, page, page_size)
     actors = dict((await db.execute(select(User.id, User.full_name).where(
@@ -3301,6 +3370,9 @@ async def user_role_history(db, ctx, user_id, *, page, page_size):
             elif isinstance(value, dict):
                 grant = {key: value.get(key) for key in ("organization_id", "office_id", "role_id")}
                 grant["name"] = value.get("name") or value.get("role")
+                if "organization" in value:
+                    grant["organization_id"] = value["organization"]
+                    grant["office_id"] = value.get("office")
                 for key, target in (("organization_id", organizations), ("office_id", offices), ("role_id", roles)):
                     if grant[key]:
                         target.add(str(grant[key]))

@@ -9,8 +9,10 @@ const { get, post } = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn() }));
 vi.mock("@/lib/api/client", () => ({ api: { get, post } }));
 
 it("shows announcement statistics and resets the notification scope when the audience changes", async () => {
-  get.mockImplementation(async (path: string) => path.includes("offices")
-    ? { total: 1, items: [{ id: "site", name: "Gedung A" }] }
+  get.mockImplementation(async (path: string, options) => path.includes("offices")
+    ? { total: 101, pages: 2, items: options.params.page === 2
+      ? [{ id: "site", name: "Gedung A" }]
+      : Array.from({ length: 100 }, (_, i) => ({ id: String(i), name: "Lokasi " + i })) }
     : [{
       id: "announcement", title: "Briefing sore", body: "Berkumpul di lobi.", office_id: "site",
       created_at: "2026-12-15T05:00:00Z", expires_at: null,

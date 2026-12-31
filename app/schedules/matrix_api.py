@@ -4,6 +4,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Query, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.schemas.common import ServiceLine
 from app.core.database import get_db
 from app.permissions.context import TenantContext
 from app.permissions.dependencies import get_tenant_context
@@ -34,8 +35,9 @@ async def list_scheduling_offices(
 async def get_shift_matrix(
     office_id: UUID,
     week_start: date,
+    destination_id: UUID | None = None,
     search: str | None = Query(default=None, max_length=120),
-    service_line: str | None = Query(default=None, pattern="^(security|cleaning|manpower)$"),
+    service_line: ServiceLine | None = Query(default=None),
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=20, ge=1, le=100),
     ctx: TenantContext = Depends(get_tenant_context),
@@ -45,6 +47,7 @@ async def get_shift_matrix(
         db, ctx,
         office_id=office_id,
         week_start=week_start,
+        destination_id=destination_id,
         search=search,
         service_line=service_line,
         page=page,

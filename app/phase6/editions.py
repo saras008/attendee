@@ -13,9 +13,8 @@ from sqlalchemy.orm import undefer
 from app.core.database import get_db
 from app.core.exceptions import ConflictError, ForbiddenError, ValidationError
 from app.models.entities import (
-    AttendanceCorrectionRequest as Correction, AttendanceRecord as A, BkoAssignment as B,
     ClientCompany, ClientServiceContract as Contract, Office, Organization,
-    ReportEdition as Edition, ReportOvertimeRequest as OT, RosterAssignment as R,
+    ReportEdition as Edition,
 )
 from app.permissions.context import AUDITOR, TenantContext
 from app.permissions.dependencies import get_tenant_context
@@ -51,7 +50,7 @@ async def location(db, ctx, office_id, *, payroll=False, lock=False, export=Fals
         raise ForbiddenError("Akses dokumen tidak diizinkan")
     stmt = select(Office).where(Office.id == office_id)
     office = await db.scalar(stmt.with_for_update() if lock else stmt)
-    if not office or office.deleted_at or not ctx.can_access_office(office.organization_id, office.id):
+    if not office or office.deleted_at or not ctx.can_read_report_office(office.organization_id, office.id):
         raise ForbiddenError("Lokasi di luar cakupan")
     return office
 
@@ -68,7 +67,8 @@ def number(doc):
 def view(doc, ctx):
     actions = [action for action, (_, roles) in STEPS.get(doc.state, {}).items()
                if ctx.roles & roles and not ctx.is_auditor]
-    if doc.state == "reviewed" and doc.history[-1]["user"] == str(ctx.user.id):
+    if doc.state == "reviewed" and (doc.history[-1]["user"] == str(ctx.user.id)
+            or next((h["user"] for h in reversed(doc.history) if h["action"] == "submit"), None) == str(ctx.user.id)):
         actions = [a for a in actions if a != "approve"]
     return dict(id=doc.id, number=number(doc), state=doc.state, revision=doc.revision,
                 start=doc.start, end=doc.end, payroll=doc.payroll, history=doc.history,
@@ -76,52 +76,22 @@ def view(doc, ctx):
                 export=bool(doc.state != "cancelled" and ctx.roles & (SITE | {AUDITOR}) and report_modes.report_permissions(ctx)["reports.export"]))
 
 
-def _period_records(office, start, end):
-    return (A.office_id == office.id, A.organization_id == office.organization_id,
-            A.attendance_date.between(start, end), A.attendance_status.notin_(("rejected", "cancelled")))
-
-
-def _period_duties(office, start, end):
-    active = ("assigned", "checked_in", "checked_out", "completed", "missed")
-    return (R.office_id == office.id, R.organization_id == office.organization_id,
-            R.duty_date.between(start, end), R.status.in_(active))
-
-
-async def _collect_blockers(db, office, start, end, payload, entries, payroll):
-    blockers = []
-    records = _period_records(office, start, end)
-    if await db.scalar(select(A.id).where(*records, A.actual_check_in.is_not(None), A.actual_check_out.is_(None))):
-        blockers.append("Absen pulang belum lengkap")
-    if await db.scalar(select(A.id).where(*records, or_(A.assignment_review_required,
-            A.attendance_status == "pending_review", A.approval_status == "pending"))):
-        blockers.append("Absensi atau penugasan perlu ditinjau")
-    if await db.scalar(select(Correction.id).join(A, A.id == Correction.attendance_record_id)
-                       .where(*records, Correction.approval_status == "pending")):
-        blockers.append("Koreksi belum diputuskan")
-    if (not payload["summary"]["expected"] and not payload["summary"]["on_leave"]) or any(
-        e["code"] in ("H", "T", "K") and (not e["start"] or not e["end"]) for e in entries
-    ):
-        blockers.append("Dasar jadwal belum jelas")
-    if any(e["code"] in ("M", "B") for e in entries):
-        blockers.append("Masih ada penugasan yang belum dapat dinilai")
-    duties = _period_duties(office, start, end)
-    active = ("assigned", "checked_in", "checked_out", "completed", "missed")
-    other = R.__table__.alias()
-    if await db.scalar(select(R.id).join(other, (other.c.employee_id == R.employee_id)
-            & (other.c.organization_id == R.organization_id) & (other.c.id != R.id)
-            & other.c.status.in_(active) & (other.c.planned_start < R.planned_end)
-            & (other.c.planned_end > R.planned_start)).where(*duties)):
-        blockers.append("Jadwal personel tumpang tindih")
-    if payroll:
-        if await db.scalar(select(OT.record_id).join(A, A.id == OT.record_id).where(*records, OT.status == "pending")):
-            blockers.append("Lembur belum diputuskan")
-        if any(e.get("decision") == "approved" and e.get("payroll") is None for e in entries):
-            blockers.append("Lembur perlu diperiksa kembali")
-        if any(not (meta or {}).get("confirmed_at") for meta in await db.scalars(
-            select(B.metadata_json).join(R, R.bko_assignment_id == B.id)
-            .where(*duties, B.office_id == office.id, B.status != "cancelled"))):
-            blockers.append("BKO belum dikonfirmasi")
-    return blockers
+def report_issues(payload, entries, start):
+    issues = []
+    def add(message, entry=None, targets=("rekap","payroll")):
+        row = entry or {}
+        issues.append({"message":message,"targets":list(targets),
+                       "day":row.get("date") or start.isoformat(),"record_id":row.get("record_id")})
+    if not payload["summary"]["expected"] and not payload["summary"]["on_leave"]:
+        add("Dasar jadwal belum jelas")
+    for entry in entries:
+        if entry["code"] in ("H","T","K") and (not entry["start"] or not entry["end"]):
+            add("Dasar jadwal belum jelas",entry)
+        if entry["code"] in ("M","B"):
+            add("Masih ada penugasan yang belum dapat dinilai",entry)
+        if entry.get("decision")=="approved" and entry.get("payroll") is None:
+            add("Lembur perlu diperiksa kembali",entry,("payroll",))
+    return issues
 
 
 def _collect_warnings(payload):
@@ -150,17 +120,21 @@ async def collect(db, ctx, office, start, end, payroll):
     payload = jsonable_encoder(payload)
     payload.pop("generated_at")
     entries = payload["detail"]["entries"]
+    from app.phase6.reconciliation import differences
+    issues = await differences(db, office, start, end)
+    issues.extend(report_issues(payload, entries, start))
     if not payroll:
         for entry in entries:
             entry.pop("payroll", None)
-    blockers = await _collect_blockers(db, office, start, end, payload, entries, payroll)
+    target = "payroll" if payroll else "rekap"
+    blockers = sorted({issue["message"] for issue in issues if target in issue["targets"]})
     warnings = _collect_warnings(payload)
     clients = await _active_client_services(db, office, start, end)
     org = await db.get(Organization, office.organization_id)
     # Stabilize ordering when several workers have the same label.
     payload["detail"]["people"].sort(key=lambda p: p["id"])
     return dict(report=payload, organization=org.name, office=office.name,
-                clients=clients, warnings=warnings, blockers=blockers)
+                clients=clients, warnings=warnings, blockers=blockers, discrepancies=issues)
 
 
 @router.get("")
@@ -183,7 +157,18 @@ async def checks(doc_id: UUID, ctx: TenantContext = Depends(get_tenant_context),
     office = await location(db, ctx, doc.office_id, payroll=doc.payroll)
     data = doc.snapshot if doc.state in ("locked", "published", "archived") else await collect(
         db, ctx, office, doc.start, doc.end, doc.payroll)
-    return dict(blockers=data["blockers"], warnings=data["warnings"], summary=data["report"]["summary"])
+    allowed = {"rekap"}
+    if report_modes.report_permissions(ctx)["reports.payroll"]:
+        allowed.add("payroll")
+    if ctx.roles & SITE:
+        allowed.add("billing")
+    issues = []
+    for item in data.get("discrepancies", []):
+        targets = [t for t in item["targets"] if t in allowed]
+        if targets or not item["targets"]:
+            issues.append({**item,"targets":targets})
+    return dict(blockers=data["blockers"], warnings=data["warnings"], summary=data["report"]["summary"],
+                discrepancies=issues, historical_without_detail="discrepancies" not in data)
 
 
 async def save(db, ctx, office, doc, action, request):
@@ -239,7 +224,16 @@ async def transition(doc_id: UUID, payload: Change, request: Request,
             raise ConflictError(" · ".join(current["blockers"]))
         if action != "validate" and current != doc.snapshot:
             raise ConflictError("Data berubah. Kembalikan draf untuk validasi ulang.")
+        if action == "lock" and not doc.payroll:
+            from app.phase6.photos.scope import freeze
+            current["photo_rows"] = await freeze(db, office, doc.start, doc.end)
         doc.snapshot = current
+    from app.services.independent_review import require_review
+    if action == "reopen" or (doc.payroll and action in ("lock", "publish")):
+        await require_review(db, ctx, "Periode " + action, doc.id,
+                             [doc.history, doc.snapshot, payload.version, payload.note],
+                             f"{number(doc)} · {office.code} · versi {payload.version}",
+                             org=office.organization_id, global_only=action == "reopen")
     doc.state = STEPS[doc.state][action][0]
     doc.history = [*doc.history, event(ctx, action, payload.note)]
     if action == "return":

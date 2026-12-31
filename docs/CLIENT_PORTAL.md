@@ -1,15 +1,24 @@
 # Client Portal
 
-The client portal is read-only. Each client company is a separate record under
+> Untuk mode outsourcing, gunakan [spesifikasi Driver](driver-outsourcing.md) dan [ADR 0023](adr/0023-driver-outsourcing.md). Ketentuan kendaraan, perjalanan dan cadangan di bawah berlaku untuk mode lama.
+
+
+The shared overview is read-only. The Driver portal allows explicitly authorized client actions. Each client company is a separate record under
 the service provider organization, and its active service contracts define the
 locations and service lines visible to its client-viewer accounts.
 Client viewers do not receive the provider's internal position catalog; position
 titles and employee assignments remain in the provider administration portal.
 
-Supported service lines are `security`, `cleaning`, and `manpower`. A client can
-have one, two, or all three services, with different services assigned to
+Supported service lines are `security`, `cleaning`, `manpower` and `driver`. A client can
+have several services assigned to
 different offices. Contract start/end dates and status are enforced by the
 overview endpoint.
+
+## Driver
+
+`GET /api/v1/driver/portal` returns assigned drivers, vehicle plates, duty status and journey summaries for active contracts in scope. The response excludes passenger names, detailed location evidence, biometrics and payroll. Driver-only accounts open `/driver/portal` directly.
+
+HR assigns Viewer, PIC Operasional or PIC Utama on the existing customer membership. Both PIC roles may send orders through `POST /api/v1/driver/orders`. Only PIC Utama may confirm or return a claim through `POST /api/v1/driver/portal/overtime/{record_id}`. The server checks the submitted version and contract from the attendance record. See the [local release guide](driver-rilis-lokal.md).
 
 ## Provisioning
 

@@ -39,3 +39,11 @@ def test_log_audit_requires_organization_without_context():
                 resource_type="test",
             )
         )
+
+
+def test_redact_nested_credentials_and_private_content():
+    from app.services.audit_service import redact
+    result = redact({"safe": "kept", "items": [{"accessToken": "secret-text", "documentContent": "secret-text",
+                     "recovery_codes": ["secret-text"], "old-password": "secret-text",
+                     "faceEmbedding": "secret-text", "Authorization": "secret-text"}]})
+    assert result["safe"] == "kept" and "secret-text" not in str(result)

@@ -289,11 +289,38 @@ async def decide_run(db: AsyncSession, ctx: TenantContext, run_id: UUID, *, appr
         raise ForbiddenError("Read-only access")
     if not (ctx.is_super_admin or ctx.roles & APPROVE_ROLES):
         raise ForbiddenError("Billing approval permission required")
+    await db.refresh(run, with_for_update=True)
+    if run.generated_by == ctx.user.id:
+        raise ForbiddenError("Pembuat tagihan tidak dapat memutuskan tagihannya sendiri")
     if run.status != "pending_approval":
         raise ConflictError("Billing run is not pending approval")
     before = {"status": run.status}
     now = _now()
     if approve:
+        from app.phase6.reconciliation import differences
+        from app.services.independent_review import require_review
+
+        sites = select(Office).where(Office.organization_id == run.organization_id, Office.deleted_at.is_(None))
+        if run.office_id:
+            sites = sites.where(Office.id == run.office_id)
+        offices = list(await db.scalars(sites.order_by(Office.id).with_for_update()))
+        if not offices or any(not ctx.can_access_office(run.organization_id, office.id) for office in offices):
+            raise ForbiddenError("Lokasi penagihan tidak tersedia")
+        for office in offices:
+            issues = await differences(db, office, run.period_start, run.period_end)
+            blocked = sorted({i["message"] for i in issues if "billing" in i["targets"]})
+            if blocked:
+                raise ConflictError(" · ".join(blocked))
+        summary, rows, _ = await _compute_rows(
+            db, ctx, organization_id=run.organization_id, period_start=run.period_start,
+            period_end=run.period_end, office_id=run.office_id, service_line=run.service_line,
+        )
+        if summary != run.summary or rows != run.rows:
+            raise ConflictError("Data kehadiran berubah. Buat ulang draf tagihan.")
+        await require_review(db, ctx, "Finalisasi tagihan", run.id,
+                             [run.generated_by, run.updated_at, run.rows, run.summary, note],
+                             f"{run.period_start} – {run.period_end} · {len(run.rows)} baris",
+                             org=run.organization_id)
         run.status = "approved"
         run.approved_by = ctx.user.id
         run.approved_at = now

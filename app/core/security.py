@@ -31,6 +31,8 @@ def create_access_token(subject: str, token_version: int = 0, *,
         "exp": now + timedelta(minutes=settings.access_token_expire_minutes),
         "jti": secrets.token_urlsafe(16),
     }
+    if audience is None and family_id:
+        payload["sid"] = str(family_id)
     if audience is not None:
         if audience not in {"web", "mobile"} or not family_id or (audience == "mobile") != bool(binding_id):
             raise ValueError("Invalid session scope")

@@ -1,35 +1,61 @@
 from collections.abc import Iterator
-from datetime import date, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
 from fastapi import Request
 from sqlalchemy import Select, func, select
-from sqlalchemy.sql.selectable import Subquery
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.sql.selectable import Subquery
 
 from app.core.exceptions import ConflictError, ForbiddenError, NotFoundError, ValidationError
 from app.core.timezones import local_zone
 from app.models.entities import (
-    AttendanceRecord, CleaningArea, CleaningAreaAssignment, Employee, EmployeeDailyShift, EmployeeOffice, LeaveAbsence, Office,
-    Position, RosterAssignment, RosterPost, Shift, ShiftExceptionRequest, ShiftScheduleWeek,
+    AttendanceRecord,
+    CleaningArea,
+    CleaningAreaAssignment,
+    Employee,
+    EmployeeDailyShift,
+    EmployeeOffice,
+    LeaveAbsence,
+    LeaveRequest,
+    Office,
+    Position,
+    RosterAssignment,
+    RosterPost,
+    Shift,
+    ShiftExceptionRequest,
+    ShiftScheduleWeek,
 )
 from app.permissions.context import HR_ADMIN, OFFICE_ADMIN, SQUAD_LEADER, SUPERVISOR, TenantContext
 from app.repositories import base, tenant
 from app.repositories.employees import build_employee_query
 from app.schedules.matrix_schemas import (
-    ShiftMatrixCellResponse, ShiftMatrixCellUpdate, ShiftMatrixGenerateRequest, ShiftMatrixGenerateResponse,
-    ShiftMatrixKpi, ShiftMatrixPublishRequest, ShiftMatrixPublishResponse, ShiftMatrixResponse, ShiftMatrixRow,
-    ShiftMatrixShift, SchedulingPolicy,
+    MatrixCoverage,
+    SchedulingPolicy,
+    ShiftMatrixCellResponse,
+    ShiftMatrixCellUpdate,
+    ShiftMatrixGenerateRequest,
+    ShiftMatrixGenerateResponse,
+    ShiftMatrixKpi,
+    ShiftMatrixPublishRequest,
+    ShiftMatrixPublishResponse,
+    ShiftMatrixResponse,
+    ShiftMatrixRow,
+    ShiftMatrixShift,
 )
+from app.schedules.services.duty_constraints import load_constraints
 from app.services.audit_service import log_audit
 
 INSERT_CHUNK_SIZE = 1000
 
 
 def _require_monday(week_start: date) -> None:
+    # Adjacent duties and their overnight ends must fit in the calendar.
+    if not date.min + timedelta(days=7) <= week_start <= date.max - timedelta(days=14):
+        raise ValidationError("Minggu di luar rentang kalender.")
     if week_start.weekday() != 0:
         raise ValidationError("week_start must be a Monday")
 
@@ -106,10 +132,10 @@ async def _office_in_scope(db: AsyncSession, ctx: TenantContext, office_id: UUID
     raise ForbiddenError("Akses penjadwalan lokasi tidak tersedia")
 
 
-async def _active_shifts(db: AsyncSession, organization_id: UUID) -> list[Shift]:
+async def _active_shifts(db: AsyncSession, office: Office) -> list[Shift]:
     result = await db.scalars(
         select(Shift)
-        .where(Shift.organization_id == organization_id, Shift.status == "active")
+        .where(Shift.organization_id == office.organization_id, Shift.office_id == office.id, Shift.status == "active")
         .order_by(Shift.start_time.asc(), Shift.name.asc())
     )
     return list(result.all())
@@ -146,41 +172,85 @@ def _week_query(office: Office, week_start: date) -> Select:
     )
 
 
-async def _lock_week(db: AsyncSession, office: Office, week_start: date) -> ShiftScheduleWeek:
-    await db.execute(pg_insert(ShiftScheduleWeek).values(
+async def _lock_week(db: AsyncSession, office: Office, week_start: date, *, expected=None) -> ShiftScheduleWeek:
+    created = await db.scalar(pg_insert(ShiftScheduleWeek).values(
         organization_id=office.organization_id, office_id=office.id, week_start=week_start,
         status="draft",
     ).on_conflict_do_nothing(
         index_elements=["organization_id", "office_id", "week_start"],
-    ))
-    return (await db.scalars(_week_query(office, week_start).with_for_update())).one()
+    ).returning(ShiftScheduleWeek.id))
+    query = _week_query(office, week_start).with_for_update().execution_options(populate_existing=True)
+    week = (await db.scalars(query)).one()
+    _expect_version(expected, None if created else week)
+    return week
+
+
+def _expect_version(payload, week):
+    if (payload and "expected_updated_at" in payload.model_fields_set
+            and payload.expected_updated_at != (week.updated_at if week else None)):
+        raise ConflictError("Draf berubah. Muat ulang sebelum menyimpan.")
+
+
+Cell = tuple[UUID, ...] | None  # Empty tuple is OFF. None removes the cell.
+Cells = dict[tuple[UUID, date], Cell]
 
 
 async def _saved_cells(
-    db: AsyncSession, scope: Subquery, start: date, end: date
-) -> dict[tuple[UUID, date], UUID | None]:
-    cells = await db.scalars(select(EmployeeDailyShift).where(
+    db: AsyncSession, office: Office, scope: Subquery, start: date, end: date, *, check_transfer=False
+) -> Cells:
+    query = select(EmployeeDailyShift).where(
+        EmployeeDailyShift.organization_id == office.organization_id,
         EmployeeDailyShift.employee_id.in_(select(scope.c.id)),
         EmployeeDailyShift.work_date.between(start, end),
-    ))
-    return {(cell.employee_id, cell.work_date): cell.shift_id for cell in cells}
+    )
+    # Copy needs the previous ID solely to detect transfers and require reselection.
+    if not check_transfer:
+        query = query.where(EmployeeDailyShift.shift_id.is_(None) | EmployeeDailyShift.shift_id.in_(
+            select(Shift.id).where(Shift.office_id == office.id, Shift.organization_id == office.organization_id)
+        ))
+    rows = list(await db.scalars(query))
+    cells = {
+        (row.employee_id, row.work_date): (
+            (row.shift_id, *(UUID(extra) for extra in row.additional_shift_ids)) if row.shift_id else ()
+        )
+        for row in rows
+    }
+    if not check_transfer:
+        extras = {value for ids in cells.values() for value in ids[1:]}
+        if extras:
+            allowed = set(await db.scalars(select(Shift.id).where(
+                Shift.organization_id == office.organization_id, Shift.office_id == office.id,
+                Shift.id.in_(extras),
+            )))
+            if extras != allowed:
+                raise ConflictError("Template tambahan tidak sesuai lokasi.")
+    return cells
 
 
-async def _leave_days(
-    db: AsyncSession, scope: Subquery, start: date, end: date
-) -> set[tuple[UUID, date]]:
-    absences = await db.scalars(select(LeaveAbsence).where(
-        LeaveAbsence.employee_id.in_(select(scope.c.id)),
-        LeaveAbsence.status == "approved",
-        LeaveAbsence.start_date <= end,
-        LeaveAbsence.end_date >= start,
+async def _leave_types(db: AsyncSession, scope: Subquery, start: date, end: date):
+    rows = await db.execute(select(
+        LeaveAbsence, func.coalesce(LeaveRequest.leave_type, LeaveAbsence.leave_type),
+    ).join(Employee, (Employee.id == LeaveAbsence.employee_id)
+           & (Employee.organization_id == LeaveAbsence.organization_id))
+    .outerjoin(LeaveRequest, (LeaveRequest.leave_absence_id == LeaveAbsence.id)
+               & (LeaveRequest.employee_id == LeaveAbsence.employee_id)
+               & (LeaveRequest.organization_id == LeaveAbsence.organization_id)
+               & (LeaveRequest.status == "approved"))
+    .where(
+        LeaveAbsence.employee_id.in_(select(scope.c.id)), LeaveAbsence.status == "approved",
+        LeaveAbsence.start_date <= end, LeaveAbsence.end_date >= start,
     ))
     return {
-        (absence.employee_id, first + timedelta(days=offset))
-        for absence in absences
+        (absence.employee_id, first + timedelta(days=offset)):
+            kind if kind in {"annual", "permission", "sick"} else "approved_leave"
+        for absence, kind in rows
         for first in [max(start, absence.start_date)]
         for offset in range((min(end, absence.end_date) - first).days + 1)
     }
+
+
+async def _leave_days(db: AsyncSession, scope: Subquery, start: date, end: date):
+    return set(await _leave_types(db, scope, start, end))
 
 
 def _window(day: date, shift: Shift, tz: ZoneInfo) -> tuple[datetime, datetime]:
@@ -191,11 +261,39 @@ def _window(day: date, shift: Shift, tz: ZoneInfo) -> tuple[datetime, datetime]:
     return start, end
 
 
-def _draft_cells(week: ShiftScheduleWeek | None) -> dict[tuple[UUID, date], UUID | None]:
+def _validate_windows(cells: Cells, shifts_by_id: dict[UUID, Shift], tz: ZoneInfo):
+    previous = {}
+    for (person, day), ids in sorted(cells.items()):
+        for shift_id in ids or ():
+            if shift_id not in shifts_by_id:
+                raise ValidationError("Template shift tidak tersedia di lokasi ini.")
+            start, end = _window(day, shifts_by_id[shift_id], tz)
+            if person in previous and previous[person] > start:
+                raise ValidationError("Penugasan bertumpuk. Periksa juga shift malam tanggal sebelumnya.")
+            previous[person] = end
+
+
+def _encode(ids: Cell):
+    if ids is None:
+        return "clear"
+    if len(ids) > 1:
+        return list(map(str, ids))
+    return str(ids[0]) if ids else None
+
+
+def _decode(value) -> Cell:
+    if value == "clear":
+        return None
+    if isinstance(value, list):
+        return tuple(UUID(item) for item in value)
+    return (UUID(value),) if value else ()
+
+
+def _draft_cells(week: ShiftScheduleWeek | None) -> Cells:
     if week is None:
         return {}
     return {
-        (UUID(employee_id), date.fromisoformat(day)): UUID(shift_id) if shift_id else None
+        (UUID(employee_id), date.fromisoformat(day)): _decode(shift_id)
         for employee_id, days in week.draft_cells.items()
         for day, shift_id in days.items()
     }
@@ -208,9 +306,71 @@ async def scheduling_destinations(db: AsyncSession, office: Office) -> list[dict
     areas = (await db.execute(select(CleaningArea.id, CleaningArea.name).where(
         CleaningArea.office_id == office.id, CleaningArea.status == "active",
     ).order_by(CleaningArea.name))).all()
-    return [dict(id=id_, name=name, service_line=line)
+    return [{"id": id_, "name": name, "service_line": line}
             for line, entries in (("security", posts), ("cleaning", areas))
             for id_, name in entries]
+
+
+async def _staffing(db, office, policy_targets, services, coverage_cells, coverage_leave,
+                     shift_by_id, options, week_start, *, publishing=False):
+    week_end = week_start + timedelta(days=6)
+    days = [week_start + timedelta(days=offset) for offset in range(7)]
+    tz = local_zone(office.timezone)
+    coverage, target_warnings = [], []
+    headcounts = {}
+    for (employee_id, day), ids in coverage_cells.items():
+        if (employee_id, day) in coverage_leave:
+            continue
+        for shift_id in ids or ():
+            key = (services[employee_id], day, shift_id, None)
+            headcounts.setdefault(key, set()).add(employee_id)
+    if any(target.destination_id for target in policy_targets):
+        roster = (await db.execute(select(RosterAssignment, CleaningAreaAssignment.cleaning_area_id)
+            .outerjoin(CleaningAreaAssignment,
+                (CleaningAreaAssignment.roster_assignment_id == RosterAssignment.id)
+                & (CleaningAreaAssignment.status == "active"))
+            .where(RosterAssignment.organization_id == office.organization_id,
+                   RosterAssignment.office_id == office.id, RosterAssignment.employee_id.in_(services),
+                   RosterAssignment.duty_date.between(week_start, week_end),
+                   RosterAssignment.status.not_in(("cancelled", "replaced", "missed"))))).all()
+        for duty, area_id in roster:
+            duty_key = (duty.employee_id, duty.duty_date)
+            ids = coverage_cells.get(duty_key) or ()
+            shift_id = duty.shift_id if duty.shift_id in ids else None
+            if not duty.shift_id:
+                for sid in ids:
+                    if sid in shift_by_id:
+                        first, last = _window(duty.duty_date, shift_by_id[sid], tz)
+                        if first <= duty.planned_start and duty.planned_end <= last:
+                            shift_id = sid
+                            break
+            destination = area_id if duty.service_line == "cleaning" else duty.post_id
+            if shift_id and destination and duty_key not in coverage_leave and duty.shift_id in (None, shift_id):
+                key = (duty.service_line, duty.duty_date, shift_id, destination)
+                headcounts.setdefault(key, set()).add(duty.employee_id)
+    destinations = {entry["id"]: entry["name"] for entry in options}
+    for target in policy_targets:
+        shift = shift_by_id.get(target.shift_id)
+        if shift is None or shift.status != "active":
+            if publishing:
+                raise ValidationError("Perbarui target dengan template aktif sebelum publikasi.")
+            continue
+        location = destinations.get(target.destination_id) if target.destination_id else target.service_line
+        if location is None:
+            if publishing:
+                raise ValidationError("Perbarui kebutuhan pos atau area yang tidak aktif.")
+            continue
+        for day in days:
+            count = len(headcounts.get((target.service_line, day, target.shift_id, target.destination_id), ()))
+            coverage.append(MatrixCoverage(
+                date=day, critical=target.critical, shift_id=target.shift_id, service_line=target.service_line,
+                destination_id=target.destination_id, destination_name=location if target.destination_id else None,
+                required=target.minimum_people, scheduled=count, shortage=max(0, target.minimum_people - count),
+            ))
+            if count < target.minimum_people:
+                target_warnings.append(f"{day:%d/%m} · {location} · {shift.name} · {count}/{target.minimum_people} petugas")
+
+    return coverage, target_warnings
 
 
 async def get_matrix(
@@ -221,16 +381,38 @@ async def get_matrix(
     week_start: date,
     search: str | None,
     service_line: str | None = None,
+    destination_id: UUID | None = None,
     page: int,
     page_size: int,
 ) -> ShiftMatrixResponse:
     _require_monday(week_start)
     office = await _office_in_scope(db, ctx, office_id)
     week_end = week_start + timedelta(days=6)
-    shifts = await _active_shifts(db, office.organization_id)
+    shifts = await _active_shifts(db, office)
     shift_by_id = {shift.id: shift for shift in shifts}
 
     employee_query = _employee_scope(ctx, office, search, service_line)
+    options = await scheduling_destinations(db, office)
+    if not _admin_scope(ctx):
+        lead = await db.get(Employee, ctx.employee_id)
+        options = [item for item in options if item["service_line"] == lead.service_line]
+    if destination_id:
+        selected = next((item for item in options if item["id"] == destination_id), None)
+        if selected is None:
+            raise NotFoundError("Pos atau area tidak tersedia.")
+        duties = select(RosterAssignment.employee_id).where(
+            RosterAssignment.office_id == office.id,
+            RosterAssignment.service_line == selected["service_line"],
+            RosterAssignment.duty_date.between(week_start, week_end),
+            RosterAssignment.status.not_in(("cancelled", "replaced", "missed")),
+        )
+        if selected["service_line"] == "security":
+            duties = duties.where(RosterAssignment.post_id == destination_id)
+        else:
+            duties = duties.join(
+                CleaningAreaAssignment, CleaningAreaAssignment.roster_assignment_id == RosterAssignment.id,
+            ).where(CleaningAreaAssignment.status == "active", CleaningAreaAssignment.cleaning_area_id == destination_id)
+        employee_query = employee_query.where(Employee.id.in_(duties))
     employees, total = await base.paginate(
         db, employee_query.order_by(Employee.full_name, Employee.employee_number, Employee.id), page, page_size
     )
@@ -238,43 +420,58 @@ async def get_matrix(
     scope_ids = set((await db.scalars(select(scope.c.id))).all())
     days = [week_start + timedelta(days=offset) for offset in range(7)]
     week = await db.scalar(_week_query(office, week_start))
-    published_cells = await _saved_cells(db, scope, week_start, week_end)
+    published_cells = await _saved_cells(db, office, scope, week_start, week_end)
     draft = {key: value for key, value in _draft_cells(week).items() if key[0] in scope_ids}
-    cells = published_cells | draft
+    cells = {key: ids for key, ids in (published_cells | draft).items() if ids is not None}
     all_scope = _employee_scope(ctx, office).subquery()
     actor_ids = set((await db.scalars(select(all_scope.c.id))).all())
     has_draft = any(employee_id in actor_ids for employee_id, _ in _draft_cells(week))
     affected = draft if week and week.status == "published" else cells
-    leave = await _leave_days(db, scope, week_start, week_end)
+    leave = await _leave_types(db, scope, week_start, week_end)
 
     # Keep historical/inactive shifts readable while excluding them from the picker.
-    referenced_ids = set(cells.values()) | set(published_cells.values())
+    referenced_ids = {sid for source in (cells, published_cells) for ids in source.values() for sid in ids}
     missing_shifts = {value for value in referenced_ids if value and value not in shift_by_id}
     if missing_shifts:
         historical = (await db.scalars(select(Shift).where(
-            Shift.organization_id == office.organization_id, Shift.id.in_(missing_shifts)
+            Shift.organization_id == office.organization_id, Shift.office_id == office.id, Shift.id.in_(missing_shifts)
         ))).all()
         shift_by_id.update({shift.id: shift for shift in historical})
 
     tz = local_zone(office.timezone)
     now = datetime.now(tz)
     scheduled = {
-        (employee_id, day)
-        for (employee_id, day), shift_id in published_cells.items()
-        if week and week.status == "published" and shift_id in shift_by_id
-        and (employee_id, day) not in leave
-        and _window(day, shift_by_id[shift_id], tz)[0] <= now
+        (person, day, sid)
+        for (person, day), ids in published_cells.items()
+        for sid in ids
+        if week and week.status == "published" and sid in shift_by_id
+        and (person, day) not in leave
+        and _window(day, shift_by_id[sid], tz)[0] <= now
     }
     check_ins = await db.execute(select(
-        AttendanceRecord.employee_id, AttendanceRecord.attendance_date
+        AttendanceRecord.employee_id, AttendanceRecord.attendance_date,
+        AttendanceRecord.shift_id, AttendanceRecord.actual_check_in,
     ).where(
         AttendanceRecord.employee_id.in_(select(scope.c.id)),
+        AttendanceRecord.organization_id == office.organization_id,
         AttendanceRecord.office_id == office.id,
-        AttendanceRecord.attendance_type == "check_in",
-        AttendanceRecord.status != "rejected",
+        AttendanceRecord.actual_check_in.is_not(None),
+        AttendanceRecord.attendance_status.in_(("present", "late", "corrected")),
         AttendanceRecord.attendance_date.between(week_start, min(week_end, now.date())),
-    ).distinct())
-    attended_past = len(scheduled.intersection((employee_id, day) for employee_id, day in check_ins))
+    ))
+    attended = set()
+    for person, day, template, actual in check_ins:
+        ids = published_cells.get((person, day), ())
+        if not template:
+            for sid in ids:
+                if sid in shift_by_id:
+                    first, last = _window(day, shift_by_id[sid], tz)
+                    if first <= actual < last:
+                        template = sid
+                        break
+        if (person, day, template) in scheduled:
+            attended.add((person, day, template))
+    attended_past = len(attended)
     scheduled_past_count = len(scheduled)
 
     position_ids = {employee.position_id for employee in employees if employee.position_id}
@@ -299,32 +496,38 @@ async def get_matrix(
         minutes[employee_id] = 0
         for day in days:
             key = (employee_id, day)
-            shift = shift_by_id.get(cells.get(key))
             issues = []
             if key not in cells and key not in leave:
                 incomplete.add(employee_id)
                 issues.append("Jadwal belum diisi")
-            window = _window(day, shift, tz) if shift else None
-            if window and shift:
-                start, end = window
+            windows = []
+            for sid in cells.get(key, ()):
+                shift = shift_by_id.get(sid)
+                if not shift:
+                    issues.append("Template shift tidak tersedia di lokasi ini")
+                    continue
+                start, end = _window(day, shift, tz)
+                windows.append((start, end))
                 if key in leave:
-                    issues.append("Shift bertepatan dengan cuti disetujui")
+                    issues.append("Shift bertepatan dengan izin atau cuti disetujui")
                 else:
                     minutes[employee_id] += _paid_minutes(shift)
-                    workdays.append(day)
                     if previous_end and start < previous_end:
-                        issues.append("Bertumpuk dengan shift hari sebelumnya")
+                        issues.append("Bertumpuk dengan shift sebelumnya")
                 previous_end = end
                 if shift.status != "active":
                     issues.append("Template shift sudah tidak aktif")
+            if windows and key not in leave:
+                workdays.append(day)
             if any(
-                window is None or assignment.office_id != office.id
-                or assignment.planned_start < window[0] or assignment.planned_end > window[1]
-                for assignment in roster_by_day.get(key, ())
+                assignment.office_id != office.id or not any(
+                    first <= assignment.planned_start and last >= assignment.planned_end
+                    for first, last in windows
+                ) for assignment in roster_by_day.get(key, ())
             ):
                 issues.append("Jadwal berbeda dengan penugasan roster")
             if issues:
-                employee_warnings[day.isoformat()] = issues
+                employee_warnings[day.isoformat()] = list(dict.fromkeys(issues))
         if len(workdays) == 7:
             employee_warnings.setdefault(week_end.isoformat(), []).append("Terjadwal 7 hari berturut-turut")
         limit = office.weekly_scheduled_minutes_limit
@@ -341,66 +544,56 @@ async def get_matrix(
             employee_number=employee.employee_number,
             full_name=employee.full_name,
             position_name=position_names.get(employee.position_id),
-            cells={day.isoformat(): cells[employee.id, day] for day in days if (employee.id, day) in cells},
+            cells={day.isoformat(): (cells[employee.id, day] or (None,))[0]
+                   for day in days if (employee.id, day) in cells},
+            shift_ids={day.isoformat(): list(cells[employee.id, day])
+                       for day in days if (employee.id, day) in cells},
+            leave_types={day.isoformat(): leave[employee.id, day]
+                         for day in days if (employee.id, day) in leave},
             leave_dates=[day for day in days if (employee.id, day) in leave],
             warnings=warnings.get(employee.id, {}),
             total_minutes=minutes[employee.id],
+            overtime_minutes=max(0, minutes[employee.id] - (office.weekly_scheduled_minutes_limit or minutes[employee.id])),
         )
         for employee in employees
     ]
 
     target_warnings = []
     policy_targets = SchedulingPolicy.model_validate(office.scheduling_policy).staffing_targets
-    if policy_targets and not search and not service_line:
-        coverage_scope = all_scope
-        if not _admin_scope(ctx):
-            lead = await db.get(Employee, ctx.employee_id)
-            policy_targets = [target for target in policy_targets if target.service_line == lead.service_line]
-            coverage_scope = select(Employee.id, Employee.service_line).where(
-                Employee.organization_id == office.organization_id, Employee.service_line == lead.service_line,
-                Employee.status == "active", Employee.deleted_at.is_(None), _primary_office() == office.id,
-            ).subquery()
-        services = dict((await db.execute(select(coverage_scope.c.id, coverage_scope.c.service_line))).all())
+    coverage = []
+    policy_targets = [target for target in policy_targets
+                      if (not service_line or service_line == target.service_line)
+                      and (not destination_id or destination_id == target.destination_id)
+                      and (_admin_scope(ctx) or target.service_line == lead.service_line)]
+    if policy_targets:
+        services = dict((await db.execute(select(all_scope.c.id, all_scope.c.service_line))).all())
         coverage_cells = cells
         coverage_leave = leave
+        # Search and pagination should not change staffing totals within the authorized team.
+        if search or service_line or destination_id:
+            coverage_cells = await _saved_cells(db, office, all_scope, week_start, week_end)
+            coverage_cells.update({key: value for key, value in _draft_cells(week).items() if key[0] in actor_ids})
+            coverage_leave = await _leave_days(db, all_scope, week_start, week_end)
+        coverage, target_warnings = await _staffing(
+            db, office, policy_targets, services, coverage_cells, coverage_leave,
+            shift_by_id, options, week_start,
+        )
+    follow_up = []
+    if week and week.published_at:
+        opened = select(ShiftExceptionRequest).where(
+            ShiftExceptionRequest.week_id == week.id, ShiftExceptionRequest.status == "approved",
+            ShiftExceptionRequest.follow_up_closed_at.is_(None),
+        )
         if not _admin_scope(ctx):
-            baseline = await _saved_cells(db, coverage_scope, week_start, week_end) if week and week.status == "published" else {}
-            coverage_cells = baseline | draft
-            coverage_leave = await _leave_days(db, coverage_scope, week_start, week_end)
-        headcounts = {}
-        for (employee_id, day), shift_id in coverage_cells.items():
-            if shift_id and (employee_id, day) not in coverage_leave:
-                key = (services[employee_id], day, shift_id, None)
-                headcounts.setdefault(key, set()).add(employee_id)
-        if any(target.destination_id for target in policy_targets):
-            roster = (await db.execute(select(RosterAssignment, CleaningAreaAssignment.cleaning_area_id)
-                .outerjoin(CleaningAreaAssignment,
-                    (CleaningAreaAssignment.roster_assignment_id == RosterAssignment.id)
-                    & (CleaningAreaAssignment.status == "active"))
-                .where(RosterAssignment.office_id == office.id, RosterAssignment.employee_id.in_(services),
-                       RosterAssignment.duty_date.between(week_start, week_end),
-                       RosterAssignment.status.not_in(("cancelled", "replaced", "missed"))))).all()
-            for duty, area_id in roster:
-                duty_key = (duty.employee_id, duty.duty_date)
-                shift_id = coverage_cells.get(duty_key)
-                destination = area_id if duty.service_line == "cleaning" else duty.post_id
-                if shift_id and destination and duty_key not in coverage_leave and duty.shift_id in (None, shift_id):
-                    key = (duty.service_line, duty.duty_date, shift_id, destination)
-                    headcounts.setdefault(key, set()).add(duty.employee_id)
-        destinations = {entry["id"]: entry["name"] for entry in await scheduling_destinations(db, office)}
-        for target in policy_targets:
-            shift = shift_by_id.get(target.shift_id)
-            if shift is None or shift.status != "active":
-                continue
-            location = destinations.get(target.destination_id) if target.destination_id else target.service_line
-            if location is None:
-                continue
-            for day in days:
-                count = len(headcounts.get((target.service_line, day, target.shift_id, target.destination_id), ()))
-                if count < target.minimum_people:
-                    target_warnings.append(f"{day:%d/%m} · {location} · {shift.name} · {count}/{target.minimum_people} petugas")
+            opened = opened.where(ShiftExceptionRequest.requested_by == ctx.user.id)
+        for item in await db.scalars(opened):
+            follow_up.extend(row for row in item.shortages if
+                             (_admin_scope(ctx) or row["service_line"] == lead.service_line)
+                             and (not service_line or row["service_line"] == service_line)
+                             and (not destination_id or row["destination_id"] == str(destination_id)))
 
     return ShiftMatrixResponse(
+        coverage=coverage, destinations=options, follow_up=follow_up,
         coverage_warnings=target_warnings,
         office_id=office.id,
         office_name=office.name,
@@ -442,6 +635,25 @@ async def get_matrix(
     )
 
 
+async def _templates(db, office, cells, requested):
+    references = set(requested) | {sid for ids in cells.values() for sid in ids or ()}
+    shifts = await db.scalars(select(Shift).where(
+        Shift.id.in_(references), Shift.organization_id == office.organization_id,
+        Shift.office_id == office.id,
+    ).order_by(Shift.id).with_for_update(read=True).execution_options(populate_existing=True))
+    return {shift.id: shift for shift in shifts}
+
+
+async def validate_changes(db, office, scope, changes: Cells, *, published_only=False):
+    if not any(changes.values()):
+        return
+    days = [day for _, day in changes]
+    rules = await load_constraints(
+        db, office, scope, min(days), max(days), published_only=published_only,
+    )
+    rules.validate(changes)
+
+
 async def upsert_cell(
     db: AsyncSession,
     ctx: TenantContext,
@@ -453,30 +665,37 @@ async def upsert_cell(
     employee = await db.scalar(_employee_scope(ctx, office).where(Employee.id == payload.employee_id))
     if not employee:
         raise NotFoundError("Employee not found in this office")
-    if payload.shift_id is not None:
-        shift = await db.get(Shift, payload.shift_id)
-        if not shift or shift.organization_id != office.organization_id or shift.status != "active":
-            raise ValidationError("Shift not found or inactive")
-
     week_start = payload.work_date - timedelta(days=payload.work_date.weekday())
-    week = await _lock_week(db, office, week_start)
+    week = await _lock_week(db, office, week_start, expected=payload)
+    ids = payload.shift_ids if payload.shift_ids is not None else ([payload.shift_id] if payload.shift_id else [])
+    chosen = None if payload.clear else ()
+    if ids:
+        scope = _employee_scope(ctx, office).where(Employee.id == employee.id).subquery()
+        rules = await load_constraints(db, office, scope, payload.work_date, payload.work_date)
+        if any(sid not in rules.templates for sid in ids):
+            raise ValidationError("Shift not found or inactive")
+        chosen = tuple(sorted(ids, key=lambda sid: rules.templates[sid].start_time))
+        rules.validate({(employee.id, payload.work_date): chosen})
     employee_key = str(employee.id)
     updated_days = dict(week.draft_cells.get(employee_key, {}))
-    updated_days[payload.work_date.isoformat()] = str(payload.shift_id) if payload.shift_id else None
+    updated_days[payload.work_date.isoformat()] = _encode(chosen)
     week.draft_cells = {**week.draft_cells, employee_key: updated_days}
-    week.updated_at = datetime.now(timezone.utc)
+    week.updated_at = datetime.now(UTC)
     await log_audit(
         db, ctx, action="shift_matrix.cell_updated", resource_type="employee_daily_shift",
         organization_id=office.organization_id,
         after={
             "employee_id": str(employee.id),
             "work_date": payload.work_date.isoformat(),
-            "shift_id": str(payload.shift_id) if payload.shift_id else None,
+            "shift_id": str(chosen[0]) if chosen else None,
+            "shift_ids": list(map(str, chosen or ())),
+            "clear": payload.clear,
         },
         request=request,
     )
     return ShiftMatrixCellResponse(
-        employee_id=employee.id, work_date=payload.work_date, shift_id=payload.shift_id
+        employee_id=employee.id, work_date=payload.work_date, shift_id=chosen[0] if chosen else None,
+        shift_ids=list(chosen or ()), clear=payload.clear, updated_at=week.updated_at,
     )
 
 
@@ -489,7 +708,7 @@ async def generate_week(
     _require_monday(payload.week_start)
     office = await _office_in_scope(db, ctx, payload.office_id)
     ctx.assert_read_only()
-    shifts = await _active_shifts(db, office.organization_id)
+    shifts = await _active_shifts(db, office)
     if not shifts:
         raise ValidationError("Belum ada shift aktif untuk membuat jadwal")
     shift = next((shift for shift in shifts if payload.shift_id in (None, shift.id)), None)
@@ -498,16 +717,19 @@ async def generate_week(
 
     week = (
         await db.scalar(_week_query(office, payload.week_start)) if payload.preview
-        else await _lock_week(db, office, payload.week_start)
+        else await _lock_week(db, office, payload.week_start, expected=payload)
     )
+    if payload.preview:
+        _expect_version(payload, week)
     employee_query = _employee_scope(ctx, office, payload.search, payload.service_line)
     if payload.employee_ids is not None:
         employee_query = employee_query.where(Employee.id.in_(payload.employee_ids))
     scope = employee_query.subquery()
     employee_ids = (await db.scalars(select(scope.c.id))).all()
     end = payload.week_start + timedelta(days=6)
-    occupied = await _saved_cells(db, scope, payload.week_start, end)
-    occupied.update(_draft_cells(week))
+    occupied = await _saved_cells(db, office, scope, payload.week_start, end)
+    scoped = set(employee_ids)
+    occupied.update({key: value for key, value in _draft_cells(week).items() if key[0] in scoped})
     leave = await _leave_days(db, scope, payload.week_start, end)
     changes = {key: dict(days) for key, days in week.draft_cells.items()} if week else {}
     previous = {}
@@ -516,33 +738,37 @@ async def generate_week(
         previous_week = await db.scalar(_week_query(office, previous_start))
         if previous_week is None or previous_week.status != "published":
             raise ValidationError("Jadwal minggu sebelumnya belum terbit.")
-        previous = await _saved_cells(db, scope, previous_start, payload.week_start - timedelta(days=1))
+        previous = await _saved_cells(db, office, scope, previous_start, payload.week_start - timedelta(days=1), check_transfer=True)
     active_ids = {candidate.id for candidate in shifts}
     filled = 0
+    generated = {}
     for employee_id in employee_ids:
         for offset in range(7):
             day = payload.week_start + timedelta(days=offset)
             key = (employee_id, day)
-            if key in occupied or key in leave:
+            if occupied.get(key) is not None or key in leave:
                 continue
-            target_shift = shift.id if shift and offset in payload.workdays else None
+            target_shift = (shift.id,) if shift and offset in payload.workdays else ()
             if payload.copy_previous:
                 previous_key = (employee_id, day - timedelta(days=7))
                 if offset not in payload.workdays or previous_key not in previous:
                     continue
                 target_shift = previous[previous_key]
-                if target_shift is not None and target_shift not in active_ids:
-                    continue
-            changes.setdefault(str(employee_id), {})[day.isoformat()] = str(target_shift) if target_shift else None
+                if not set(target_shift).issubset(active_ids):
+                    raise ValidationError("Lokasi berubah atau template tidak aktif. Pilih ulang shift di lokasi tujuan.")
+            changes.setdefault(str(employee_id), {})[day.isoformat()] = _encode(target_shift)
+            occupied[key] = target_shift
+            generated[key] = target_shift
             filled += 1
 
+    await validate_changes(db, office, scope, generated)
     if payload.preview:
         return ShiftMatrixGenerateResponse(filled=filled)
     if payload.expected_filled is not None and filled != payload.expected_filled:
         raise ConflictError("Jumlah sel kosong berubah. Periksa pratinjau kembali.")
     if filled:
         week.draft_cells = changes
-        week.updated_at = datetime.now(timezone.utc)
+        week.updated_at = datetime.now(UTC)
     await log_audit(
         db, ctx, action="shift_matrix.generated", resource_type="shift_schedule_week",
         organization_id=office.organization_id,
@@ -556,31 +782,106 @@ async def generate_week(
     return ShiftMatrixGenerateResponse(filled=filled)
 
 
+async def _publication_cells(db, office, week, scope, changes, start, end):
+    """Validate the final scoped schedule, including both adjacent overnight boundaries."""
+    covered = {key[0] for key in changes}
+    if any(not start <= day <= end for _, day in changes):
+        raise ConflictError("Draf tidak sesuai minggu yang akan diterbitkan.")
+    if covered:
+        # Serialize changes that cross the office or week boundary for the same person.
+        await db.execute(select(Employee.id).where(
+            Employee.organization_id == office.organization_id, Employee.id.in_(covered),
+        ).order_by(Employee.id).with_for_update())
+        current = set(await db.scalars(select(scope.c.id).where(scope.c.id.in_(covered))))
+        if current != covered:
+            raise ConflictError("Penempatan berubah. Periksa kembali jadwal.")
+    saved = await _saved_cells(db, office, scope, start - timedelta(days=1), end + timedelta(days=1),
+                               check_transfer=True)
+    existing = {key: ids for key, ids in saved.items()
+                if key[0] in covered or (week.status != "published" and start <= key[1] <= end)}
+    all_ids = {sid for ids in [*existing.values(), *changes.values()] for sid in ids or ()}
+    templates = await _templates(db, office, existing, all_ids)
+    if templates.keys() != all_ids:
+        raise ConflictError("Template jadwal tidak sesuai lokasi penugasan.")
+    effective = existing | changes
+    for key, ids in effective.items():
+        if not ids:
+            continue
+        if len(ids) != len(set(ids)):
+            raise ValidationError("Template shift ganda pada hari yang sama.")
+        if (key in changes or (week.status != "published" and start <= key[1] <= end)) and any(
+            templates[sid].status != "active" for sid in ids
+        ):
+            raise ValidationError("Ganti template shift yang sudah tidak aktif sebelum menerbitkan.")
+    tz = local_zone(office.timezone)
+    _validate_windows(effective, templates, tz)
+    leave = await _leave_days(db, scope, start, end)
+    now = datetime.now(UTC)
+    updates = {key for key, ids in changes.items() if existing.get(key) != ids}
+    if any(changes[key] for key in updates & leave):
+        raise ConflictError("Penugasan bertentangan dengan izin yang telah disetujui.")
+    await validate_changes(db, office, scope, changes, published_only=True)
+    for key in updates:
+        if week.status == "published" and any(
+            _window(key[1], templates[sid], tz)[0] <= now for sid in existing.get(key) or ()
+        ):
+            raise ConflictError("Shift yang telah dimulai tidak dapat diubah.")
+    if updates:
+        from sqlalchemy import tuple_
+        locked = await db.scalar(select(AttendanceRecord.id).where(
+            AttendanceRecord.organization_id == office.organization_id,
+            tuple_(AttendanceRecord.employee_id, AttendanceRecord.attendance_date).in_(updates),
+        ).limit(1))
+        assigned = await db.scalar(select(RosterAssignment.id).where(
+            RosterAssignment.organization_id == office.organization_id,
+            tuple_(RosterAssignment.employee_id, RosterAssignment.duty_date).in_(updates),
+            RosterAssignment.status.notin_(("cancelled", "replaced")),
+            (RosterAssignment.planned_start <= now) | RosterAssignment.attendance_record_id.is_not(None),
+        ).limit(1))
+        if locked or assigned:
+            raise ConflictError("Penugasan berjalan atau sudah memiliki bukti kehadiran.")
+    return effective, templates, leave
+
+
 async def publish_week(
     db: AsyncSession,
     ctx: TenantContext,
     payload: ShiftMatrixPublishRequest,
     request: Request | None = None,
     *, approved_employee_ids: set[UUID] | None = None,
+    submitted_by: TenantContext | None = None,
+    approved_shortages: list[dict] | None = None,
 ) -> ShiftMatrixPublishResponse:
     _require_monday(payload.week_start)
     office = await _office_in_scope(db, ctx, payload.office_id)
     ctx.assert_read_only()
+    office = await db.scalar(select(Office).where(
+        Office.id == office.id, Office.organization_id == office.organization_id,
+        Office.deleted_at.is_(None), Office.status == "active",
+    ).with_for_update(key_share=True).execution_options(populate_existing=True))
+    if not office:
+        raise ConflictError("Lokasi tidak aktif.")
     week = await _lock_week(db, office, payload.week_start)
     if payload.expected_updated_at and payload.expected_updated_at != week.updated_at:
         raise ConflictError("Jadwal berubah. Muat ulang dan periksa sebelum menerbitkan.")
     changes = _draft_cells(week)
     if week.status == "published" and not changes:
         return ShiftMatrixPublishResponse(status="published", published_at=week.published_at)
-    scope = _employee_scope(ctx, office).subquery()
+    if week.status == "published" and not payload.expected_updated_at:
+        raise ConflictError("Muat ulang versi jadwal sebelum menerbitkan revisi.")
+    if approved_employee_ids is not None and (not submitted_by or not can_decide_exceptions(ctx, office)):
+        raise ForbiddenError("Persetujuan HR diperlukan.")
+    scope = _employee_scope(submitted_by or ctx, office).subquery()
     employee_ids = set((await db.scalars(select(scope.c.id))).all())
     if approved_employee_ids is not None:
-        employee_ids &= approved_employee_ids
+        if not approved_employee_ids or not approved_employee_ids.issubset(employee_ids):
+            raise ConflictError("Cakupan tim berubah. Ajukan ulang pengecualian.")
+        employee_ids = approved_employee_ids
     end = payload.week_start + timedelta(days=6)
     # A moved or inactive employee no longer belongs to this office schedule.
     # Remove those entries from the publish set without writing their effective shifts.
     eligible_changes = {key: value for key, value in changes.items() if key[0] in employee_ids}
-    if not _admin_scope(ctx):
+    if not _admin_scope(submitted_by or ctx):
         if not eligible_changes:
             raise ValidationError("Tim ini belum memiliki perubahan jadwal.")
         if week.status != "published":
@@ -595,68 +896,113 @@ async def publish_week(
             ).limit(1))
             if legacy:
                 raise ConflictError("Minta HR menerbitkan jadwal lama lokasi ini terlebih dahulu.")
-    if approved_employee_ids is not None and not eligible_changes:
+    if approved_employee_ids is not None and {key[0] for key in eligible_changes} != approved_employee_ids:
         raise ConflictError("Cakupan tim berubah. Ajukan ulang pengecualian.")
-    if not changes and not await _saved_cells(db, scope, payload.week_start, end):
+    if not changes and not await _saved_cells(db, office, scope, payload.week_start, end):
         raise ValidationError("Isi jadwal sebelum menerbitkan.")
-    active_ids = {shift.id for shift in await _active_shifts(db, office.organization_id)}
-    if any(shift_id is not None and shift_id not in active_ids for shift_id in eligible_changes.values()):
-        raise ValidationError("Ganti template shift yang sudah tidak aktif sebelum menerbitkan.")
+    effective, templates, leave = await _publication_cells(
+        db, office, week, scope, eligible_changes, payload.week_start, end,
+    )
     is_hr = can_decide_exceptions(ctx, office)
     policy = SchedulingPolicy.model_validate(office.scheduling_policy)
     limit = office.weekly_scheduled_minutes_limit
+    owner = submitted_by or ctx
+    targets = policy.staffing_targets
+    shortages = []
+    if targets and not _admin_scope(owner):
+        lead = await db.get(Employee, owner.employee_id)
+        targets = [t for t in targets if t.service_line == lead.service_line]
+    if targets:
+        services = dict((await db.execute(select(scope.c.id, scope.c.service_line))).all())
+        final_cells = await _saved_cells(db, office, scope, payload.week_start, end)
+        final_cells.update(eligible_changes)
+        shifts = await _templates(db, office, final_cells, {t.shift_id for t in targets})
+        coverage, _ = await _staffing(
+            db, office, targets, services, final_cells, leave, shifts,
+            await scheduling_destinations(db, office), payload.week_start, publishing=True,
+        )
+        shortages = [row.model_dump(mode="json") for row in coverage if row.shortage]
+        critical = next((row for row in shortages if row["critical"]), None)
+        if critical:
+            raise ValidationError(
+                f"Kebutuhan kritis {critical['destination_name'] or critical['service_line']} "
+                f"{critical['date']} hanya terisi {critical['scheduled']}/{critical['required']}."
+            )
+    if approved_employee_ids is not None and shortages != approved_shortages:
+        raise ConflictError("Kebutuhan personel berubah. Ajukan ulang persetujuan.")
+    affected_ids = {employee_id for employee_id, _ in eligible_changes}
+    over_limit = False
     if not is_hr and policy.require_weekly_limit_approval and limit and eligible_changes:
-        effective = await _saved_cells(db, scope, payload.week_start, end)
-        effective.update(eligible_changes)
-        affected_ids = {employee_id for employee_id, _ in eligible_changes}
-        leave = await _leave_days(db, scope, payload.week_start, end)
-        shift_ids = {shift_id for shift_id in effective.values() if shift_id}
-        durations = {shift.id: _paid_minutes(shift) for shift in await db.scalars(select(Shift).where(
-            Shift.organization_id == office.organization_id, Shift.id.in_(shift_ids)
-        ))}
         totals = dict.fromkeys(affected_ids, 0)
-        for key, shift_id in effective.items():
-            employee_id, _ = key
-            if employee_id in affected_ids and key not in leave:
-                totals[employee_id] += durations.get(shift_id, 0)
-        if any(total > limit for total in totals.values()):
-            reason = (payload.reason or "").strip()
-            if len(reason) < 3:
-                raise ValidationError("Isi alasan untuk meminta persetujuan HR atas batas jam mingguan.")
-            requested_ids = sorted(str(employee_id) for employee_id in affected_ids)
-            existing = await db.scalar(select(ShiftExceptionRequest).where(
-                ShiftExceptionRequest.week_id == week.id,
-                ShiftExceptionRequest.requested_by == ctx.user.id,
-                ShiftExceptionRequest.expected_updated_at == week.updated_at,
-                ShiftExceptionRequest.status == "pending",
-            ))
-            if existing is None:
-                existing = ShiftExceptionRequest(
-                    week_id=week.id, requested_by=ctx.user.id, expected_updated_at=week.updated_at,
-                    employee_ids=requested_ids, reason=reason, status="pending",
-                )
-                db.add(existing)
-                await db.flush()
-                await log_audit(
-                    db, ctx, action="shift_matrix.exception_requested", resource_type="shift_exception_request",
-                    resource_id=existing.id, organization_id=office.organization_id, request=request,
-                )
-            return ShiftMatrixPublishResponse(status="pending_approval", request_id=existing.id,
-                                              published_at=week.published_at)
+        for key, ids in effective.items():
+            employee_id, day = key
+            if employee_id in affected_ids and key not in leave and payload.week_start <= day <= end:
+                totals[employee_id] += sum(_paid_minutes(templates[sid]) for sid in ids or ())
+        over_limit = any(total > limit for total in totals.values())
+    if approved_employee_ids is None and (shortages or over_limit):
+        reason = (payload.reason or "").strip()
+        if len(reason) < 3:
+            raise ValidationError("Isi alasan untuk meminta persetujuan atas kekurangan personel atau batas jam.")
+        requested_ids = sorted(str(employee_id) for employee_id in affected_ids)
+        existing = await db.scalar(select(ShiftExceptionRequest).where(
+            ShiftExceptionRequest.week_id == week.id,
+            ShiftExceptionRequest.requested_by == ctx.user.id,
+            ShiftExceptionRequest.expected_updated_at == week.updated_at,
+            ShiftExceptionRequest.status == "pending",
+        ))
+        if existing is not None and (existing.employee_ids != requested_ids or existing.shortages != shortages):
+            raise ConflictError("Cakupan tim atau kebutuhan berubah. Simpan ulang draf.")
+        if existing is None:
+            existing = ShiftExceptionRequest(
+                week_id=week.id, requested_by=ctx.user.id, expected_updated_at=week.updated_at,
+                employee_ids=requested_ids, reason=reason, status="pending", shortages=shortages,
+            )
+            db.add(existing)
+            await db.flush()
+            await log_audit(
+                db, ctx, action="shift_matrix.exception_requested", resource_type="shift_exception_request",
+                resource_id=existing.id, organization_id=office.organization_id,
+                after={"office_id": str(office.id), "week_start": payload.week_start.isoformat(),
+                       "affected": len(affected_ids), "shortages": shortages, "reason": reason},
+                request=request,
+            )
+        return ShiftMatrixPublishResponse(status="pending_approval", request_id=existing.id,
+                                          published_at=week.published_at, shortages=shortages)
+    from sqlalchemy import delete, tuple_
+    cleared = [key for key, ids in eligible_changes.items() if ids is None]
+    if cleared:
+        await db.execute(delete(EmployeeDailyShift).where(
+            EmployeeDailyShift.organization_id == office.organization_id,
+            tuple_(EmployeeDailyShift.employee_id, EmployeeDailyShift.work_date).in_(cleared),
+        ))
     rows = [
-        dict(organization_id=office.organization_id, employee_id=employee_id, work_date=day,
-             shift_id=shift_id, updated_by=ctx.user.id)
-        for (employee_id, day), shift_id in eligible_changes.items()
+        {"organization_id": office.organization_id, "employee_id": employee_id, "work_date": day,
+             "shift_id": ids[0] if ids else None, "additional_shift_ids": [str(sid) for sid in ids[1:]],
+             "updated_by": ctx.user.id}
+        for (employee_id, day), ids in eligible_changes.items() if ids is not None
     ]
     for chunk in _chunks(rows, INSERT_CHUNK_SIZE):
         stmt = pg_insert(EmployeeDailyShift).values(chunk)
         await db.execute(stmt.on_conflict_do_update(
             index_elements=["employee_id", "work_date"],
-            set_={"shift_id": stmt.excluded.shift_id, "updated_by": ctx.user.id, "updated_at": func.now()},
+            set_={"shift_id": stmt.excluded.shift_id, "additional_shift_ids": stmt.excluded.additional_shift_ids,
+                  "updated_by": ctx.user.id, "updated_at": func.now()},
         ))
-    published_at = datetime.now(timezone.utc)
+    published_at = datetime.now(UTC)
     week.status = "published"
     week.published_at = published_at
+    from app.schedules.response_api import notify_publication
+
+    await notify_publication(db, office, eligible_changes, published_at)
+    opened = select(ShiftExceptionRequest).where(
+        ShiftExceptionRequest.week_id == week.id, ShiftExceptionRequest.status == "approved",
+        ShiftExceptionRequest.follow_up_closed_at.is_(None),
+    )
+    if not _admin_scope(owner):
+        opened = opened.where(ShiftExceptionRequest.requested_by == owner.user.id)
+    for previous in await db.scalars(opened):
+        if previous.shortages:
+            previous.follow_up_closed_at = published_at
     from app.guard import weekly_planning
 
     week.patrol_draft_published_at = (

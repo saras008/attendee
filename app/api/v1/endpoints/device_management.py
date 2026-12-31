@@ -4,17 +4,19 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import and_, select, tuple_
+from sqlalchemy import and_, func, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
-from app.core.device_sessions import linked_employee, valid_session
+from app.core.device_sessions import enrollment_open, linked_employee, valid_session
 from app.core.rate_limit import enforce_rate_limit
 from app.models.entities import (
     ApkRiskEvent, AuditLog, DeviceNotice, DeviceReplacement as Replacement, Employee, InstallationKey,
-    Organization, PersonalBinding as Binding, RefreshToken, User,
+    AttendanceSession, BiometricVerificationAttempt, EmployeeOffice, Office, OfflineGrant,
+    Organization, PersonalBinding as Binding, RefreshToken, Role, User, UserRole,
 )
-from app.permissions.context import HR_ADMIN, SUPERVISOR, TenantContext
+from app.permissions.context import HR_ADMIN, SUPER_ADMIN, SUPERVISOR, TenantContext
+from app.services.audit_service import log_audit
 from app.permissions.dependencies import get_tenant_context, require_org_admin
 from app.schemas.device_proofs import Challenge, Installation, ReplacementStatus
 from app.services import device_replacements as policy
@@ -44,7 +46,7 @@ async def fresh_mfa(db, ctx, request):
     audience, family, binding = request.state.session_scope
     now = datetime.now(timezone.utc)
     if audience and await valid_session(db, ctx.user, audience, family, binding):
-        methods = ["webauthn"] if ctx.is_super_admin else ["webauthn", "password_installation"]
+        methods = ["webauthn"] if ctx.is_super_admin else ["webauthn", "totp", "password_installation"]
         if await db.scalar(select(RefreshToken.id).where(
             RefreshToken.user_id == ctx.user.id, RefreshToken.family_id == family,
             RefreshToken.audience == audience, RefreshToken.revoked_at.is_(None),
@@ -109,10 +111,60 @@ async def lost(payload: Reason, request: Request, ctx: TenantContext = Depends(g
     return {"state": "suspended"}
 
 
+def visible_owner(ctx, model):
+    if ctx.is_super_admin:
+        return True
+    return ~select(UserRole.id).join(Role, Role.id == UserRole.role_id).where(
+        UserRole.user_id == model.user_id, Role.name == SUPER_ADMIN,
+    ).exists()
+
+
+def supervisor_scope(ctx):
+    sites = {g.office_id for g in ctx.grants if g.name == SUPERVISOR and g.office_id} or ctx.employee_office_ids
+    return and_(
+        Binding.organization_id == ctx.organization_id, Binding.user_id != ctx.user.id,
+        Binding.ended_at.is_(None), Employee.deleted_at.is_(None),
+        Employee.manager_id == ctx.employee_id if ctx.employee_id else False,
+        select(EmployeeOffice.employee_id).where(
+            EmployeeOffice.employee_id == Employee.id,
+            EmployeeOffice.organization_id == ctx.organization_id,
+            EmployeeOffice.office_id.in_(sites), EmployeeOffice.is_primary.is_(True),
+        ).exists() if sites else True,
+    )
+
+
+REFERRAL = "device.recovery_referred"
+
+
+def referral_filter(binding_id, org_id):
+    return and_(AuditLog.organization_id == org_id, AuditLog.resource_type == "personal_binding",
+                AuditLog.resource_id == binding_id, AuditLog.action == REFERRAL)
+
+
+@router.post("/admin/device-referrals/{binding_id}", status_code=201)
+async def refer(binding_id: UUID, payload: Reason, ctx: TenantContext = Depends(get_tenant_context),
+                db: AsyncSession = Depends(get_db)):
+    ctx.assert_read_only()
+    if SUPERVISOR not in ctx.roles:
+        raise HTTPException(403, "supervisor_required")
+    binding = await db.scalar(select(Binding).join(Employee, and_(
+        Employee.id == Binding.employee_id, Employee.organization_id == Binding.organization_id,
+    )).where(Binding.id == binding_id, visible_owner(ctx, Binding), supervisor_scope(ctx))
+        .with_for_update(of=Binding))
+    if not binding:
+        raise HTTPException(404, "device_unavailable")
+    if await db.scalar(select(AuditLog.id).where(referral_filter(binding.id, ctx.organization_id))):
+        raise HTTPException(409, "already_referred")
+    await log_audit(db, ctx, action=REFERRAL, resource_type="personal_binding",
+                    resource_id=binding.id, after={"reason": payload.reason})
+    await db.commit()
+    return {"state": "referred"}
+
+
 async def admin_target(db, ctx, model, resource_id):
     owner = await db.scalar(select(User).join(model, model.user_id == User.id).where(
         model.id == resource_id, model.organization_id == User.organization_id,
-        admin_scope(ctx, model.organization_id),
+        admin_scope(ctx, model.organization_id), visible_owner(ctx, model),
     ).with_for_update(of=User))
     if not owner:
         raise HTTPException(404, "device_unavailable")
@@ -123,16 +175,42 @@ async def admin_target(db, ctx, model, resource_id):
     return owner, item
 
 
+def identity_proof(item):
+    attempt = BiometricVerificationAttempt
+    return select(attempt.id).where(
+        attempt.id == item.verification_id, attempt.organization_id == item.organization_id,
+        attempt.employee_id == item.employee_id, attempt.verification_status == "verified",
+        attempt.liveness_status == "accepted",
+    )
+
+
+def reported_by(actor, item):
+    return select(AuditLog.id).where(
+        referral_filter(item.prior_id, item.organization_id), AuditLog.actor_id == actor,
+    )
+
+
 @router.post("/admin/device-requests/{request_id}/decision")
 async def decision(request_id: UUID, payload: Decision, request: Request,
                    ctx: TenantContext = Depends(require_org_admin), db: AsyncSession = Depends(get_db)):
     policy.require_replacements()
     owner, item = await admin_target(db, ctx, Replacement, request_id)
+    if payload.approve and not await enrollment_open(db, owner):
+        raise HTTPException(403, "replacement_disabled")
     if owner.id == ctx.user.id or item.kind != "recovery":
         raise HTTPException(403, "independent_recovery_only")
     if not await db.scalar(select(Employee.id).where(*linked_employee(owner), Employee.id == item.employee_id)):
         raise HTTPException(409, "employee_changed")
     await require_step_up(db, ctx, request)
+    # Serialize the independence check with a simultaneous supervisor referral.
+    await db.scalar(select(Binding.id).where(
+        Binding.id == item.prior_id, Binding.user_id == owner.id,
+        Binding.organization_id == owner.organization_id,
+    ).with_for_update())
+    if await db.scalar(reported_by(ctx.user.id, item)):
+        raise HTTPException(403, "independent_recovery_only")
+    if payload.approve and not await db.scalar(identity_proof(item)):
+        raise HTTPException(409, "identity_evidence_required")
     await policy.decide(db, owner, item, ctx.user.id, payload.approve, payload.reason)
     return {"state": item.state}
 
@@ -151,7 +229,7 @@ async def restrict(binding_id: UUID, action: Literal["suspend", "revoke"], paylo
 
 
 @router.get("/admin/devices")
-async def directory(request: Request, view: Literal["active", "pending", "suspended", "shared", "alerts", "history", "notices", "apk"] = "pending",
+async def directory(request: Request, view: Literal["active", "pending", "suspended", "shared", "alerts", "history", "notices", "apk", "decisions", "referrals"] = "pending",
                     cursor: UUID | None = None, ctx: TenantContext = Depends(get_tenant_context),
                     db: AsyncSession = Depends(get_db)):
     manager = ctx.is_super_admin or HR_ADMIN in ctx.roles
@@ -184,33 +262,66 @@ async def directory(request: Request, view: Literal["active", "pending", "suspen
             admin_scope(ctx, AuditLog.organization_id), AuditLog.action == "device.invalid_signature")
         model = AuditLog
     else:
-        model = Replacement if view == "pending" else Binding
+        model = Replacement if view in {"pending", "decisions"} else Binding
         query = select(model.id, Employee.full_name.label("name"), Organization.name.label("organization"),
                        model.state).join(Employee, and_(Employee.id == model.employee_id,
                        Employee.organization_id == model.organization_id)).join(
             Organization, Organization.id == model.organization_id)
+        query = query.where(visible_owner(ctx, model))
         if manager:
             query = query.where(admin_scope(ctx, model.organization_id))
         else:
-            query = query.where(
-                model.organization_id == ctx.organization_id, Employee.deleted_at.is_(None),
-                Employee.manager_id == ctx.employee_id if ctx.employee_id else False,
-            )
-        if view == "pending":
+            query = query.where(supervisor_scope(ctx))
+        primary = select(Office.name).join(EmployeeOffice, and_(
+            EmployeeOffice.office_id == Office.id, EmployeeOffice.organization_id == Office.organization_id,
+        )).where(EmployeeOffice.organization_id == model.organization_id,
+                 EmployeeOffice.employee_id == model.employee_id, EmployeeOffice.is_primary.is_(True)
+        ).order_by(Office.id).limit(1).scalar_subquery()
+        query = query.add_columns(primary.label("office"))
+        if model is Replacement:
+            verified = identity_proof(Replacement).exists()
+            independent = and_(Replacement.user_id != ctx.user.id, ~reported_by(ctx.user.id, Replacement).exists())
             query = query.add_columns(Replacement.created_at.label("date"), Replacement.kind,
-                Replacement.expires_at, (Replacement.user_id != ctx.user.id).label("independent")).where(
-                Replacement.state.in_(("pending", "approved")), Replacement.expires_at > datetime.now(timezone.utc))
+                Replacement.expires_at, Replacement.reason, verified.label("identity_verified"),
+                independent.label("independent"))
+            if view == "pending":
+                query = query.where(Replacement.state.in_(("pending", "approved")),
+                                    Replacement.expires_at > datetime.now(timezone.utc))
+            else:
+                query = query.where(Replacement.decided_by.is_not(None))
         else:
-            query = query.add_columns(Binding.activated_at.label("date"), Binding.ended_at, Binding.suspended_at)
+            referral = select(AuditLog.after_data["reason"].as_string()).where(
+                referral_filter(Binding.id, Binding.organization_id)).limit(1).scalar_subquery()
+            query = query.add_columns(Binding.activated_at.label("date"), Binding.ended_at, Binding.suspended_at,
+                                      referral.is_not(None).label("referred"))
             if manager:
-                query = query.join(InstallationKey, InstallationKey.id == Binding.key_id).add_columns(
-                    InstallationKey.model, InstallationKey.os_version, InstallationKey.app_version,
-                    InstallationKey.last_seen_at)
-            query = query.where(Binding.ended_at.is_not(None) if view == "history" else Binding.state == view)
+                sync = select(func.max(OfflineGrant.consumed_at)).join(
+                    AttendanceSession, AttendanceSession.id == OfflineGrant.session_id
+                ).where(OfflineGrant.binding_id == Binding.id,
+                        AttendanceSession.employee_id == Binding.employee_id,
+                        AttendanceSession.organization_id == Binding.organization_id).scalar_subquery()
+                risk = select(ApkRiskEvent.verdict).where(
+                    ApkRiskEvent.organization_id == Binding.organization_id,
+                    ApkRiskEvent.user_id == Binding.user_id,
+                    ApkRiskEvent.created_at >= datetime.now(timezone.utc) - timedelta(days=30),
+                ).order_by(ApkRiskEvent.created_at.desc(), ApkRiskEvent.id.desc()).limit(1).scalar_subquery()
+                query = query.join(InstallationKey, and_(
+                    InstallationKey.id == Binding.key_id, InstallationKey.organization_id == Binding.organization_id,
+                )).add_columns(InstallationKey.model, InstallationKey.os_version, InstallationKey.app_version,
+                    InstallationKey.last_seen_at, Binding.reason, sync.label("last_sync_at"),
+                    risk.label("account_apk_risk"), referral.label("referral_reason"))
+            if view == "referrals":
+                query = query.where(referral.is_not(None), Binding.ended_at.is_(None))
+            else:
+                query = query.where(Binding.ended_at.is_not(None) if view == "history" else Binding.state == view)
+    if view in {"apk", "notices", "alerts"}:
+        query = query.where(~select(UserRole.id).join(Role, Role.id == UserRole.role_id).where(
+            UserRole.user_id == User.id, Role.name == SUPER_ADMIN,
+        ).exists()) if not ctx.is_super_admin else query
     if view == "apk":
         if cursor:
             previous = await db.scalar(select(model.created_at).where(
-                model.id == cursor, admin_scope(ctx, model.organization_id)))
+                model.id == cursor, admin_scope(ctx, model.organization_id), visible_owner(ctx, model)))
             if not previous:
                 raise HTTPException(404, "cursor_unavailable")
             query = query.where(tuple_(model.created_at, model.id) < (previous, cursor))

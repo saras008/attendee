@@ -11,7 +11,7 @@ import {
   type ReactNode,
 } from "react";
 
-import { ApiError, sessionRequest } from "@/lib/api/client";
+import { api, ApiError, sessionRequest } from "@/lib/api/client";
 import { endpoints } from "@/lib/api/endpoints";
 import type { PermissionKey, SessionPayload } from "@/lib/api/types";
 import { hasPermission } from "@/lib/auth/permissions";
@@ -44,6 +44,25 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   });
 
   useEffect(() => {
+    if (!query.data?.user.web_session || query.data.user.monitor_only) return;
+    let lastSent = 0;
+    function activity(event: Event) {
+      if (!event.isTrusted || document.hidden || Date.now() - lastSent < 30_000) return;
+      lastSent = Date.now();
+      void api.post("auth/web/activity", {}).catch(() => { lastSent = 0; });
+    }
+    const events = ["pointerdown", "keydown", "wheel"];
+    events.forEach(name => window.addEventListener(name, activity, { passive: true }));
+    return () => events.forEach(name => window.removeEventListener(name, activity));
+  }, [query.data?.user.web_session, query.data?.user.monitor_only]);
+
+  useEffect(() => {
+    const channel = typeof BroadcastChannel === "undefined" ? null : new BroadcastChannel("session-mode");
+    if (channel) channel.onmessage = () => window.location.reload();
+    return () => channel?.close();
+  }, []);
+
+  useEffect(() => {
     function onUnauthorized() {
       void queryClient.invalidateQueries({ queryKey: ["session"] });
     }
@@ -71,7 +90,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   const { mutate: logoutMutate, isPending: isLoggingOut } = logoutMutation;
   const value = useMemo<SessionContextValue>(
     () => ({
-      session: data ?? null,
+      session: isError ? null : data ?? null,
       isLoading: isPending,
       isError,
       isSuperAdmin: Boolean(data?.permissions?.roles?.includes("super_admin")),

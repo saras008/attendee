@@ -1,3 +1,5 @@
+import hashlib
+import json
 from datetime import date
 import re
 from uuid import UUID, uuid4
@@ -61,8 +63,8 @@ def _generate_code(prefix: str, name: str) -> str:
     return f"{slug}-{suffix}" if slug else f"{prefix}-{uuid4().hex[:8].upper()}"
 
 
-def _is_active_contract(end_date: date | None, today: date) -> bool:
-    return end_date is None or end_date >= today
+def _is_active_contract(start_date: date, end_date: date | None, today: date) -> bool:
+    return start_date <= today and (end_date is None or end_date >= today)
 
 
 async def _build_rows(db: AsyncSession, offices: list[Office]) -> list[dict]:
@@ -132,7 +134,7 @@ async def _build_rows(db: AsyncSession, offices: list[Office]) -> list[dict]:
     rows = []
     for office in offices:
         today = today_by_office[office.id]
-        active = [c for c in contracts_by_office[office.id] if _is_active_contract(c.end_date, today)]
+        active = [c for c in contracts_by_office[office.id] if _is_active_contract(c.start_date, c.end_date, today)]
         primary = active[-1] if active else None
         expiring = [
             c for c in active
@@ -183,7 +185,10 @@ async def _build_rows(db: AsyncSession, offices: list[Office]) -> list[dict]:
 
 
 def _public(row: dict) -> dict:
-    return {key: value for key, value in row.items() if not key.startswith("_")}
+    public = {key: value for key, value in row.items() if not key.startswith("_")}
+    stable = {k: v for k, v in public.items() if k not in {"personnel_count", "present_today", "attendance_rate"}}
+    public["version"] = hashlib.sha256(json.dumps(stable, sort_keys=True, default=str).encode()).hexdigest()
+    return public
 
 
 async def list_site_clients(
@@ -195,6 +200,8 @@ async def list_site_clients(
     search: str | None = None,
     region: str | None = None,
     contract_status: str | None = None,
+    sort: str = "site_name",
+    office_id: UUID | None = None,
 ) -> dict:
     _require_reader(ctx)
     offices = list((await db.scalars(_scoped_offices_stmt(ctx).order_by(Office.name))).all())
@@ -228,6 +235,9 @@ async def list_site_clients(
     if contract_status:
         filtered = [row for row in filtered if row["contract_status"] == contract_status]
 
+    if office_id:
+        filtered = [row for row in filtered if row["id"] == office_id]
+    filtered.sort(key=lambda r: (r[sort.lstrip("-")], r["id"]), reverse=sort.startswith("-"))
     total = len(filtered)
     start = (page - 1) * page_size
     items = [_public(row) for row in filtered[start:start + page_size]]
@@ -311,7 +321,7 @@ async def create_site_client(
                 office_id=office.id,
                 service_line=line,
                 contract_reference=payload.contract_reference,
-                start_date=payload.contract_start_date or date.today(),
+                start_date=payload.contract_start_date or _local_today(office.timezone),
                 end_date=payload.contract_end_date,
                 status="active",
             )
@@ -343,6 +353,7 @@ async def _primary_active_contract(db: AsyncSession, office: Office) -> ClientSe
         .where(
             ClientServiceContract.office_id == office.id,
             ClientServiceContract.status == "active",
+            ClientServiceContract.start_date <= today,
             or_(ClientServiceContract.end_date.is_(None), ClientServiceContract.end_date >= today),
         )
         .order_by(ClientServiceContract.start_date.desc())
@@ -356,6 +367,12 @@ async def update_site_client(
 ) -> dict:
     office = await office_service.get(db, ctx, office_id)
     _require_manager(ctx, office.organization_id)
+
+    if payload.expected_version is not None:
+        office = await db.scalar(select(Office).where(Office.id == office_id, Office.deleted_at.is_(None))
+                                 .with_for_update().execution_options(populate_existing=True))
+        if not office or _public((await _build_rows(db, [office]))[0])["version"] != payload.expected_version:
+            raise ConflictError("Lokasi telah berubah. Muat ulang lalu periksa perubahan sebelum menyimpan.")
 
     field_map = {
         "site_name": "name",
@@ -380,16 +397,33 @@ async def update_site_client(
     if "status" in payload.model_fields_set and payload.status is not None:
         office = await office_service.update_status(db, ctx, office.id, payload.status, request)
 
-    if "service_lines" in payload.model_fields_set and payload.service_lines is not None:
-        desired = set(payload.service_lines)
-        existing = list((await db.scalars(
+    # The office form sends both fields. The list is authoritative, including
+    # when it is empty. Never rename a second contract via the legacy path.
+    if payload.service_lines is not None:
+        await db.scalar(select(Office.id).where(Office.id == office.id).with_for_update())
+        desired = set(payload.service_lines) if payload.contract_active is not False else set()
+        contracts = list((await db.scalars(
             select(ClientServiceContract).where(
+                ClientServiceContract.organization_id == office.organization_id,
                 ClientServiceContract.office_id == office.id,
-                ClientServiceContract.status == "active",
-            )
+            ).order_by(ClientServiceContract.start_date.desc(), ClientServiceContract.id)
         )).all())
+        today = _local_today(office.timezone)
+        existing = [
+            c for c in contracts
+            if c.status == "active" and _is_active_contract(c.start_date, c.end_date, today)
+        ]
+        if len({c.client_company_id for c in existing}) > 1:
+            raise ConflictError("Lokasi memiliki beberapa klien. Pilih kontrak per klien untuk mengubah layanan.")
         by_line = {contract.service_line: contract for contract in existing}
         client_company_id = existing[0].client_company_id if existing else None
+        if desired and client_company_id is None:
+            if not payload.client_name:
+                raise ValidationError("client_name is required to add a service line")
+            client = await _find_or_create_client(
+                db, ctx, office.organization_id, payload.client_name, request
+            )
+            client_company_id = client.id
         for contract in existing:
             if contract.service_line not in desired:
                 contract.status = "inactive"
@@ -403,20 +437,21 @@ async def update_site_client(
         for line in desired:
             contract = by_line.get(line)
             if contract is None:
-                if client_company_id is None:
-                    if not payload.client_name:
-                        raise ValidationError("client_name is required to add a service line")
-                    client = await _find_or_create_client(
-                        db, ctx, office.organization_id, payload.client_name, request
-                    )
-                    client_company_id = client.id
+                contract = next((
+                    old for old in contracts
+                    if old.client_company_id == client_company_id
+                    and old.service_line == line
+                    and old.contract_reference == payload.contract_reference
+                    and old.status == "inactive"
+                ), None)
+            if contract is None:
                 contract = ClientServiceContract(
                     organization_id=office.organization_id,
                     client_company_id=client_company_id,
                     office_id=office.id,
                     service_line=line,
                     contract_reference=payload.contract_reference,
-                    start_date=payload.contract_start_date or date.today(),
+                    start_date=payload.contract_start_date or _local_today(office.timezone),
                     end_date=payload.contract_end_date,
                     status="active",
                 )
@@ -431,6 +466,10 @@ async def update_site_client(
                 if contract.end_date is not None and contract.end_date < contract.start_date:
                     raise ValidationError("contract_end_date must not precede contract start date")
                 contract.status = "active"
+            try:
+                await db.flush()
+            except IntegrityError as exc:
+                raise ConflictError("Kontrak layanan sudah ada. Periksa nomor referensi kontrak.") from exc
             await log_audit(
                 db, ctx, action="site_client.contract_synced",
                 resource_type="client_service_contract",
@@ -444,7 +483,7 @@ async def update_site_client(
         "client_name", "service_line", "contract_reference",
         "contract_start_date", "contract_end_date", "contract_active",
     } & set(payload.model_fields_set)
-    if contract_fields:
+    if payload.service_lines is None and contract_fields:
         contract = await _primary_active_contract(db, office)
         created_contract = False
         if contract is None and (
@@ -463,7 +502,7 @@ async def update_site_client(
                 office_id=office.id,
                 service_line=payload.service_line or "security",
                 contract_reference=payload.contract_reference,
-                start_date=payload.contract_start_date or date.today(),
+                start_date=payload.contract_start_date or _local_today(office.timezone),
                 end_date=payload.contract_end_date,
                 status="active",
             )
@@ -500,7 +539,10 @@ async def update_site_client(
             contract.status = "inactive"
         else:
             contract.status = "active"
-        await db.flush()
+        try:
+            await db.flush()
+        except IntegrityError as exc:
+            raise ConflictError("Kontrak layanan sudah ada. Periksa nomor referensi kontrak.") from exc
         after = {
             "status": contract.status,
             "service_line": contract.service_line,

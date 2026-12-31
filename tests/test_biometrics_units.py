@@ -96,3 +96,23 @@ def test_verification_threshold_policy():
     uncalibrated_settings = settings.model_copy(update={"biometric_threshold_calibrated": False})
     uncalibrated = FaceVerificationService(uncalibrated_settings)
     assert uncalibrated.compare(np.array([1.0, 0.0]), np.array([1.0, 0.0])).status == "review_required"
+
+
+@pytest.mark.parametrize("value", [np.nan, np.inf, -np.inf])
+def test_nonfinite_embeddings_never_verify(value):
+    service = FaceVerificationService(settings)
+    bad, good = np.array([value, 1]), np.array([0, 1])
+    for pair in [(bad, good), (good, bad)]:
+        result = service.compare(*pair)
+        assert result.status == "rejected" and result.similarity_score == 0
+
+
+@pytest.mark.parametrize("challenge", ["blink", "smile", "turn_head_left", "turn_head_right"])
+def test_static_and_incomplete_frames_rejected(challenge):
+    from app.biometrics.services.face_liveness import ChallengeResponseLivenessService
+
+    service = ChallengeResponseLivenessService(settings)
+    frames = [np.random.default_rng(14).integers(0, 256, (128, 128, 3), dtype=np.uint8)] * 3
+    for count in (0, 2, 3):
+        result = service.evaluate(frames, [_detection()] * count, challenge, challenge)
+        assert result.status == "rejected"

@@ -11,10 +11,10 @@ from tests.conftest import auth_headers, engine, secondary_headers
 from tests.test_phase6_api import _create_employee, _create_office, _seed_attendance
 from tests.test_dashboard_summary_round1 import URL, JAKARTA, _place, _post
 
-LIVE_KEYS = {"active_employees", "employment", "roster", "roster_rows", "roster_pages",
+LIVE_KEYS = {"active_employees", "employment", "roster", "roster_rows", "roster_pages", "roster_details_allowed",
              "site_attendance", "running_shift", "kpis", "alerts", "unavailable_signals",
              "has_unfinished_shifts", "final_day"}
-QUEUE_KEYS = {"leave_pending", "leave_queue", "recent_activity", "activity_pages"}
+QUEUE_KEYS = {"leave_pending", "leave_queue", "recent_activity", "activity_pages", "alerts"}
 TRENDS_KEYS = {"period_start", "previous_start", "attendance", "comparison"}
 BASE_KEYS = {"generated_at", "snapshot_date", "snapshot_timezone", "organizations", "sites",
              "sites_with_different_local_date", "is_historical"}
@@ -104,13 +104,31 @@ def test_roster_rows_paginated_and_alerts_capped(client, seed):
     assert second["has_unfinished_shifts"] is True
     assert client.get(URL, headers=headers, params={"roster_page": 99}).json()["roster_rows"] == []
 
+    assert first["roster_details_allowed"]
+    assert client.get(URL, headers=headers, params={"roster_status": "invalid"}).status_code == 422
+
+    async def move_one_to_future():
+        async with AsyncSession(engine) as db:
+            assignment = (await db.scalars(select(RosterAssignment).where(
+                RosterAssignment.office_id == office_ids[0],
+            ))).first()
+            assignment.planned_start = datetime.now(JAKARTA) + timedelta(minutes=10)
+            await db.commit()
+    asyncio.run(move_one_to_future())
+    selected = client.get(URL, headers=headers, params={
+        "office_id": str(office_ids[0]), "sections": "live", "roster_status": "not_started",
+    }).json()
+    assert selected["roster"]["scheduled"] == 55
+    assert selected["roster"]["not_started"] == selected["roster_pages"] == 1
+    assert [row["status"] for row in selected["roster_rows"]] == ["not_started"]
+
     many_offices, _, _ = _seed_many(client, headers, org_id, 22, offices_count=22)
     alerts = client.get(URL, headers=headers, params={"sections": "live"}).json()["alerts"]
     assert len(alerts) <= 20
     assert len(many_offices) == 22
 
 
-def test_employee_names_redacted_without_employees_read(client, seed):
+def test_employee_names_redacted_without_employees_read(client, seed, monkeypatch):
     headers = auth_headers(client)
     org_id = seed["org"].id
     office = _create_office(client, headers, org_id)
@@ -133,7 +151,23 @@ def test_employee_names_redacted_without_employees_read(client, seed):
     assert response.status_code == 201, response.text
     _seed_attendance(org_id, employee.id, office["id"], now.date())
 
-    data = client.get(URL, headers=roleless, params={"office_id": office["id"], "sections": "live,queue"}).json()
+    params = {"office_id": office["id"], "sections": "live,queue"}
+    assert client.get(URL, headers=roleless, params=params).status_code == 403
+
+    # Keep the independent redaction check even when no roleless user can open the dashboard.
+    monkeypatch.setattr("app.phase6.dashboard_summary.EMPLOYEE_READ_ROLES", frozenset())
+    monkeypatch.setattr("app.phase6.summary_roster.EMPLOYEE_READ_ROLES", frozenset())
+    data = client.get(URL, headers=headers, params=params).json()
     assert data["roster_rows"]
     assert all(row["employee_name"] == "Petugas" for row in data["roster_rows"])
     assert all(item["employee_name"] == "Petugas" for item in data["recent_activity"])
+
+def test_restricted_roster_never_exposes_detail_pages():
+    from app.permissions.context import SQUAD_LEADER, TenantContext
+    from app.phase6.summary_roster import roster_details
+
+    ctx = TenantContext(user=None, roles={SQUAD_LEADER})
+    for selection in ("scheduled", "running", "not_checked_in_overdue"):
+        assert roster_details(ctx, [{}], [{}], selection, 1, datetime.now(JAKARTA)) == {
+            "roster_details_allowed": False, "roster_rows": [], "roster_pages": 0,
+        }

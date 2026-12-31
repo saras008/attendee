@@ -37,7 +37,7 @@ def decode_base64_image(
     if detected_format not in SUPPORTED_IMAGE_FORMATS:
         raise ValidationError("Unsupported image format")
     try:
-        with Image.open(BytesIO(raw)) as image:
+        with Image.open(BytesIO(raw), formats=(detected_format,)) as image:
             if image.format != detected_format:
                 raise ValidationError("Image content does not match its detected format")
             if image.width < MIN_IMAGE_DIMENSION or image.height < MIN_IMAGE_DIMENSION:

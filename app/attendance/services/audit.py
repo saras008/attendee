@@ -5,6 +5,7 @@ from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.logging_config import request_id_ctx
 from app.models.entities import AttendanceAuditLog
 from app.services.audit_service import redact
 
@@ -63,7 +64,8 @@ async def log_attendance_audit(
         decision=decision,
         before_data=_safe_data(before),
         after_data=_safe_data(after),
-        metadata_json=_clean(redact(metadata)) if metadata is not None else {},
+        metadata_json={**_clean(redact(metadata or {})), "category": "business",
+                       "request_id": request_id_ctx.get() or None},
     )
     db.add(entry)
     await db.flush()

@@ -1,0 +1,147 @@
+# Linux hosts. Selected through COMPOSE_FILE in the node's .env
+x-secure: &secure
+  init: true
+  restart: unless-stopped
+  security_opt: ["no-new-privileges:true"]
+  logging: {driver: json-file, options: {max-size: 20m, max-file: "7"}}
+x-app: &app
+  <<: *secure
+  cap_drop: [ALL]
+  read_only: true
+  tmpfs: [/tmp:size=128m]
+x-peer: &peer
+  PRIMARY_BIND_IP: ${PRIMARY_BIND_IP:?}
+  REPLICA_BIND_IP: ${REPLICA_BIND_IP:?}
+  DB_TLS_CA_B64: ${DB_TLS_CA_B64:?}
+  DB_TLS_CERT_B64: ${DB_TLS_CERT_B64:?}
+  DB_TLS_KEY_B64: ${DB_TLS_KEY_B64:?}
+services:
+  preflight:
+    <<: *app
+    build: {context: ./docker, dockerfile: cluster-check.Dockerfile}
+    restart: "no"
+    network_mode: none
+    volumes:
+      - .:/checkout:ro
+    command: [python, /check.py]
+    environment:
+      CLUSTER_NODE: ${CLUSTER_NODE:?}
+      CLUSTER_RELEASE: ${CLUSTER_RELEASE:?}
+      CI_RECEIPT_B64: ${CI_RECEIPT_B64:?}
+      APP_URL: ${APP_URL:?}
+      PRIMARY_BIND_IP: ${PRIMARY_BIND_IP:?}
+      REPLICA_BIND_IP: ${REPLICA_BIND_IP:?}
+      ATTENDANCE_DB_CIDR: ${ATTENDANCE_DB_CIDR:?}
+      REDIS_REPL_PASSWORD: ${REDIS_REPL_PASSWORD:?}
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?}
+      ATTENDANCE_API_PASSWORD: ${ATTENDANCE_API_PASSWORD:?}
+      ATTENDANCE_REPLICA_PASSWORD: ${ATTENDANCE_REPLICA_PASSWORD:?}
+      SECRET_KEY: ${SECRET_KEY:?}
+      STORAGE_SECRET_KEY: ${STORAGE_SECRET_KEY:?}
+      DEVICE_WEB_BFF_KEY: ${DEVICE_WEB_BFF_KEY:?}
+      ATTENDANCE_EVIDENCE_S3_ENDPOINT_URL: ${ATTENDANCE_EVIDENCE_S3_ENDPOINT_URL:?}
+  postgres:
+    <<: *secure
+    build: {context: ./docker, dockerfile: cluster-db.Dockerfile}
+    depends_on:
+      preflight: {condition: service_completed_successfully}
+    environment:
+      <<: *peer
+      RECEIPT_STANDBY: ${RECEIPT_STANDBY:?}
+    shm_size: 512mb
+    stop_grace_period: 1m
+    volumes: [postgres_data:/var/lib/postgresql/data]
+    tmpfs: [/run/receipt, /run/postgresql, /tmp]
+  redis:
+    <<: *secure
+    image: redis:7.4-alpine
+    read_only: true
+    depends_on:
+      preflight: {condition: service_completed_successfully}
+    environment:
+      <<: *peer
+      CLUSTER_NODE: ${CLUSTER_NODE:?}
+      REDIS_REPL_PASSWORD: ${REDIS_REPL_PASSWORD:?}
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?}
+    entrypoint: [sh, /opt/cluster-redis.sh]
+    command: [start]
+    volumes: [redis_data:/data, "./docker/cluster-redis.sh:/opt/cluster-redis.sh:ro"]
+    tmpfs: [/run/redis-tls:mode=0700]
+    healthcheck:
+      test: [CMD, sh, /opt/cluster-redis.sh, health]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+  api:
+    <<: *app
+    build: .
+    command: [uvicorn, app.main:app, --host, 0.0.0.0, --port, "8000"]
+    depends_on:
+      redis: {condition: service_healthy}
+      postgres: {condition: service_healthy}
+    healthcheck:
+      test: [CMD, curl, -fsS, http://127.0.0.1:8000/health/lb]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+    environment:
+      APP_ENV: production
+      APP_PROCESS: api
+      CLUSTER_NODE: ${CLUSTER_NODE:?}
+      CLUSTER_RELEASE: ${CLUSTER_RELEASE:?}
+      DB_TLS_CA_B64: ${DB_TLS_CA_B64:?}
+      RECEIPT_STANDBY: ${RECEIPT_STANDBY:?}
+      SEPARATE_QUEUE_WORKERS: "1"
+      MONITOR_REQUESTS: "1"
+      SECRET_KEY: ${SECRET_KEY:?}
+      DEVICE_WEB_BFF_KEY: ${DEVICE_WEB_BFF_KEY:?}
+      STORAGE_SECRET_KEY: ${STORAGE_SECRET_KEY:?}
+      RATE_LIMIT_ENABLED: "true"
+      SUPPORT_WRITES_ENABLED: "false"
+      WEB_MFA_ENABLED: "true"
+      WEB_MFA_ORIGIN: ${APP_URL:?}
+      CORS_ORIGINS: ${APP_URL:?}
+      DEVICE_BINDING_REQUIRED: "true"
+      DEVICE_BINDING_ENFORCE_ON_REFRESH: "true"
+      BIOMETRIC_ENABLED: "false"
+      SELFIE_RETENTION_POLICY: ${SELFIE_RETENTION_POLICY:?}
+      ATTENDANCE_EVIDENCE_ENABLED: ${ATTENDANCE_EVIDENCE_ENABLED:-false}
+      ATTENDANCE_EVIDENCE_STORAGE_BACKEND: s3
+      ATTENDANCE_EVIDENCE_S3_BUCKET: ${ATTENDANCE_EVIDENCE_S3_BUCKET:?}
+      ATTENDANCE_EVIDENCE_S3_REGION: ${ATTENDANCE_EVIDENCE_S3_REGION:?}
+      ATTENDANCE_EVIDENCE_S3_PREFIX: ${ATTENDANCE_EVIDENCE_S3_PREFIX:?}
+      ATTENDANCE_EVIDENCE_S3_ENDPOINT_URL: ${ATTENDANCE_EVIDENCE_S3_ENDPOINT_URL:?}
+      ATTENDANCE_EVIDENCE_S3_ACCESS_KEY_ID: ${ATTENDANCE_EVIDENCE_S3_ACCESS_KEY_ID:?}
+      ATTENDANCE_EVIDENCE_S3_SECRET_ACCESS_KEY: ${ATTENDANCE_EVIDENCE_S3_SECRET_ACCESS_KEY:?}
+  web:
+    <<: *app
+    build:
+      context: ./frontend
+      args:
+        CLUSTER_RELEASE: ${CLUSTER_RELEASE:?}
+        NEXT_PUBLIC_APP_URL: ${APP_URL:?}
+        NEXT_PUBLIC_PREVIEW_PAGES_ENABLED: "false"
+    depends_on: [api]
+    tmpfs: [/tmp:size=64m, /app/.next/cache:size=64m]
+    environment:
+      APP_URL: ${APP_URL:?}
+      NEXT_PUBLIC_APP_URL: ${APP_URL:?}
+      NEXT_PUBLIC_PREVIEW_PAGES_ENABLED: "false"
+      BACKEND_ORIGIN: http://api:8000
+      BACKEND_BASE_PATH: /api/v1
+      DEVICE_WEB_BFF_KEY: ${DEVICE_WEB_BFF_KEY:?}
+      COOKIE_SECURE: "true"
+      COOKIE_SAME_SITE: lax
+    healthcheck:
+      test: [CMD, node, -e, "fetch('http://127.0.0.1:3000/api/health/lb').then(r=>process.exit(r.status===200?0:1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+volumes:
+  postgres_data:
+  redis_data:
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: ${ATTENDANCE_DB_CIDR:?}

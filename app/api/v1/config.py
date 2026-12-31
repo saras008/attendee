@@ -32,6 +32,13 @@ async def update_feature_flag(
 ):
     if not ctx.is_super_admin:
         raise ForbiddenError("Only super admin can change feature flags")
+    from app.services.independent_review import require_review
+    flags = await get_feature_flags()
+    if name not in flags:
+        raise ForbiddenError("Unknown feature flag")
+    await require_review(db, ctx, "Konfigurasi keamanan", name, [flags[name], payload.value],
+                         f"{name} · {flags[name]} → {payload.value}", global_only=True)
+    await db.commit()
     flags = await set_feature_flag(name, payload.value)
     await log_audit(
         db=db,
@@ -42,4 +49,5 @@ async def update_feature_flag(
         resource_id=None,
         after={"name": name, "value": payload.value},
     )
+    await db.commit()
     return flags

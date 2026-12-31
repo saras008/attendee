@@ -1,0 +1,48 @@
+{
+  "incident_utc": "2026-12-31T13:52:47.645669+00:00",
+  "environment": "local_synthetic",
+  "tables": 29,
+  "rpo_seconds": 0.668,
+  "rto_seconds": 31.406,
+  "proofs": 1,
+  "missing": 0,
+  "duplicates": 0,
+  "old_rejected": true,
+  "tampered_rejected": true,
+  "pitr": true,
+  "ready": true,
+  "passed": true,
+  "api_checks": [
+    {
+      "method": "GET",
+      "path": "/health/ready",
+      "status": 200
+    },
+    {
+      "method": "POST",
+      "path": "/auth/login",
+      "status": 200
+    },
+    {
+      "method": "GET",
+      "path": "/attendance/sync/batches/{batch_id}",
+      "status": 200
+    },
+    {
+      "method": "POST",
+      "path": "/guard/sos",
+      "status": 201
+    },
+    {
+      "method": "POST",
+      "path": "/guard/sos",
+      "status": 409
+    }
+  ],
+  "scripts_sha256": {
+    "scripts/test-isolated.sh": "53d9482c88b9104e5c20e9220321d55235b5e58fcd148cd05e6a87b75aa1c545",
+    "scripts/recovery_drill.py": "9214d337d1c518090ee31a294da850880c2f408cf3250fb9e3eb5ddf4d8de8cb",
+    "app/backups/reconcile.py": "5183163c1cd954523ffa903d5c71c0f383b413dbbefefe1fda101226cef60540",
+    "app/backups/vault.py": "91c343a395e4ac9331bae43a9fdae1e920eab1473e73b308e26087357d391179"
+  }
+}

@@ -147,14 +147,14 @@ Pengujian integrasi menggunakan PostGIS terisolasi dan data sintetis dalam [test
 
 Jalankan migrasi `0067_policy_description` sebelum menggunakan portal baru. Deskripsi menjelaskan tujuan kebijakan, sedangkan alasan perubahan dicatat per versi.
 
-Di tab **Kebijakan Absensi**, pilih kartu ringkasan untuk menyaring daftar, lalu buka detail untuk membandingkan versi. HR dan superadmin dapat membuat atau menyalin kebijakan di editor enam langkah. Setiap penyimpanan membuat versi draf baru. Menghapus draf yang belum diajukan hanya menghapus versi yang dipilih dan mencatat tindakan di audit. Aturan aktif tetap berlaku selama penyusunan draf. Pengajuan, persetujuan dan publikasi masuk tahap 4.
+Di tab **Kebijakan Absensi**, pilih kartu ringkasan untuk menyaring daftar, lalu buka detail untuk membandingkan versi. HR dan superadmin dapat membuat atau menyalin kebijakan di editor enam langkah. Setiap penyimpanan membuat versi draf baru. Menghapus draf yang belum diajukan hanya menghapus versi yang dipilih dan mencatat tindakan di audit. Seri yang memiliki lebih dari satu versi dan seluruh versinya masih draf belum berlaku dapat dihapus lewat **Hapus kebijakan** dengan alasan wajib; pemberitahuan draf tersebut ikut dibersihkan. Aturan aktif tetap berlaku selama penyusunan draf, dan versi yang pernah berlaku hanya dapat diarsipkan. Pengajuan, persetujuan dan publikasi masuk tahap 4.
 
 Portal menggunakan rute di bawah `/api/v1/admin/attendance-policies` dalam organisasi sesi pengguna.
 
 - `GET /catalog` menyediakan daftar versi, lokasi dan jabatan. Supervisor hanya dapat membaca kebijakan aktif dalam cakupannya.
 - `POST /impact` membandingkan aturan efektif sebelum dan sesudah usulan serta menandai periode yang bertumpang tindih. Seorang karyawan dihitung sekali bila ada perubahan pada penempatan aktif di awal periode atau pada penugasan mendatang dalam periode tersebut. Jumlah shift hanya mencakup penugasan mendatang yang terdampak.
 - `GET /assignments` dan `POST /simulate` menggunakan penugasan nyata. Supervisor hanya dapat menyimulasikan bawahan langsung di lokasi yang diizinkan. Hasil berdasarkan waktu dan jarak masukan, tanpa verifikasi perangkat atau biometrik dan tanpa membuat catatan absensi.
-- `POST /drafts` menyimpan versi dan `DELETE /drafts/{draft_id}` menghapus satu draf. Server memeriksa izin pengelolaan organisasi untuk kedua operasi.
+- `POST /drafts` menyimpan versi dan `DELETE /drafts/{draft_id}` menghapus satu draf. `DELETE /series/{series_id}?reason=...` menghapus seri yang seluruh versinya draf belum berlaku beserta pemberitahuannya; rujukan operasional, versi legacy, versi pernah berlaku, atau versi menunggu persetujuan ditolak dengan `409`. Server memeriksa izin pengelolaan organisasi untuk operasi tersebut dan mencatat penghapusan di audit.
 
 ## Implementasi tahap 4
 
@@ -173,6 +173,10 @@ Terapkan migrasi `0068_policy_workflow` sebelum menjalankan API baru. Setelah or
 Pengiriman eksternal diperiksa setiap menit. Email administratif menggunakan konfigurasi SMTP perangkat jika `DEVICE_NOTIFICATIONS_ENABLED` aktif. Untuk push, konfigurasikan `POLICY_PUSH_URL` berupa URL HTTPS relay dan `POLICY_PUSH_TOKEN` melalui pengelola rahasia. Relay menerima POST JSON berisi `organization_id`, `user_id`, dan `message` dengan bearer token dan header `Idempotency-Key`. Relay bertanggung jawab memetakan akun ke perangkat dan mencegah pengiriman ganda. Tanpa konfigurasi, pesan tetap di antrean. Pengujian memakai pengganti lokal untuk kedua jalur pengiriman. Integrasi aplikasi seluler masuk tahap 5.
 
 ## Implementasi tahap 5
+
+Sebelum membuka kamera dan saat menerima absen masuk, server memeriksa apakah shift sebelumnya masih dalam batas pulang. Setelah batas tersebut lewat, karyawan dapat memulai hari kerja baru atau penugasan roster lain. Shift tetap memakai akhir jadwal ditambah toleransi pulang, sedangkan shift fleksibel memakai akhir jendela kerja. Jika catatan lama tidak menyimpan akhir jadwal, batasnya 24 jam sejak masuk ditambah toleransi pulang (bawaan 120 menit). Absen masuk ganda pada shift yang sama tetap ditolak. Jam pulang yang kosong tetap menunggu koreksi supervisor atau HR dan tidak diisi otomatis.
+
+Kolom Verifikasi menghitung ulang penanda `missing_check_out` saat daftar catatan dimuat. Penanda ini hanya berlaku jika karyawan sudah masuk, batas pulang terlewati, dan jam pulang masih kosong. Penanda lama pada catatan yang sudah selesai tidak memengaruhi verifikasi. Keterlambatan dan pulang awal tetap dihitung terpisah.
 
 Aplikasi Flutter membaca ringkasan `policy` dari sesi masuk atau pulang. Server memilih lokasi, tanggal bertugas, dan penugasan dari data karyawan. Ringkasan menampilkan jadwal dalam zona waktu lokasi, batas waktu, toleransi shift, radius, bukti identitas, dan izin luring. Saat pulang, aplikasi mengikuti jadwal yang disimpan ketika masuk meskipun shift melewati tengah malam. Sesi lama tanpa ringkasan tetap mengikuti konfigurasi fitur sebelumnya.
 

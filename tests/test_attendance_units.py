@@ -30,7 +30,7 @@ def test_checkout_conflict_distinguishes_completed_workday(monkeypatch, already_
     now = datetime(2026, 12, 12, 8, 0, tzinfo=timezone.utc)
     employee = SimpleNamespace(id=uuid4())
     ctx = SimpleNamespace(organization_id=uuid4())
-    db = SimpleNamespace(get=AsyncMock(return_value=SimpleNamespace(timezone="Asia/Jakarta")))
+    db = SimpleNamespace(scalar=AsyncMock(return_value=employee.id), get=AsyncMock(return_value=SimpleNamespace(timezone="Asia/Jakarta")))
     payload = SimpleNamespace(
         idempotency_key="checkout-test-key", client_event_id=None,
         session_id=uuid4(), session_token="test-session-token",
@@ -78,7 +78,7 @@ def test_calculator_is_deterministic_and_uses_whole_minutes():
     assert first.late_minutes == 15
     assert first.break_minutes == 45
     assert first.actual_work_minutes == 7 * 60 + 20
-    assert first.overtime_minutes == 0
+    assert first.overtime_minutes == 30  # The threshold qualifies the entire interval.
     assert first.attendance_status == "late"
     assert "late_arrival" in first.exception_codes
 
@@ -150,7 +150,7 @@ def test_calculator_overtime_break_cap_and_flexible_window():
     )
     assert result.break_minutes == 30
     assert result.actual_work_minutes == 9 * 60 + 45
-    assert result.overtime_minutes == 90
+    assert result.overtime_minutes == 105
     assert result.late_minutes == 0
     assert "overtime" in result.exception_codes
 
@@ -300,6 +300,14 @@ def test_geofence_uses_postgis_distance_and_accuracy(seed):
                 latitude=0.0001, longitude=0.0001, gps_accuracy_meters=10,
                 policy=policy, device_timestamp=now, server_timestamp=now,
             )
+            # One degree of longitude at the equator spans 111319.49 metres.
+            for metres, expected in ((99.99, "inside"), (100.01, "outside")):
+                edge = await validate_geofence(
+                    db, organization_id=org.id, office_id=office.id,
+                    latitude=0, longitude=metres / 111319.490793, gps_accuracy_meters=50,
+                    policy=policy, device_timestamp=now, server_timestamp=now,
+                )
+                assert edge.status == expected
             assert inside.status == "inside"
             assert inside.distance_meters is not None and inside.distance_meters < 100
 
@@ -335,3 +343,28 @@ def test_geofence_uses_postgis_distance_and_accuracy(seed):
                 )
 
     asyncio.run(scenario())
+
+
+def test_overnight_checkout_deadline_is_inclusive(monkeypatch):
+    end = datetime(2026, 12, 29, 23, tzinfo=timezone.utc)
+    active = SimpleNamespace(
+        attendance_date=date(2026, 12, 29), scheduled_check_out=end,
+        policy_snapshot={"allowed_late_checkout_minutes": 30}, roster_assignment_id=uuid4(),
+    )
+    monkeypatch.setattr(attendance_engine, "get_open_record", AsyncMock(return_value=active))
+    ctx = SimpleNamespace(organization_id=uuid4())
+    deadline = end + timedelta(minutes=30)
+
+    async def check(at, day, duty=None):
+        await attendance_engine.require_available_shift(None, ctx, uuid4(), day, duty, at)
+
+    tomorrow = date(2026, 12, 30)
+    with pytest.raises(ConflictError):
+        asyncio.run(check(deadline, tomorrow))
+    after = deadline + timedelta(seconds=1)
+    asyncio.run(check(after, tomorrow))
+    with pytest.raises(ConflictError):
+        asyncio.run(check(after, active.attendance_date, SimpleNamespace(id=active.roster_assignment_id)))
+    asyncio.run(check(after, active.attendance_date, SimpleNamespace(id=uuid4())))
+    active.policy_snapshot = {"work_window": {"kind": "flexible", "window_end": end.isoformat()}}
+    assert attendance_engine.checkout_deadline(active) == end

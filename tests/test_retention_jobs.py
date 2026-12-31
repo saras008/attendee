@@ -68,9 +68,9 @@ def test_location_retention_scrubs_old_coordinates(client, seed, employee):
     assert record.verification_metadata["location_scrubbed"] is True
 
 
-def test_biometric_template_job_skips_when_feature_disabled(client, seed):
+def test_biometric_template_job_runs_when_feature_disabled(client, seed):
     async def scenario():
         async with AsyncSession(engine, expire_on_commit=False) as db:
             return await prune_expired_templates(db)
 
-    assert asyncio.run(scenario())["skipped"] == 1
+    assert asyncio.run(scenario())["skipped"] == 0

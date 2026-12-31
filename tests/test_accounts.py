@@ -4,7 +4,7 @@ from tests.conftest import auth_headers, secondary_headers
 def _employee(client, seed, number="ACC-1", email="acc@primary.example.com"):
     response = client.post(
         f"/api/v1/employees?organization_id={seed['org'].id}", headers=auth_headers(client),
-        json={"employee_number": number, "full_name": "Account User", "email": email},
+        json={"employee_number": number, "full_name": f"Account User {number}", "email": email},
     )
     assert response.status_code == 201, response.text
     return response.json()
@@ -58,7 +58,7 @@ def test_hr_bulk_creates_accounts_with_scoped_roles_and_one_time_passwords(clien
 
     committed = client.post(url, headers=hr, json={**payload, "dry_run": False})
     assert committed.status_code == 200, committed.text
-    assert committed.headers["cache-control"] == "no-store"
+    assert set(committed.headers["cache-control"].split(", ")) == {"private", "no-store"}
     rows = {row["employee_id"]: row for row in committed.json()}
     assert rows[employee["id"]]["status"] == rows[leader["id"]]["status"] == "created"
     assert rows[invalid["id"]]["status"] == "failed"
@@ -172,3 +172,19 @@ def test_roles_can_be_replaced(client, seed):
     )
     assert response.status_code == 200, response.text
     assert [role["name"] for role in response.json()["roles"]] == ["auditor"]
+
+
+def test_hr_cannot_manage_global_admin(client, seed):
+    hr = secondary_headers(client, seed, email="hr-admin@example.com", roles=["hr_admin"])
+    path = "/api/v1/admin/users"
+    target = f"{path}/{seed['admin'].id}"
+    payload = {"email": "admin2@example.com", "full_name": "Test", "password": seed["admin_password"],
+               "organization_id": str(seed["org"].id), "roles": [{"name": "super_admin"}]}
+    assert client.post(path, headers=hr, json=payload).status_code == 403
+    assert client.patch(target + "/email", headers=hr, json={"email": payload["email"]}).status_code == 403
+    assert client.patch(target + "/status", headers=hr, json={"is_active": False}).status_code == 403
+    assert client.post(target + "/reset-password", headers=hr, json={"new_password": payload["password"]}).status_code == 403
+    assert client.get(target + "/device", headers=hr).status_code == 403
+    assert client.delete(target, headers=hr).status_code == 403
+    payload["roles"] = [{"name": "hr_admin"}]
+    assert client.post(path, headers=auth_headers(client), json=payload).status_code == 422

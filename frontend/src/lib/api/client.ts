@@ -5,6 +5,7 @@ export class ApiError extends Error {
   constructor(
     message: string,
     readonly status: number,
+    readonly code?: string,
   ) {
     super(message);
     this.name = "ApiError";
@@ -15,6 +16,7 @@ export interface ApiRequestOptions extends Omit<RequestInit, "body"> {
   params?: Record<string, unknown>;
   json?: unknown;
   form?: FormData;
+  binary?: Blob;
   asBlob?: boolean;
 }
 
@@ -68,7 +70,7 @@ async function parseError(response: Response): Promise<string> {
 }
 
 export async function apiRequest<T>(path: string, options: ApiRequestOptions = {}): Promise<T> {
-  const { params, json, form, asBlob, headers: incomingHeaders, ...rest } = options;
+  const { params, json, form, binary, asBlob, headers: incomingHeaders, ...rest } = options;
   const headers = new Headers(incomingHeaders);
   const method = (rest.method ?? "GET").toUpperCase();
 
@@ -81,7 +83,8 @@ export async function apiRequest<T>(path: string, options: ApiRequestOptions = {
   if (!headers.has("Accept")) headers.set("Accept", "application/json");
 
   let body: BodyInit | undefined;
-  if (form) body = form;
+  if (binary) body = binary;
+  else if (form) body = form;
   else if (json !== undefined) body = JSON.stringify(json);
 
   const url = `${backendPath(path)}${toQueryString(params ?? {})}`;
@@ -100,7 +103,14 @@ export async function apiRequest<T>(path: string, options: ApiRequestOptions = {
   }
 
   if (!response.ok) {
-    throw new ApiError(await parseError(response), response.status);
+    const code = response.status === 409
+      ? await response.clone().json().then(body => body?.code).catch(() => undefined)
+      : undefined;
+    const message = await parseError(response);
+    if (response.status === 503 && message.includes("Pemeliharaan database") && typeof window !== "undefined") {
+      window.dispatchEvent(new CustomEvent("sa:maintenance"));
+    }
+    throw new ApiError(message, response.status, code);
   }
   if (response.status === 204) return undefined as T;
 

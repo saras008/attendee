@@ -27,6 +27,7 @@ def sign(key, challenge):
 
 
 def test_device_proofs(client, enrolled_employee, monkeypatch):
+    monkeypatch.setattr(get_settings(), "web_mfa_enabled", True)
     settings = get_settings()
     key = ec.generate_private_key(ec.SECP256R1())
     other = ec.generate_private_key(ec.SECP256R1())
@@ -79,3 +80,31 @@ def test_registration_requires_existing_template(client, employee, monkeypatch):
     assert client.post(LOGIN, json=payload).status_code == 409
     monkeypatch.setattr(settings, "app_env", "production")
     assert client.post(LOGIN, json=payload).status_code == 403
+
+
+def test_terminated_employee_cannot_reuse_registered_device(client, enrolled_employee, monkeypatch):
+    from tests.conftest import auth_headers
+
+    admin = auth_headers(client)
+    settings = get_settings()
+    monkeypatch.setattr(settings, "device_proofs_enabled", True)
+    monkeypatch.setattr(settings, "device_registration_enabled", True)
+    key = ec.generate_private_key(ec.SECP256R1())
+    device = installation(key)
+
+    def login(**extra):
+        return client.post(LOGIN, json={
+            "email": EMPLOYEE_FIXTURE_EMAIL, "password": ADMIN_PASSWORD,
+            "installation": {**device, **extra},
+        })
+
+    tokens = login(proof=sign(key, login().json())).json()
+    pending = sign(key, login().json())
+    path = f"/api/v1/employees/{enrolled_employee['employee_id']}/status"
+    assert client.patch(path, headers=admin, json={
+        "status": "inactive", "employment_status": "terminated",
+    }).status_code == 200
+    assert login(proof=pending).status_code == 401
+    assert client.post(REFRESH, json={
+        "refresh_token": tokens["refresh_token"], "installation": device,
+    }).status_code == 401

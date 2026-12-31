@@ -1,5 +1,7 @@
+import asyncio
+
 from tests.biometric_fixtures import frames_for
-from tests.conftest import auth_headers
+from tests.conftest import auth_headers, record_face_consent
 
 
 def _create_session(client, headers):
@@ -84,6 +86,7 @@ def test_self_enrollment_is_not_advertised_while_biometrics_are_disabled(client,
 
 def test_self_enrollment_waits_for_hr_approval(client, seed, employee, monkeypatch):
     _enable_self_enrollment(monkeypatch)
+    asyncio.run(record_face_consent(seed, employee["employee_id"]))
     headers = employee["headers"]
     created = client.post("/api/v1/biometrics/me/enrollment-sessions", headers=headers)
     assert created.status_code == 201, created.text
@@ -126,6 +129,7 @@ def test_self_enrollment_waits_for_hr_approval(client, seed, employee, monkeypat
 
 def test_employee_cannot_approve_own_enrollment(client, seed, employee, monkeypatch):
     _enable_self_enrollment(monkeypatch)
+    asyncio.run(record_face_consent(seed, employee["employee_id"]))
     headers = employee["headers"]
     session = client.post("/api/v1/biometrics/me/enrollment-sessions", headers=headers).json()
     response = client.post(

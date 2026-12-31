@@ -136,3 +136,5 @@ Di Laporan → Rekap, pilih satu lokasi lalu buka **Dokumen resmi & unduhan**. I
 - Pasang dependensi requirements.txt dan migrasi 0058_report_editions pada lingkungan target sebelum menjalankan versi baru. Rollback disetop bila riwayat masih ada. Pastikan pekerja aktif untuk pemrosesan dan pembersihan berkala.
 - PDF menggunakan logo PNG lokal organisasi pada app/phase6/logos/<UUID organisasi>.png. Bila tidak tersedia, gunakan inisial organisasi. Pengesahan menampilkan identitas akun dan waktu tindakan dalam WIB. Penerbitan menyimpan versi internal dan tidak mengirim dokumen kepada pihak lain.
 
+
+Lihat [Rekap kehadiran berfoto](rekap-berfoto.md) untuk pengaturan kontrak, worker, verifikasi FINAL dan retensi.

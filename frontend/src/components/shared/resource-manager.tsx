@@ -355,7 +355,7 @@ export function ResourceManager({
             ) : null}
             {extraActions?.(row)}
             {writeAllowed ? (
-              <Button variant="ghost" size="icon" onClick={() => openEdit(row)} aria-label="Edit record">
+              <Button variant="ghost" size="icon" onClick={() => openEdit(row)} aria-label="Edit record" data-tooltip="Ubah data">
                 <Pencil />
               </Button>
             ) : null}
@@ -364,7 +364,7 @@ export function ResourceManager({
                 variant="ghost"
                 size="icon"
                 onClick={() => setDeleting(row)}
-                aria-label="Remove record"
+                aria-label="Remove record" data-tooltip="Hapus data"
                 className="text-destructive"
               >
                 ×

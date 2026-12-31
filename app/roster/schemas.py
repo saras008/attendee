@@ -11,7 +11,7 @@ class RosterPostCreate(BaseModel):
     office_id: UUID
     name: str = Field(min_length=1, max_length=150)
     code: str = Field(min_length=1, max_length=50)
-    service_line: str = Field(default="security", pattern="^(security|cleaning|manpower|other)$")
+    service_line: str = Field(default="security", pattern="^(security|cleaning|manpower|other|driver)$")
     require_handover_for_checkout: bool = False
     status: str = Field(default="active", pattern="^(active|inactive|archived)$")
     metadata: dict = Field(default_factory=dict)
@@ -35,7 +35,7 @@ class RosterAssignmentCreate(BaseModel):
     post_id: UUID
     employee_id: UUID
     shift_id: UUID | None = None
-    service_line: str = Field(default="security", pattern="^(security|cleaning|manpower|other)$")
+    service_line: str = Field(default="security", pattern="^(security|cleaning|manpower|other|driver)$")
     duty_date: date
     planned_start: datetime
     planned_end: datetime
@@ -49,6 +49,7 @@ class RosterAssignmentCreate(BaseModel):
 
 
 class RosterAssignmentResponse(ORMModel):
+    employee_name: str | None = None
     id: UUID
     organization_id: UUID
     office_id: UUID
@@ -122,7 +123,7 @@ class HandoverCardResponse(BaseModel):
     incident_count: int
 
 
-class BkoAssignmentCreate(BaseModel):
+class BkoAssignmentCreate(BaseModel, extra="forbid"):
     office_id: UUID
     post_id: UUID
     replacement_employee_id: UUID

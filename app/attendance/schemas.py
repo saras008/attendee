@@ -1,4 +1,4 @@
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
@@ -18,7 +18,17 @@ class AttendanceSessionCreate(BaseModel):
     office_id: UUID | None = None
 
 
+class CheckoutCorrection(BaseModel):
+    actual_check_out: AwareDatetime
+    reason: OutsideGeofenceReason
+    evidence: OutsideGeofenceReason
+
+
 class SessionPolicy(BaseModel):
+    unscheduled: bool = False
+    target_latitude: float | None = None
+    target_longitude: float | None = None
+    max_accuracy_meters: float | None = None
     name: str
     office: str
     workday: date
@@ -38,6 +48,8 @@ class SessionPolicy(BaseModel):
 
 
 class AttendanceSessionResponse(ORMModel):
+    offline_grant_id: UUID | None = None
+    offline_grant_required: bool = False
     policy: SessionPolicy | None = None
     requires_selfie: bool = False
     requires_gps_capture: bool = False
@@ -159,6 +171,15 @@ class AttendanceLocationReview(BaseModel):
 
 
 class AttendanceRecordResponse(ORMModel):
+    review_version: str | None = None
+    requires_hr: bool | None = None
+    can_decide: bool | None = None
+    clarification: str | None = None
+    organization_name: str | None = None
+    service_line: str | None = None
+    post_name: str | None = None
+    office_timezone: str | None = None
+    emergency_review: dict | None = None
     roster_assignment_id: UUID | None = None
     assignment_review_required: bool = False
     id: UUID
@@ -173,6 +194,7 @@ class AttendanceRecordResponse(ORMModel):
     attendance_date: date | None
     scheduled_check_in: datetime | None
     scheduled_check_out: datetime | None
+    checkout_deadline: datetime | None = None
     actual_check_in: datetime | None
     actual_check_out: datetime | None
     check_in_status: str | None
@@ -258,6 +280,24 @@ class AttendanceBreakResponse(ORMModel):
 
 
 class SyncItem(BaseModel):
+    grant_id: UUID | None = None
+    signed_capture: str | None = Field(default=None, max_length=16_000_000)
+    signature: str | None = Field(default=None, max_length=160)
+
+    @model_validator(mode="before")
+    @classmethod
+    def unpack_signed_capture(cls, value):
+        # Parse exactly the bytes signed by Android. No unsigned field overrides.
+        if isinstance(value, dict) and "signed_capture" in value:
+            import json
+            if set(value) != {"grant_id", "signed_capture", "signature"} or not isinstance(value["signed_capture"], str):
+                raise ValueError("Invalid signed envelope")
+            body = json.loads(value["signed_capture"])
+            if not isinstance(body, dict) or body.keys() & value.keys():
+                raise ValueError("Invalid signed capture")
+            return {**body, **value}
+        return value
+
     client_event_id: str = Field(min_length=8, max_length=100)
     idempotency_key: str = IDEMPOTENCY
     event_type: EVENT_TYPES
@@ -273,6 +313,14 @@ class SyncItem(BaseModel):
     device_timestamp: datetime
     outside_geofence_reason: OutsideGeofenceReason | None = None
     biometric_evidence: BiometricEvidence | None = None
+
+    @model_validator(mode="after")
+    def normalize_legacy_timestamp(self):
+        if self.device_timestamp.utcoffset() is None:
+            if self.signed_capture is not None or self.grant_id is not None or self.signature is not None:
+                raise ValueError("Signed captures require an explicit time zone")
+            self.device_timestamp = self.device_timestamp.replace(tzinfo=timezone.utc)
+        return self
 
     @field_validator("latitude", "longitude", "gps_accuracy_meters")
     @classmethod
@@ -329,6 +377,7 @@ class DecisionRequest(BaseModel):
 
 
 class AttendanceReviewRequest(BaseModel):
+    review_version: str | None = Field(default=None, min_length=1, max_length=128)
     decision: Literal["approve", "reject"]
     comments: str | None = Field(default=None, max_length=1000)
 
@@ -445,6 +494,7 @@ class PolicyRules(BaseModel):
 
 
 class VersionRules(PolicyRules, extra="forbid"):
+    allow_unscheduled_attendance: bool = False
     outside_geofence_action: Literal["review", "reject"] = "reject"
     allowed_early_checkin_minutes: int = Field(default=60, ge=0, le=1440)
     max_gps_accuracy_meters: int = Field(default=50, ge=1)
@@ -598,3 +648,23 @@ class LeaveAbsenceResponse(ORMModel):
     external_reference: str | None
     status: str
     created_at: datetime | None = None
+
+
+class EmergencyAttendance(BaseModel):
+    employee_id: UUID
+    assignment_id: UUID
+    event_type: EVENT_TYPES
+    event_time: AwareDatetime
+    identity_check: Literal["employee_badge", "in_person_roster"]
+    identity_verified: Literal[True]
+    reason: Annotated[str, StringConstraints(strip_whitespace=True, min_length=5, max_length=500)]
+    evidence: Annotated[str, StringConstraints(strip_whitespace=True, min_length=10, max_length=1000)]
+    idempotency_key: str = IDEMPOTENCY
+    recovered_capture: SyncItem | None = None
+
+
+class DutyMatrixRow(BaseModel):
+    employee_id: UUID
+    employee_name: str | None
+    employee_number: str | None
+    records: list[AttendanceRecordResponse]

@@ -7,15 +7,21 @@ matches what the client declared.
 
 import asyncio
 import base64
+import hashlib
+import io
 import logging
 from datetime import date
 from uuid import UUID
 
+from PIL import Image
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.backups.receipts import required
+from app.core.config import get_settings
 from app.core.exceptions import AppError, StorageUnavailableError, ValidationError
+from app.services.media_object_keys import key_prefix
+from app.services.media_object_keys import object_key as photo_object_key
 from app.services.media_references import lock_media_key
-from app.services.media_object_keys import key_prefix, object_key as photo_object_key
 from app.services.storage_profile_service import build_s3_client, get_target_for_profile_id
 
 logger = logging.getLogger("smart_attendance.direct_upload")
@@ -23,7 +29,22 @@ logger = logging.getLogger("smart_attendance.direct_upload")
 
 def _read_object(client, *, bucket: str, object_key: str) -> bytes:
     response = client.get_object(Bucket=bucket, Key=object_key)
-    return response["Body"].read()
+    stream = response["Body"]
+    try:
+        return stream.read(get_settings().max_upload_bytes + 1)
+    finally:
+        stream.close()
+
+
+def _check_jpeg(data: bytes) -> None:
+    # Restrict the decoder before parsing untrusted data and bound decoded memory.
+    try:
+        with Image.open(io.BytesIO(data), formats=["JPEG"]) as image:
+            if any(n < 64 or n > 2048 for n in image.size):
+                raise ValidationError("Photo dimensions must be between 64 and 2048 px")
+            image.load()
+    except (Image.DecompressionBombError, OSError, ValueError) as exc:
+        raise ValidationError("Invalid JPEG image") from exc
 
 
 def _storage_error(action: str, exc: Exception) -> AppError:
@@ -56,8 +77,11 @@ async def verify_direct_upload(
     object_key: str,
     storage_profile_id: UUID,
     byte_size: int,
+    expected_sha256: str | None = None,
     operational_date: date | None = None,
 ) -> dict:
+    if not 0 < byte_size <= get_settings().max_upload_bytes:
+        raise ValidationError("Invalid photo size")
     legacy_prefix = f"tenants/{organization_id}/{category}/"
     prefix = key_prefix(organization_id, category)
     if not object_key.startswith((prefix, legacy_prefix)):
@@ -86,6 +110,23 @@ async def verify_direct_upload(
         raise ValidationError("Uploaded object size does not match the declaration")
     if head.get("ContentType") != "image/jpeg":
         raise ValidationError("Uploaded object content type is invalid")
+    if expected_sha256 and required(get_settings()):
+        # A still-valid PUT URL must never point at the final proof.
+        from app.services.attendance_evidence_service import put_storage_bytes
+        from app.services.media_object_keys import server_photo_key
+
+        try:
+            data = await asyncio.to_thread(_read_object, build_s3_client(target),
+                                           bucket=target.bucket, object_key=object_key)
+        except Exception as exc:
+            raise _storage_error("read", exc) from exc
+        if len(data) != byte_size or hashlib.sha256(data).hexdigest() != expected_sha256:
+            raise ValidationError("Uploaded object digest does not match the declaration")
+        await asyncio.to_thread(_check_jpeg, data)
+        object_key = server_photo_key(organization_id, category, operational_date or captured_date,
+                                      identity=("receipt", str(event_uuid), expected_sha256))
+        await asyncio.to_thread(put_storage_bytes, target, storage_key=object_key,
+                                data=data, content_type="image/jpeg")
     return {
         "backend": "s3",
         "storage_profile_id": str(storage_profile_id),
@@ -131,6 +172,7 @@ async def load_direct_upload(
         raise _storage_error("read", exc) from exc
     if len(body) != byte_size:
         raise ValidationError("Uploaded object size does not match the declaration")
+    await asyncio.to_thread(_check_jpeg, body)
     return body
 
 

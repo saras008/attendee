@@ -4,6 +4,8 @@ from uuid import UUID
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
+from app.schemas.common import ServiceLine as ContractServiceLine
+
 ServiceLine = Literal["security", "cleaning", "manpower"]
 
 
@@ -121,7 +123,7 @@ class ClientPortalOverviewResponse(BaseModel):
 
 class ClientServiceContractInput(BaseModel):
     office_id: UUID
-    service_line: ServiceLine
+    service_line: ContractServiceLine
     contract_reference: str | None = Field(default=None, max_length=100)
     start_date: date
     end_date: date | None = None

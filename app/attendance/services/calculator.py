@@ -163,6 +163,8 @@ def calculate(
 
     break_minutes = _sum_breaks(breaks, policy)
     elapsed = _minutes(check_out_utc - check_in_utc) if check_in_utc and check_out_utc else 0
+    if policy and policy.get("driver_break_mode") == "automatic":
+        break_minutes = min(elapsed, window.break_minutes or policy.get("driver_break_minutes", 0))
     actual_work_minutes = max(0, elapsed - break_minutes)
 
     late_minutes = 0
@@ -198,32 +200,38 @@ def calculate(
 
         if _bool_value(policy, "overtime_enabled") and check_out_utc is not None:
             minimum = max(0, _int_value(policy, "overtime_minimum_minutes") or 0)
-            if versioned:
-                extra = 0
-                if window.kind == "flexible" and window.required_minutes > 0:
-                    extra = max(0, actual_work_minutes - window.required_minutes)
-                elif scheduled_end and check_in_utc:
-                    # Late arrival and time actually worked after shift end are independent.
-                    anchor = max(scheduled_end, check_in_utc)
-                    extra_breaks = sum(
-                        _minutes(min(_utc(end), check_out_utc) - max(_utc(start), anchor))
+            # ADR 0015: the minimum qualifies the whole interval for every policy.
+            extra = 0
+            if policy.get("driver_outsourcing") and policy.get("driver_holiday"):
+                extra = actual_work_minutes
+            elif policy.get("driver_work_mode") in {"order", "flexible"} and policy.get("driver_normal_minutes"):
+                # A roster still defines the attendance window. Duration-based pay
+                # counts standby and deducts breaks, even for a fixed window.
+                prior = prior_work_minutes if policy["driver_work_mode"] == "order" or policy.get("driver_outsourcing") else 0
+                remaining = max(0, policy["driver_normal_minutes"] - prior)
+                extra = max(0, actual_work_minutes - remaining)
+            elif window.kind == "flexible" and window.required_minutes > 0:
+                extra = max(0, actual_work_minutes - window.required_minutes)
+            elif scheduled_end and check_in_utc:
+                # Late arrival and time actually worked after shift end are independent.
+                anchor = max(scheduled_end, check_in_utc)
+                extra_breaks = sum(
+                    _minutes(min(_utc(end), check_out_utc) - max(_utc(start), anchor))
+                    for start, end in (breaks or []) if start and end
+                )
+                extra = max(0, _minutes(check_out_utc - anchor) - extra_breaks)
+                if policy.get("driver_outsourcing") and scheduled_start:
+                    early_end = min(check_out_utc, scheduled_start)
+                    early_breaks = sum(
+                        _minutes(min(_utc(end), early_end) - max(_utc(start), check_in_utc))
                         for start, end in (breaks or []) if start and end
                     )
-                    extra = max(0, _minutes(check_out_utc - anchor) - extra_breaks)
-                overtime_minutes = extra if extra >= minimum else 0
-            elif window.kind == "flexible":
-                overtime_minutes = max(
-                    0, actual_work_minutes - max(0, window.required_minutes) - minimum
-                )
-            elif scheduled_end is not None:
-                overtime_minutes = _minutes(
-                    check_out_utc - scheduled_end - timedelta(minutes=minimum)
-                )
+                    extra += max(0, _minutes(early_end - check_in_utc) - early_breaks)
+                    extra = min(actual_work_minutes, extra)
+            overtime_minutes = extra if extra >= minimum else 0
             maximum_daily = _int_value(policy, "maximum_daily_work_minutes")
             if maximum_daily is not None and maximum_daily > 0:
-                used = max(0, window.required_minutes)
-                if versioned:
-                    used = prior_work_minutes + actual_work_minutes - overtime_minutes
+                used = prior_work_minutes + actual_work_minutes - overtime_minutes
                 overtime_minutes = min(overtime_minutes, max(0, maximum_daily - used))
             overtime_minutes = min(overtime_minutes, actual_work_minutes)
 
@@ -244,9 +252,9 @@ def calculate(
         codes.append("missing_check_in")
     if check_out_utc is None:
         codes.append("missing_check_out")
-    if not non_working and unassigned:
+    if not non_working and unassigned and not (policy or {}).get("driver_auto_assignment"):
         codes.append("unassigned_shift")
-    if not non_working and mismatch:
+    if not non_working and mismatch and not (policy or {}).get("driver_auto_assignment"):
         codes.append("schedule_mismatch")
     if late_minutes > 0:
         codes.append("late_arrival")
@@ -260,7 +268,7 @@ def calculate(
         status = "rejected"
     elif non_working or check_in_utc is None or check_out_utc is None:
         status = "pending_review"
-    elif not non_working and (unassigned or mismatch):
+    elif not non_working and (unassigned or mismatch) and not (policy or {}).get("driver_auto_assignment"):
         status = "pending_review"
     elif late_minutes > 0:
         status = "late"

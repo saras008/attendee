@@ -5,7 +5,7 @@ from collections import defaultdict
 from functools import lru_cache
 
 from pydantic import BaseModel, Field
-from sqlalchemy import or_, select
+from sqlalchemy import delete, or_, select
 
 from app.attendance.schemas import PolicyDraft, PolicyPreview, VersionRules
 from app.attendance.services.policy_versions import (
@@ -14,7 +14,10 @@ from app.attendance.services.policy_versions import (
 from app.core.exceptions import ConflictError, ForbiddenError, NotFoundError, ValidationError
 from app.core.timezones import local_zone
 from app.models.entities import AttendancePolicyVersion as Version
-from app.models.entities import Employee, EmployeeOffice, Office, Organization, Position, RosterAssignment, Shift
+from app.models.entities import (
+    AttendanceRecord, AttendanceSession, Employee, EmployeeOffice, OfflineGrant, Office, Organization,
+    PolicyNotice, Position, RosterAssignment, Shift,
+)
 from app.permissions.context import SUPERVISOR
 from app.services._utils import snapshot
 from app.services.audit_service import log_audit
@@ -92,8 +95,34 @@ async def catalog(db, ctx, org_id):
             item.update(reason="", description=None, workflow=None)
         items.append(dict(item, state=state(row, today), historical=historical, last_day=end_date(row)))
     return dict(today=today, manage=manager, viewer_id=ctx.user.id, items=items, defaults=VersionRules().model_dump(),
-                offices=[dict(id=o.id, name=o.name) for o in offices],
+                offices=[dict(id=o.id, name=o.name, timezone=o.timezone, status=o.status) for o in offices],
                 positions=[dict(id=k, name=v) for k, v in positions])
+
+
+async def _delete_notices(db, org_id, version_ids):
+    if not version_ids:
+        return
+    await db.execute(delete(PolicyNotice).where(
+        PolicyNotice.organization_id == org_id,
+        or_(*(PolicyNotice.event.like(f"{version_id}:%") for version_id in version_ids)),
+    ))
+
+
+async def _has_operational_reference(db, org_id, version_ids):
+    if await db.scalar(select(AttendanceSession.id).where(
+        AttendanceSession.organization_id == org_id,
+        AttendanceSession.policy_id.in_(version_ids),
+    ).limit(1)):
+        return True
+    identifiers = [str(version_id) for version_id in version_ids]
+    if await db.scalar(select(AttendanceRecord.id).where(
+        AttendanceRecord.organization_id == org_id,
+        AttendanceRecord.policy_snapshot.op("->>")("policy_id").in_(identifiers),
+    ).limit(1)):
+        return True
+    return bool(await db.scalar(select(OfflineGrant.id).where(
+        OfflineGrant.policy.op("->>")("policy_id").in_(identifiers),
+    ).limit(1)))
 
 
 async def discard(db, ctx, org_id, draft_id, request):
@@ -107,10 +136,56 @@ async def discard(db, ctx, org_id, draft_id, request):
         raise NotFoundError("Draf tidak ditemukan.")
     if row.legacy or row.status != "draft" or row.approval_status not in {"not_submitted", "rejected", "cancelled"}:
         raise ConflictError("Hanya draf yang belum berlaku dan tidak menunggu persetujuan yang dapat dihapus.")
+    if await _has_operational_reference(db, org_id, [row.id]):
+        raise ConflictError("Draf sudah dirujuk oleh data operasional.")
     entry = await log_audit(db, ctx, action="attendance_policy.draft_deleted", resource_type="attendance_policy",
                     resource_id=row.series_id, organization_id=org_id, before=snapshot(row), request=request)
     entry.metadata_json = {"roles": sorted(ctx.roles)}
+    await _delete_notices(db, org_id, [row.id])
     await db.delete(row)
+
+
+async def discard_series(db, ctx, org_id, series_id, reason, request):
+    ctx.assert_org_manage(org_id)
+    ctx.assert_read_only()
+    reason = (reason or "").strip()
+    if not reason:
+        raise ValidationError("Alasan wajib diisi.")
+    if len(reason) > 500:
+        raise ValidationError("Alasan maksimal 500 karakter.")
+    await lock_organization(db, org_id)
+    rows = list(await db.scalars(select(Version).where(
+        Version.organization_id == org_id, Version.series_id == series_id
+    ).order_by(Version.version).with_for_update()))
+    if not rows:
+        raise NotFoundError("Kebijakan tidak ditemukan.")
+    allowed_approvals = {"not_submitted", "rejected", "cancelled"}
+    if any(
+        row.legacy or row.status != "draft" or row.approval_status not in allowed_approvals
+        for row in rows
+    ):
+        raise ConflictError(
+            "Hanya seri yang seluruh versinya berupa draf belum berlaku yang dapat dihapus."
+        )
+    version_ids = [row.id for row in rows]
+    if await _has_operational_reference(db, org_id, version_ids):
+        raise ConflictError("Kebijakan sudah dirujuk oleh data operasional.")
+    before = {
+        "series_id": str(series_id), "code": rows[0].code,
+        "versions": [snapshot(row) for row in rows],
+    }
+    entry = await log_audit(
+        db, ctx, action="attendance_policy.deleted", resource_type="attendance_policy",
+        resource_id=series_id, organization_id=org_id, before=before, request=request,
+    )
+    entry.metadata_json = {
+        "roles": sorted(ctx.roles), "reason": reason,
+        "series_id": str(series_id), "version_ids": [str(version_id) for version_id in version_ids],
+    }
+    await _delete_notices(db, org_id, version_ids)
+    for row in rows:
+        await db.delete(row)
+    await db.flush()
 
 
 async def impact(db, ctx, org_id, payload: PolicyDraft, recipients=None):
@@ -159,6 +234,8 @@ async def impact(db, ctx, org_id, payload: PolicyDraft, recipients=None):
         risks.append("Radius diperbesar")
     if any(old.get(k, True) and not new.get(k, True) for k in ("biometric_required", "liveness_required")):
         risks.append("Verifikasi wajah diturunkan")
+    if new.get("allow_unscheduled_attendance") and not old.get("allow_unscheduled_attendance"):
+        risks.append("Pengajuan kehadiran tanpa jadwal diaktifkan")
     if new.get("allow_offline_submission") and not old.get("allow_offline_submission"):
         risks.append("Absensi luring diaktifkan")
 
@@ -194,7 +271,7 @@ async def impact(db, ctx, org_id, payload: PolicyDraft, recipients=None):
         Shift.grace_period_minutes, Shift.inherit_grace,
     ).select_from(Employee).join(
         RosterAssignment, RosterAssignment.employee_id == Employee.id
-    ).outerjoin(Shift, (Shift.id == RosterAssignment.shift_id) & (Shift.organization_id == org_id)).where(
+    ).outerjoin(Shift, (Shift.id == RosterAssignment.shift_id) & (Shift.office_id == RosterAssignment.office_id) & (Shift.organization_id == org_id)).where(
         *active, RosterAssignment.organization_id == org_id, RosterAssignment.office_id.in_(offices.keys()),
         RosterAssignment.duty_date.between(day, last), RosterAssignment.status == "assigned",
         RosterAssignment.planned_start > datetime.now(timezone.utc),
@@ -264,7 +341,7 @@ async def simulate(db, ctx, org_id, payload: Simulation):
     latest = start + timedelta(minutes=rules["allowed_late_checkin_minutes"])
     closing = end + timedelta(minutes=rules.get("allowed_late_checkout_minutes", 120))
     if duty.shift_id:
-        shift = await db.scalar(select(Shift).where(Shift.id == duty.shift_id, Shift.organization_id == org_id))
+        shift = await db.scalar(select(Shift).where(Shift.id == duty.shift_id, Shift.organization_id == org_id, Shift.office_id == duty.office_id))
         if shift and (not shift.inherit_grace if any(not v.legacy for v in layers) else shift.grace_period_minutes > 0):
             rules["grace_period_minutes"] = shift.grace_period_minutes
             result["sources"]["grace_period_minutes"] = dict(scope="shift", code=shift.code)

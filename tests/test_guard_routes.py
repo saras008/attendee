@@ -97,11 +97,11 @@ def _make_security(client, seed, employee_id: str) -> None:
     assert updated.status_code == 200, updated.text
 
 
-def _create_shift(seed, *, night=False) -> None:
+def _create_shift(seed, office_id, *, night=False) -> None:
     async def _insert():
         async with AsyncSession(engine, expire_on_commit=False) as db:
             db.add(Shift(
-                organization_id=seed["org"].id, name="Pagi", code="PAGI-GRD",
+                office_id=office_id, organization_id=seed["org"].id, name="Pagi", code="PAGI-GRD",
                 start_time=time(22) if night else time(7),
                 end_time=time(6) if night else time(15), crosses_midnight=night,
             ))
@@ -188,7 +188,7 @@ def test_route_checkpoint_order_and_schedule_assignment_are_backend_authoritativ
     office_id = employee["office_id"]
     duty_date = DUTY_DATE
     _make_security(client, seed, employee["employee_id"])
-    _create_shift(seed)
+    _create_shift(seed, office_id)
     _publish_week(client, office_id, duty_date)
 
     first = _checkpoint(client, headers, office_id, "GATE")
@@ -324,7 +324,7 @@ def test_finalize_records_unscanned_checkpoints_without_forcing_order(client, se
     office_id = employee["office_id"]
     duty_date = DUTY_DATE
     _make_security(client, seed, employee["employee_id"])
-    _create_shift(seed)
+    _create_shift(seed, office_id)
     _publish_week(client, office_id, duty_date)
     first = _checkpoint(client, headers, office_id, "GATE-B")
     second = _checkpoint(client, headers, office_id, "LOBBY-B")
@@ -391,7 +391,7 @@ def test_route_assignment_requires_published_security_shift(client, seed, employ
     office_id = employee["office_id"]
     duty_date = DUTY_DATE
     _make_security(client, seed, employee["employee_id"])
-    _create_shift(seed)
+    _create_shift(seed, office_id)
     route = client.post(
         "/api/v1/guard/routes", headers=headers,
         json={"office_id": office_id, "code": "RUTE-C", "name": "Rute Malam"},
@@ -422,7 +422,7 @@ def test_security_schedule_lists_only_published_security_shifts(client, seed, em
     office_id = employee["office_id"]
     duty_date = DUTY_DATE
     _make_security(client, seed, employee["employee_id"])
-    _create_shift(seed)
+    _create_shift(seed, office_id)
     params = {"office_id": office_id, "duty_date": duty_date.isoformat()}
 
     before = client.get("/api/v1/guard/security-schedule", headers=headers, params=params)
@@ -446,23 +446,26 @@ def test_checkpoint_scan_photo_is_persisted_with_storage_metadata(client, seed, 
     Image.new("RGB", (80, 80), color="blue").save(buffer, format="JPEG")
     photo_b64 = base64.b64encode(buffer.getvalue()).decode()
 
-    scanned = client.post(
-        "/api/v1/guard/scans",
-        headers=employee["headers"],
-        json={
-            "checkpoint_id": checkpoint,
-            "scan_method": "qr",
-            "scan_token": "qr-token-PHOTO-GATE-long",
-            "finding_status": "normal",
-            "photo_base64": photo_b64,
-            "latitude": -6.2,
-            "longitude": 106.8,
-            "gps_accuracy_meters": 5,
-            "scanned_at": datetime.combine(DUTY_DATE, time(9, 0), tzinfo=timezone.utc).isoformat(),
-            "idempotency_key": "scan-photo-metadata-1",
-        },
-    )
+    payload = {
+        "checkpoint_id": checkpoint,
+        "scan_method": "qr",
+        "scan_token": "qr-token-PHOTO-GATE-long",
+        "finding_status": "normal",
+        "photo_base64": photo_b64,
+        "latitude": -6.2,
+        "longitude": 106.8,
+        "gps_accuracy_meters": 5,
+        "scanned_at": datetime.combine(DUTY_DATE, time(9, 0), tzinfo=timezone.utc).isoformat(),
+        "idempotency_key": "scan-photo-metadata-1",
+    }
+
+    def scan(**changes):
+        return client.post("/api/v1/guard/scans", headers=employee["headers"], json={**payload, **changes})
+
+    scanned = scan()
     assert scanned.status_code == 201, scanned.text
+    assert scan().json()["id"] == scanned.json()["id"]
+    assert scan(note="changed").status_code == 409
 
     async def load():
         async with AsyncSession(engine, expire_on_commit=False) as db:
@@ -501,7 +504,7 @@ def test_night_patrol_uses_snapshot_and_safe_finalize_preview(client, seed, empl
     admin, guard = auth_headers(client), employee["headers"]
     office_id = employee["office_id"]
     _make_security(client, seed, employee["employee_id"])
-    _create_shift(seed, night=True)
+    _create_shift(seed, office_id, night=True)
     _publish_week(client, office_id, DUTY_DATE)
     codes = ["NIGHT-A", "NIGHT-B", "NIGHT-C"]
     points = [_checkpoint(client, admin, office_id, code) for code in codes]
@@ -580,10 +583,28 @@ def test_night_patrol_uses_snapshot_and_safe_finalize_preview(client, seed, empl
     })
     assert second.status_code == 201, second.text
     base = "/api/v1/guard"
-    office_filters = {"office_id": office_id, "shift_id": assignment["shift_id"]}
+    from app.models.entities import ClientCompany, ClientServiceContract
+
+    async def add_contracts():
+        async with AsyncSession(engine) as db:
+            companies = []
+            for code, line, day in [("A", "security", DUTY_DATE), ("B", "security", after_midnight),
+                                    ("C", "cleaning", DUTY_DATE)]:
+                company = ClientCompany(name=code, code=code, organization_id=seed["org"].id)
+                db.add(company)
+                await db.flush()
+                companies.append(str(company.id))
+                db.add(ClientServiceContract(organization_id=seed["org"].id, client_company_id=company.id,
+                    office_id=UUID(office_id), service_line=line, start_date=day, end_date=day))
+            await db.commit()
+            return companies
+
+    first, next_day, cleaning = asyncio.run(add_contracts())
+    office_filters = {"office_id": office_id, "shift_id": assignment["shift_id"], "client_id": first}
     board = client.get(f"{base}/monitoring/rounds", headers=admin,
                        params={**office_filters, "duty_date": DUTY_DATE.isoformat()})
     assert board.status_code == 200, board.text
+    assert {item["id"] for item in board.json()["clients"]} == {first, next_day}
     assert [row["id"] for row in board.json()["rounds"]] == [assignment_id, second.json()["id"]]
     assert board.json()["rounds"][0]["scanned_count"] == 2  # Three scan events, two unique points.
     period_filters = {**office_filters, "date_from": DUTY_DATE.isoformat(), "date_to": DUTY_DATE.isoformat()}
@@ -603,6 +624,14 @@ def test_night_patrol_uses_snapshot_and_safe_finalize_preview(client, seed, empl
     assert export.status_code == 200, export.text
     assert export.headers["content-type"].startswith("text/csv")
     assert assignment_id in export.text
+    for key in (next_day, cleaning, str(uuid4())):
+        filters = {**period_filters, "client_id": key}
+        assert not client.get(f"{base}/monitoring/rounds", headers=admin,
+                              params={**filters, "duty_date": DUTY_DATE}).json()["rounds"]
+        assert not client.get(f"{base}/monitoring/summary", headers=admin, params=filters).json()["sites"]
+        assert client.get(f"{base}/scans", headers=admin, params={**filters, "duty_basis": True}).json()["total"] == 0
+        assert assignment_id not in client.get(f"{base}/monitoring/export", headers=admin,
+                                               params={**filters, "kind": "scans"}).text
     assert client.get(f"{base}/monitoring/export", headers=guard, params=period_filters).status_code == 403
 
 
@@ -637,7 +666,7 @@ def test_shift_operations_multiple_rounds_and_replacement(client, seed, employee
     })
     assert account.status_code == 200, account.text
     replacement_headers = auth_headers(client, email)
-    _create_shift(seed)
+    _create_shift(seed, office_id)
     _publish_week(client, office_id, DUTY_DATE)
 
     path = "/api/v1/guard"
@@ -741,7 +770,7 @@ def test_checkpoint_catalog_and_round_pattern_preserve_existing_operations(clien
     worker = employee["employee_id"]
     admin, guard = auth_headers(client), employee["headers"]
     _make_security(client, seed, worker)
-    _create_shift(seed, night=True)
+    _create_shift(seed, office_id, night=True)
     _publish_week(client, office_id, DUTY_DATE)
     tz = ZoneInfo("Asia/Jakarta")
     next_day = DUTY_DATE + timedelta(days=1)
@@ -830,13 +859,15 @@ def test_weekly_patrol_planning_preserves_existing_rounds(client, seed, employee
 
     from app.guard import service
 
-    monkeypatch.setattr(service, "_now", lambda: datetime.combine(DUTY_DATE, time(20), ZoneInfo("Asia/Jakarta")))
+    duty_date = date(2037, 6, 3)  # Wednesday before the night shift starts
+
+    monkeypatch.setattr(service, "_now", lambda: datetime.combine(duty_date, time(20), ZoneInfo("Asia/Jakarta")))
     admin = auth_headers(client)
     office_id = employee["office_id"]
     worker = employee["employee_id"]
     _make_security(client, seed, worker)
-    _create_shift(seed, night=True)
-    _publish_week(client, office_id, DUTY_DATE)
+    _create_shift(seed, office_id, night=True)
+    _publish_week(client, office_id, duty_date)
     path = "/api/v1/guard"
     point = _checkpoint(client, admin, office_id, "WEEKLY-QR")
     route = client.post(f"{path}/routes", headers=admin, json={
@@ -849,7 +880,7 @@ def test_weekly_patrol_planning_preserves_existing_rounds(client, seed, employee
     }).status_code == 200
     assert client.patch(route_path, headers=admin, json={"status": "active"}).status_code == 200
 
-    duty_day = DUTY_DATE.isoformat()
+    duty_day = duty_date.isoformat()
     shift = client.get(f"{path}/security-schedule", headers=admin, params={
         "office_id": office_id, "duty_date": duty_day,
     }).json()[0]["shift_id"]
@@ -863,7 +894,7 @@ def test_weekly_patrol_planning_preserves_existing_rounds(client, seed, employee
     response = client.put(params_path, headers=admin, params=params, json=rules)
     assert response.status_code == 200, response.text
     assert client.get(params_path, headers=admin, params=params).json() == rules
-    week = {"office_id": office_id, "week_start": (DUTY_DATE - timedelta(days=DUTY_DATE.weekday())).isoformat()}
+    week = {"office_id": office_id, "week_start": (duty_date - timedelta(days=duty_date.weekday())).isoformat()}
     response = client.post(f"{path}/weekly-planning/preview", headers=admin, json=week)
     assert response.status_code == 200, response.text
     result = response.json()
@@ -872,7 +903,7 @@ def test_weekly_patrol_planning_preserves_existing_rounds(client, seed, employee
     assert len(result["rounds"]) > len(rounds)
     assert first["employee_id"] == worker
     assert second["employee_id"] is None
-    assert datetime.fromisoformat(first["planned_start"]).date() > DUTY_DATE
+    assert datetime.fromisoformat(first["planned_start"]).date() > duty_date
     payload = {**week, "preview_token": result["preview_token"], "workers": {first["id"]: worker, second["id"]: None}}
     response = client.post(f"{path}/weekly-planning/apply", headers=admin, json=payload)
     assert response.status_code == 200, response.text
@@ -895,7 +926,7 @@ def test_weekly_patrol_planning_preserves_existing_rounds(client, seed, employee
         "office_id": office_id, "employee_id": worker, "work_date": duty_day, "shift_id": None,
     })
     assert changed.status_code == 200, changed.text
-    published = client.post("/api/v1/shift-matrix/publish", headers=admin, json=week)
+    published = client.post("/api/v1/shift-matrix/publish", headers=admin, json={**week, "expected_updated_at": changed.json()["updated_at"]})
     assert published.status_code == 200, published.text
     assert client.post(f"{path}/weekly-planning/apply", headers=admin, json=payload).status_code == 409
     draft = client.post(f"{path}/weekly-planning/preview", headers=admin, json=week).json()
@@ -909,7 +940,7 @@ def test_weekly_patrol_planning_preserves_existing_rounds(client, seed, employee
     assert len(board["rounds"]) == 2
 
     # An effective-dated revision uses the new intervals only on its effective dates.
-    tomorrow = (DUTY_DATE + timedelta(days=1)).isoformat()
+    tomorrow = (duty_date + timedelta(days=1)).isoformat()
     revised = {"rounds": [
         {"route_id": route_id, "offset_minutes": 30, "duration_minutes": 30},
         {"route_id": route_id, "offset_minutes": 90, "duration_minutes": 30},
@@ -949,7 +980,7 @@ def test_weekly_patrol_planning_preserves_existing_rounds(client, seed, employee
         "office_id": office_id, "employee_id": relief_id, "work_date": tomorrow, "shift_id": shift,
     })
     assert changed.status_code == 200, changed.text
-    assert client.post("/api/v1/shift-matrix/publish", headers=admin, json=week).status_code == 200
+    assert client.post("/api/v1/shift-matrix/publish", headers=admin, json={**week, "expected_updated_at": changed.json()["updated_at"]}).status_code == 200
 
     def tomorrow_rounds():
         preview = client.post(f"{path}/weekly-planning/preview", headers=admin, json=week)
@@ -969,7 +1000,7 @@ def test_weekly_patrol_planning_preserves_existing_rounds(client, seed, employee
     post = client.post(f"{path}/post-duties", headers=admin, json={
         "office_id": office_id, "post_id": post_id, "shift_id": shift, "duty_date": tomorrow,
         "employee_id": worker, "planned_start": f"{tomorrow}T22:00:00+07:00",
-        "planned_end": f"{(DUTY_DATE + timedelta(days=2)).isoformat()}T00:00:00+07:00",
+        "planned_end": f"{(duty_date + timedelta(days=2)).isoformat()}T00:00:00+07:00",
     })
     assert post.status_code == 201, post.text
     assert [row["employee_id"] for row in tomorrow_rounds()] == [relief_id, relief_id]
@@ -982,7 +1013,7 @@ def test_indoor_qr_with_optional_gps_and_scoped_review(client, seed, employee, t
     admin, guard = auth_headers(client), employee["headers"]
     office_id = employee["office_id"]
     _make_security(client, seed, employee["employee_id"])
-    _create_shift(seed)
+    _create_shift(seed, office_id)
     _publish_week(client, office_id, DUTY_DATE)
     path = "/api/v1/guard"
     token = "indoor-test-token"
@@ -1084,3 +1115,105 @@ def test_checkpoint_field_draft_requires_independent_approval_and_audits_evidenc
         "guard.checkpoint_updated", "guard.checkpoint_draft_approved", "guard.checkpoint_drafted",
     ]
     assert items[0]["after"]["reason"] == "Ruang kritis"
+
+
+def test_sos_receipt_after_standby_timeout(client, employee, monkeypatch):
+    from app.main import receipts, settings
+
+    payload = dict(office_id=employee["office_id"], latitude=-6.2, longitude=106.8,
+                   gps_accuracy_meters=12, triggered_at=datetime.now(timezone.utc).isoformat(),
+                   idempotency_key=str(uuid4()))
+    ready = False
+
+    async def confirmed(_):
+        return ready
+
+    monkeypatch.setattr(settings, "receipt_standby", "test_slot")
+    monkeypatch.setattr(receipts, "confirmed", confirmed)
+
+    def send(**changes):
+        return client.post("/api/v1/guard/sos", headers=employee["headers"], json={**payload, **changes})
+
+    first = send()
+    assert first.status_code == 503 and first.json()["code"] == "receipt_pending"
+    ready = True
+    retry = send()
+    assert retry.status_code == 201 and retry.json()["duplicate"]
+    assert send().json()["id"] == retry.json()["id"]
+    assert send(latitude=0).status_code == 409
+
+
+def test_sos_summary_retry_and_operator_lifecycle(client, employee):
+    path = "/api/v1/admin/dashboard/sos"
+    admin = auth_headers(client)
+    office = employee["office_id"]
+    assert client.get(path, headers=employee["headers"]).status_code == 403
+    assert client.get(path, headers=admin, params={"office_id": str(uuid4())}).status_code == 403
+
+    def summary():
+        response = client.get(path, headers=admin, params={"office_id": office})
+        assert response.status_code == 200, response.text
+        assert "no-store" in response.headers["cache-control"]
+        return response.json()
+
+    before = summary()["active"]
+    body = dict(office_id=office, latitude=-6.2, longitude=106.8, gps_accuracy_meters=12,
+                triggered_at=datetime.now(timezone.utc).isoformat(), idempotency_key=str(uuid4()))
+    for duplicate in (False, True):
+        result = client.post("/api/v1/guard/sos", headers=employee["headers"], json=body)
+        assert result.status_code == 201
+        assert result.json()["duplicate"] is duplicate
+        snap = summary()
+        assert snap["active"] == before + 1
+        if not duplicate:
+            elapsed = datetime.fromisoformat(snap["checked_at"]) - datetime.fromisoformat(snap["latest_received_at"])
+            assert 0 <= elapsed.total_seconds() < 5
+    url = f"/api/v1/guard/sos/{result.json()['id']}"
+    for action, expected in (("acknowledge", "acknowledged"), ("responding", "responding"), ("resolve", "resolved")):
+        result = client.post(url + "/action", headers=admin, json={"action": action, "reason": "Simulasi"})
+        assert result.status_code == 200, result.text
+        assert client.get(url, headers=employee["headers"]).json()["status"] == expected
+    assert summary()["active"] == before
+
+
+def test_legacy_sos_replay_requires_all_fields_and_preserves_digest_checks(client, employee):
+    from app.models.entities import SosEvent
+
+    path = "/api/v1/guard/sos"
+    now = datetime.now(timezone.utc)
+    payload = {
+        "office_id": employee["office_id"], "latitude": -6.2, "longitude": 106.8,
+        "gps_accuracy_meters": 12, "triggered_at": now.isoformat(),
+        "idempotency_key": str(uuid4()), "note": "Synthetic SOS",
+    }
+
+    def send(**changes):
+        return client.post(path, headers=employee["headers"], json={**payload, **changes})
+
+    first = send()
+    assert first.status_code == 201
+    event_id = first.json()["id"]
+
+    async def update_digest(*, legacy):
+        async with AsyncSession(engine) as db:
+            row = await db.get(SosEvent, UUID(event_id))
+            metadata = dict(row.metadata_json)
+            if legacy:
+                del metadata["_request_digest"]
+            else:
+                metadata["_request_digest"] = "invalid"
+            row.metadata_json = metadata
+            await db.commit()
+
+    asyncio.run(update_digest(legacy=True))
+    retry = send()
+    assert retry.status_code == 201
+    assert retry.json()["duplicate"] and retry.json()["id"] == event_id
+    for field, value in {
+        "office_id": None, "latitude": -6.3, "longitude": 106.7, "gps_accuracy_meters": 17,
+        "event_type": "medical",
+        "note": None, "triggered_at": (now - timedelta(seconds=1)).isoformat(),
+    }.items():
+        assert send(**{field: value}).status_code == 409, field
+    asyncio.run(update_digest(legacy=False))
+    assert send().status_code == 409

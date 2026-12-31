@@ -135,6 +135,18 @@ async def delete_draft(draft_id: UUID, request: Request, ctx: TenantContext = De
     await db.commit()
 
 
+@router.delete("/series/{series_id}", status_code=204)
+async def delete_series(
+    series_id: UUID,
+    request: Request,
+    reason: str = Query(min_length=1, max_length=500),
+    ctx: TenantContext = Depends(get_tenant_context),
+    db: AsyncSession = Depends(get_db),
+):
+    await portal.discard_series(db, ctx, ctx.organization_id, series_id, reason, request)
+    await db.commit()
+
+
 @router.get("/assignments")
 async def policy_assignments(office_id: UUID, day: date, ctx: TenantContext = Depends(get_tenant_context),
                              db: AsyncSession = Depends(get_db)):
@@ -163,6 +175,22 @@ async def decide_version(version_id: UUID, payload: workflow.Decision, request: 
     return result
 
 
+def _inbox_category(event: str) -> str:
+    # Keep resource IDs, routing and event payloads out of the response.
+    prefix = event.partition(":")[0]
+    if prefix == "driver-sos":
+        return "emergency"
+    if prefix in {"driver-duration", "driver-checkout", "driver-holiday", "clarification"}:
+        return "attendance"
+    if prefix in {"driver-move", "order", "driver-renewed", "driver-renewal"}:
+        return "assignment"
+    if prefix == "trip":
+        return "work"
+    if prefix in {"driver-correction", "driver-result", "driver-pic", "driver-ot"}:
+        return "approval"
+    return "system"
+
+
 @router.get("/notices")
 async def policy_inbox(ctx: TenantContext = Depends(get_tenant_context), db: AsyncSession = Depends(get_db)):
     from sqlalchemy import select
@@ -171,7 +199,8 @@ async def policy_inbox(ctx: TenantContext = Depends(get_tenant_context), db: Asy
     rows = await db.scalars(select(PolicyNotice).where(
         PolicyNotice.organization_id == ctx.organization_id, PolicyNotice.user_id == ctx.user.id
     ).order_by(PolicyNotice.created_at.desc()).limit(50))
-    return [dict(id=n.id, message=n.message, created_at=n.created_at) for n in rows]
+    return [dict(id=n.id, message=n.message, created_at=n.created_at,
+                 category=_inbox_category(n.event)) for n in rows]
 
 
 @router.get("/export")

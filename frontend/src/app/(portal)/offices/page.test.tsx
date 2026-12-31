@@ -23,6 +23,7 @@ vi.mock("@/lib/api/client", () => ({
 }));
 
 const siteRow = {
+  version: "original",
   id: "office-1",
   code: "JKT-HO",
   site_name: "Jakarta Head Office",
@@ -85,6 +86,19 @@ describe("Lokasi operasional page", () => {
       if (path === "site-clients") return listResponse;
       return { items: [], total: 0, page: 1, page_size: 100, pages: 0 };
     });
+  });
+
+  it("keeps server sorting and page size together, and distinguishes filtered results", async () => {
+    const user = userEvent.setup();
+    renderPage();
+    await screen.findByRole("row", {name: /Jakarta Head Office/});
+    await user.selectOptions(screen.getByLabelText("Baris"), "50");
+    await user.selectOptions(screen.getByLabelText("Urutkan"), "-site_name");
+    await waitFor(() => expect(api.get).toHaveBeenCalledWith("site-clients", {params:{page:1,page_size:50,sort:"-site_name"}}));
+    vi.mocked(api.get).mockResolvedValue({...listResponse,items:[],total:0,pages:0});
+    await user.selectOptions(screen.getByLabelText("Filter status kontrak"), "aktif");
+    expect(await screen.findByText("Tidak ada lokasi atau klien yang cocok")).toBeInTheDocument();
+    expect(screen.queryByText("Belum ada lokasi operasional")).not.toBeInTheDocument();
   });
 
   it("renders live KPIs and the location directory from the API", async () => {
@@ -179,7 +193,7 @@ describe("Lokasi operasional page", () => {
     await waitFor(() =>
       expect(api.patch).toHaveBeenCalledWith(
         "site-clients/office-1",
-        expect.objectContaining({ status: "inactive" }),
+        expect.objectContaining({ status: "inactive", expected_version: "original" }),
       ),
     );
     const payload = vi.mocked(api.patch).mock.calls[0][1] as Record<string, unknown>;

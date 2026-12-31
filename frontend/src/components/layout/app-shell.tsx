@@ -1,6 +1,12 @@
 "use client";
 
-import { BrowserSessions } from "@/components/settings/browser-sessions";
+import { WorkspaceButton, WorkspaceContext, useWorkspace, useOptions } from "./workspace";
+import { sidebar } from "@/lib/workspace";
+import { Dialog, DialogContent, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
+import Image from "next/image";
+import { PhotoNotice } from "./photo-notice";
+import { BackupNotice } from "./backup-notice";
+import { BrowserSessions, MonitorScreen } from "@/components/settings/browser-sessions";
 
 import {
   Activity,
@@ -11,7 +17,6 @@ import {
   CalendarCheck,
   ChevronRight,
   ClipboardList,
-  Fingerprint,
   HardDrive,
   HeartPulse,
   LayoutDashboard,
@@ -23,12 +28,11 @@ import {
   Settings,
   ShieldCheck,
   Users,
-  X,
   type LucideIcon,
 } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 
 import { GlobalSearch } from "@/components/shared/global-search";
 import { Badge } from "@/components/ui/badge";
@@ -44,6 +48,8 @@ import { Skeleton } from "@/components/ui/feedback";
 import { useSession } from "@/hooks/use-session";
 import {
   findActiveNavHref,
+  moduleHref,
+  moduleTabs,
   canAccessNavHref,
   flattenNavItems,
   isPreviewFeatureEnabled,
@@ -78,6 +84,7 @@ const ICONS: Record<string, LucideIcon> = {
   "/reports": BarChart3,
   "/audit": ScrollText,
   "/settings": Settings,
+  "/database-backups": HardDrive,
   "/system-health": HeartPulse,
   "/storage-settings": HardDrive,
 };
@@ -85,9 +92,10 @@ const ICONS: Record<string, LucideIcon> = {
 function NavLinks({ onNavigate, collapsed = false }: { onNavigate?: () => void; collapsed?: boolean }) {
   const { session } = useSession();
   const pathname = usePathname();
-  const sections = useMemo(() => visibleNavigation(session?.permissions), [session]);
+  const options = useOptions();
+  const sections = useMemo(() => sidebar(visibleNavigation(session?.permissions), options?.favorites ?? []), [session, options]);
   const activeHref = useMemo(
-    () => findActiveNavHref(pathname, sections.flatMap((section) => section.items)),
+    () => findActiveNavHref(moduleHref(pathname), sections.flatMap((section) => section.items)),
     [pathname, sections],
   );
   const [openGroups, setOpenGroups] = useState<Record<string, boolean>>({});
@@ -97,17 +105,17 @@ function NavLinks({ onNavigate, collapsed = false }: { onNavigate?: () => void; 
     const active = item.href === activeHref;
     return (
       <Link
-        key={item.label}
+        key={item.href}
         href={item.href}
         onClick={onNavigate}
-        title={collapsed ? item.label : undefined}
+        data-tooltip={collapsed ? item.label : undefined}
         aria-label={item.label}
         aria-current={active ? "page" : undefined}
         className={cn(
-          "flex items-center gap-3 rounded-md py-2 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-          "text-slate-300 hover:bg-[#1b2b4b] hover:text-white",
+          "flex items-center gap-3 rounded-[4px] py-2 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#98d0ff] focus-visible:ring-offset-2 focus-visible:ring-offset-[#132b47]",
+          "text-[#cfdeef] hover:bg-white/[0.07] hover:text-white",
           collapsed ? "justify-center px-2" : isChild ? "px-3 text-[13px]" : "px-3",
-          active && "bg-blue-700 text-white hover:bg-blue-800 hover:text-white",
+          active && "bg-info-soft text-ink hover:bg-white hover:text-ink",
         )}
       >
         {!isChild || collapsed ? <Icon className="size-4 shrink-0" /> : null}
@@ -128,8 +136,8 @@ function NavLinks({ onNavigate, collapsed = false }: { onNavigate?: () => void; 
           aria-expanded={open}
           onClick={() => setOpenGroups((prev) => ({ ...prev, [item.label]: !open }))}
           className={cn(
-            "flex w-full items-center gap-3 rounded-md px-3 py-2 text-left text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-            "text-slate-300 hover:bg-[#1b2b4b] hover:text-white",
+            "flex w-full items-center gap-3 rounded-[4px] px-3 py-2 text-left text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#98d0ff] focus-visible:ring-offset-2 focus-visible:ring-offset-[#132b47]",
+            "text-[#cfdeef] hover:bg-white/[0.07] hover:text-white",
             groupActive && "text-white",
           )}
         >
@@ -137,19 +145,19 @@ function NavLinks({ onNavigate, collapsed = false }: { onNavigate?: () => void; 
           <span className="min-w-0 flex-1 truncate">{item.label}</span>
           <ChevronDown className={cn("size-4 shrink-0 transition-transform", open && "rotate-180")} />
         </button>
-        {open ? <div className="mt-1 space-y-1 border-l border-white/10 pl-4 ml-5">{children.map((child) => renderLink(child, true))}</div> : null}
+        {open ? <div className="ml-4 mt-1 space-y-1 border-l border-white/10 pl-3">{children.map((child) => renderLink(child, true))}</div> : null}
       </div>
     );
   }
 
   return (
-    <nav className={cn("flex flex-1 flex-col gap-5 overflow-y-auto py-4 scrollbar-thin", collapsed ? "px-2" : "px-3")}>
+    <nav aria-label="Navigasi utama" className={cn("flex flex-1 flex-col gap-5 overflow-y-auto py-4 scrollbar-thin", collapsed ? "px-2" : "px-3")}>
       {sections.map((section) => (
         <div key={section.title}>
-          {!collapsed ? <p className="mb-2 px-3 text-[11px] font-semibold uppercase tracking-[0.14em] text-slate-400">{section.title}</p> : <div className="mx-2 mb-2 h-px bg-white/10" aria-hidden="true" />}
+          {!collapsed ? <p className="mb-1.5 px-3 text-xs font-medium text-[#9db6d2]">{section.title}</p> : <div className="mx-2 mb-2 h-px bg-white/10" aria-hidden="true" />}
           <div className="space-y-1">
             {section.items.map((item: NavItem) =>
-              item.children && !collapsed ? renderGroup(item) : renderLink(item),
+              item.children ? collapsed ? item.children.map(child => renderLink(child)) : renderGroup(item) : renderLink(item),
             )}
           </div>
         </div>
@@ -169,7 +177,7 @@ function UserMenu() {
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
         <Button variant="ghost" className="gap-2 px-2">
-          <span className="flex size-8 items-center justify-center rounded-full bg-primary/10 text-xs font-semibold text-primary">
+          <span className="flex size-8 items-center justify-center rounded-[4px] bg-primary text-xs font-semibold text-white">
             {session.user.full_name
               .split(" ")
               .slice(0, 2)
@@ -199,20 +207,20 @@ function UserMenu() {
           </p>
         </div>
         <DropdownMenuSeparator />
-        <DropdownMenuItem onSelect={() => setSessionsOpen(true)}>Peramban dan sesi</DropdownMenuItem>
+        <DropdownMenuItem onSelect={() => setSessionsOpen(true)}>Pusat keamanan</DropdownMenuItem>
         <DropdownMenuItem destructive onSelect={() => logout()} disabled={isLoggingOut}>
           <LogOut /> {isLoggingOut ? "Keluar…" : "Keluar"}
         </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
-    {sessionsOpen && <BrowserSessions actor={session.permissions.user_id} close={() => setSessionsOpen(false)} logout={logout} />}
+    {sessionsOpen && <BrowserSessions supervisor={roles.includes("supervisor") && !roles.includes("hr_admin") && !session.permissions.is_super_admin} canMonitor={session.permissions.permissions["dashboard.read"]} actor={session.permissions.user_id} close={() => setSessionsOpen(false)} logout={logout} />}
     </>
   );
 }
 
 function AccessDenied({ title = "Anda tidak memiliki akses ke bagian ini", description = "Peran akun Anda belum diberi izin untuk modul ini. Hubungi administrator jika hal ini tidak sesuai." }: { title?: string; description?: string }) {
   return (
-    <div className="m-6 rounded-lg border border-dashed p-10 text-center">
+    <div className="m-6 rounded-[4px] border border-dashed border-line bg-paper-2 p-10 text-center">
       <ShieldCheck className="mx-auto size-8 text-muted-foreground" />
       <h1 className="mt-4 text-lg font-semibold">{title}</h1>
       <p className="mt-1 text-sm text-muted-foreground">{description}</p>
@@ -225,7 +233,15 @@ function AccessDenied({ title = "Anda tidak memiliki akses ke bagian ini", descr
 
 export function AppShell({ children }: { children: ReactNode }) {
   const pathname = usePathname();
-  const { session, isLoading } = useSession();
+  const { session, isLoading, logout } = useSession();
+  const [maintenance, setMaintenance] = useState(false);
+  useEffect(() => {
+    const show = () => setMaintenance(true);
+    window.addEventListener("sa:maintenance", show);
+    return () => window.removeEventListener("sa:maintenance", show);
+  }, []);
+  const workspace = useWorkspace();
+  const options = workspace.isError ? undefined : workspace.data?.options;
   const [mobileOpen, setMobileOpen] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
   const allItems = flattenNavItems(NAV_SECTIONS.flatMap((section) => section.items));
@@ -233,10 +249,17 @@ export function AppShell({ children }: { children: ReactNode }) {
   const currentItem = allItems.find((item) => item.href === currentHref);
   const previewEnabled = isPreviewFeatureEnabled();
 
+  if (maintenance) {
+    return <main className="mx-auto max-w-lg space-y-4 p-10" role="status">
+      <h1 className="text-xl font-semibold">Pemeliharaan database</h1>
+      <p>Aktivitas dihentikan sementara selama pemulihan. Setelah selesai, silakan masuk kembali.</p>
+      <button className="underline" onClick={() => window.location.reload()}>Periksa kembali</button>
+    </main>;
+  }
   if (isLoading) {
     return (
       <div className="flex min-h-screen">
-        <div className="hidden w-64 border-r p-4 lg:block">
+        <div className="hidden w-64 border-r border-line bg-paper-2 p-4 lg:block">
           <Skeleton className="h-10 w-full" />
           <div className="mt-8 space-y-3">
             {Array.from({ length: 8 }).map((_, index) => (
@@ -258,6 +281,7 @@ export function AppShell({ children }: { children: ReactNode }) {
 
   if (!session) return null;
 
+  if (session.user.monitor_only) return <MonitorScreen actor={session.user.id} logout={logout} />;
   if (!canAccessNavHref(pathname, session.permissions)) {
     return <AccessDenied />;
   }
@@ -265,6 +289,7 @@ export function AppShell({ children }: { children: ReactNode }) {
     return <AccessDenied title="Fitur pratinjau dinonaktifkan" description="Modul ini belum diaktifkan untuk penggunaan produksi." />;
   }
 
+  const tabs = moduleTabs(pathname, session.permissions);
   const currentLabel =
     flattenNavItems(NAV_SECTIONS.flatMap((section) => section.items)).find((item) => item.href === pathname)?.label ??
     "Ruang kerja";
@@ -276,71 +301,66 @@ export function AppShell({ children }: { children: ReactNode }) {
         ? `${session.permissions.organization_ids.length} organisasi`
         : "Cakupan organisasi";
   return (
+    <WorkspaceContext.Provider value={options}>
     <div className="min-h-screen">
-        <aside className={cn("fixed inset-y-0 left-0 z-40 hidden flex-col border-r border-[#263858] bg-[#111d35] text-white shadow-xl transition-[width] duration-200 lg:flex", collapsed ? "w-20" : "w-64")}>
-          <div className={cn("flex h-20 items-center border-b border-white/10", collapsed ? "justify-center px-2" : "gap-3 px-5")}>
-            <div className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-blue-600 text-white shadow-lg shadow-blue-950/30">
-            <Fingerprint className="size-5" />
+      <a href="#konten" className="sr-only focus:not-sr-only focus:fixed focus:z-50 focus:bg-white focus:p-3">Lewati navigasi</a>
+        <aside className={cn("fixed inset-y-0 left-0 z-40 hidden flex-col border-r border-[#294765] bg-ink text-white transition-[width] duration-200 lg:flex", collapsed ? "w-20" : "w-64")}>
+          <div className={cn("flex h-16 items-center border-b border-white/10", collapsed ? "justify-center px-2" : "gap-3 px-5")}>
+            <Image src="/grm.png" alt="" width={36} height={36} className="shrink-0 rounded-full bg-white" />
+            {!collapsed ? <div><p className="font-display text-[1.35rem] font-semibold leading-none tracking-[0.01em]">GRM attendance</p><p className="mt-1 text-[11px] font-medium text-[#9db6d2]">Operasional tenaga kerja</p></div> : null}
           </div>
-            {!collapsed ? <div><p className="text-base font-bold leading-tight tracking-tight">Smart Attendance</p><p className="text-[11px] font-medium tracking-wide text-slate-400">Workforce Management</p></div> : null}
-        </div>
-        <NavLinks collapsed={collapsed} />
+          <NavLinks collapsed={collapsed} />
           <div className="space-y-2 border-t border-white/10 p-2">
-            {!collapsed ? <div className="rounded-lg bg-white/[0.07] px-3 py-2 text-xs text-slate-300"><p className="font-semibold text-white">Cakupan</p><p className="mt-0.5">{scopeLabel}</p></div> : null}
-            <Button variant="ghost" size="sm" className={cn("w-full text-slate-300 hover:bg-white/10 hover:text-white", collapsed ? "px-0" : "justify-start")} onClick={() => setCollapsed((v) => !v)} aria-label={collapsed ? "Perluas menu" : "Ciutkan menu"}>
+            {!collapsed ? <div className="rounded-[4px] border border-white/10 bg-white/[0.04] px-3 py-2 text-xs text-[#cfdeef]"><p className="font-semibold text-white">Cakupan</p><p className="mt-0.5">{scopeLabel}</p></div> : null}
+            <Button variant="ghost" size="sm" className={cn("w-full text-[#cfdeef] hover:bg-white/10 hover:text-white", collapsed ? "px-0" : "justify-start")} onClick={() => setCollapsed((v) => !v)} aria-label={collapsed ? "Perluas menu" : "Ciutkan menu"}>
             {collapsed ? <ChevronRight className="size-4" /> : <ChevronLeft className="size-4" />}
             {!collapsed ? "Ciutkan menu" : null}
           </Button>
         </div>
       </aside>
 
-      {mobileOpen ? (
-        <div className="fixed inset-0 z-50 lg:hidden">
-          <button
-            type="button"
-            aria-label="Tutup navigasi"
-            className="absolute inset-0 bg-black/50"
-            onClick={() => setMobileOpen(false)}
-          />
-          <aside className="absolute inset-y-0 left-0 flex w-72 flex-col border-r border-[#263858] bg-[#111d35] text-white shadow-xl">
-            <div className="flex h-20 items-center justify-between border-b border-white/10 px-5">
-              <div className="flex items-center gap-3">
-                <div className="flex size-10 items-center justify-center rounded-xl bg-blue-600 text-white">
-                  <Fingerprint className="size-5" />
-                </div>
-                <p className="text-sm font-semibold">Smart Attendance</p>
-              </div>
-              <Button variant="ghost" size="icon" className="text-slate-200 hover:bg-white/10 hover:text-white" onClick={() => setMobileOpen(false)}>
-                <X /> <span className="sr-only">Tutup</span>
-              </Button>
-            </div>
-            <NavLinks onNavigate={() => setMobileOpen(false)} />
-          </aside>
-        </div>
-      ) : null}
-
       <div className={cn(collapsed ? "lg:pl-20" : "lg:pl-64", "transition-[padding] duration-200")}>
-        <header className="sticky top-0 z-30 flex h-20 items-center gap-3 border-b border-slate-200 bg-white/95 px-4 backdrop-blur sm:px-6">
-          <Button
-            variant="ghost"
-            size="icon"
-            className="lg:hidden"
-            onClick={() => setMobileOpen(true)}
-          >
-            <Menu /> <span className="sr-only">Buka navigasi</span>
-          </Button>
+        <header className="sticky top-0 z-30 flex h-16 items-center gap-3 border-b border-line bg-paper-2/95 px-4 backdrop-blur sm:px-6">
+          <Dialog open={mobileOpen} onOpenChange={setMobileOpen}>
+            <DialogTrigger asChild><Button variant="ghost" size="icon" className="lg:hidden">
+              <Menu /> <span className="sr-only">Buka navigasi</span>
+            </Button></DialogTrigger>
+            <DialogContent aria-describedby={undefined} className="left-0 top-0 flex h-dvh max-h-dvh w-72 max-w-full translate-x-0 translate-y-0 flex-col rounded-none bg-ink p-0 text-white">
+              <DialogTitle className="px-5 pt-5">GRM attendance</DialogTitle>
+              <NavLinks onNavigate={() => setMobileOpen(false)} />
+            </DialogContent>
+          </Dialog>
           <div className="min-w-0 flex-1">
-            <p className="truncate text-base font-semibold text-slate-900">{pathname === "/dashboard" ? "Ruang kerja" : currentLabel}</p>
-            <p className="hidden truncate text-xs text-muted-foreground sm:block">
+            <p className="truncate font-display text-[1.2rem] font-semibold leading-none text-ink">{pathname === "/dashboard" ? "Ruang kerja" : currentLabel}</p>
+            <p className="mt-1 hidden truncate text-xs text-ops-muted sm:block">
               {scopeLabel}
               {pathname !== "/dashboard" && session.permissions.office_ids.length ? ` · ${session.permissions.office_ids.length} lokasi` : ""}
             </p>
           </div>
           <GlobalSearch />
+          <WorkspaceButton />
           <UserMenu />
         </header>
-        <main className="mx-auto w-full max-w-[1600px] p-4 sm:p-6 lg:p-7">{children}</main>
+        <main id="konten" tabIndex={-1} className={cn("mx-auto w-full max-w-[1600px] p-4 sm:p-6 lg:p-7",options?.compact && "[&_td]:py-1! [&_th]:py-1!")}>
+          {tabs.length > 0 && (
+            <nav aria-label="Halaman modul" className="mb-5 flex flex-wrap gap-x-5 border-b border-line">
+              {tabs.map((item) => (
+                <Link key={item.href} href={item.href}
+                  aria-current={(currentItem?.activeTab ?? pathname) === item.href ? "page" : undefined}
+                  className="border-b-2 border-transparent py-2 text-sm text-ops-muted hover:text-ink aria-[current=page]:border-primary aria-[current=page]:font-semibold aria-[current=page]:text-primary">
+                  {item.label}
+                </Link>
+              ))}
+            </nav>
+          )}
+          {session?.permissions.permissions["reports.photo_backup"] && <BackupNotice user={session.permissions.user_id} />}
+          {session?.permissions.permissions["reports.photo_export"] && (
+            <PhotoNotice user={session.permissions.user_id} />
+          )}
+          {children}
+        </main>
       </div>
     </div>
+    </WorkspaceContext.Provider>
   );
 }

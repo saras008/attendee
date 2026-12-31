@@ -1,14 +1,16 @@
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import select
+from sqlalchemy import or_, select, update
 
+from app.services.privacy_holds import held, lock_holds
 from app.core.config import get_settings
 from app.core.database import AsyncSessionLocal
-from app.models.entities import AttendanceEvent, AttendanceRecord
+from app.models.entities import AttendanceEvent, AttendanceEvidenceArtifact, AttendanceRecord
 
 
 async def scrub_old_locations(db, *, now: datetime | None = None) -> dict[str, int]:
     settings = get_settings()
+    await lock_holds(db)
     now = now or datetime.now(timezone.utc)
     cutoff = now - timedelta(days=settings.location_retention_days)
 
@@ -16,8 +18,10 @@ async def scrub_old_locations(db, *, now: datetime | None = None) -> dict[str, i
         (
             await db.scalars(
                 select(AttendanceRecord).where(
+                    ~held(AttendanceRecord.organization_id, AttendanceRecord.employee_id),
                     AttendanceRecord.occurred_at < cutoff,
-                    AttendanceRecord.latitude.isnot(None),
+                    or_(AttendanceRecord.latitude.isnot(None), AttendanceRecord.longitude.isnot(None),
+                        AttendanceRecord.gps_accuracy.isnot(None)),
                 )
             )
         ).all()
@@ -34,8 +38,10 @@ async def scrub_old_locations(db, *, now: datetime | None = None) -> dict[str, i
         (
             await db.scalars(
                 select(AttendanceEvent).where(
+                    ~held(AttendanceEvent.organization_id, AttendanceEvent.employee_id),
                     AttendanceEvent.event_timestamp < cutoff,
-                    AttendanceEvent.latitude.isnot(None),
+                    or_(AttendanceEvent.latitude.isnot(None), AttendanceEvent.longitude.isnot(None),
+                        AttendanceEvent.gps_accuracy_meters.isnot(None)),
                 )
             )
         ).all()
@@ -48,7 +54,12 @@ async def scrub_old_locations(db, *, now: datetime | None = None) -> dict[str, i
         event.longitude = None
         event.gps_accuracy_meters = None
 
-    return {"records": len(records), "events": len(events)}
+    artifact = AttendanceEvidenceArtifact
+    cleared = await db.execute(update(artifact).where(
+        ~held(artifact.organization_id, artifact.employee_id), artifact.captured_at < cutoff,
+        or_(artifact.latitude.isnot(None), artifact.longitude.isnot(None), artifact.gps_accuracy_meters.isnot(None)),
+    ).values(latitude=None, longitude=None, gps_accuracy_meters=None))
+    return {"records": len(records), "events": len(events), "artifacts": cleared.rowcount}
 
 
 async def main() -> None:

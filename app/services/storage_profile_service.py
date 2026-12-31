@@ -51,12 +51,12 @@ def _secret_key() -> bytes:
 
 
 def _credential_aad(profile_id: UUID) -> bytes:
-    return f"storage_profile:{profile_id}".encode("utf-8")
+    return f"storage_profile:{profile_id}".encode()
 
 
 def encrypt_credentials(profile_id: UUID, access_key_id: str, secret_access_key: str) -> tuple[bytes, bytes]:
     nonce = os.urandom(12)
-    plaintext = f"{access_key_id}\n{secret_access_key}".encode("utf-8")
+    plaintext = f"{access_key_id}\n{secret_access_key}".encode()
     ciphertext = AESGCM(_secret_key()).encrypt(nonce, plaintext, _credential_aad(profile_id))
     return ciphertext, nonce
 
@@ -84,6 +84,8 @@ def env_target() -> StorageTarget:
 
 
 def _target_from_profile(profile: StorageProfile) -> StorageTarget:
+    if get_settings().cluster_node:
+        require_shared_storage(profile.backend, profile.endpoint_url)
     if profile.backend == "local":
         return StorageTarget(backend="local", profile_id=profile.id)
     if not (profile.credentials_ciphertext and profile.credentials_nonce):
@@ -202,6 +204,12 @@ def _clean_endpoint(endpoint_url: str | None) -> str | None:
     return value.rstrip("/")
 
 
+def require_shared_storage(backend, endpoint):
+    parsed = urlparse((endpoint or "").strip())
+    if backend != "s3" or (endpoint and (parsed.scheme != "https" or not parsed.hostname)):
+        raise ValidationError("Gunakan penyimpanan S3 bersama dengan HTTPS untuk dua server.")
+
+
 async def save_storage_profile(
     db: AsyncSession,
     ctx: TenantContext,
@@ -215,6 +223,8 @@ async def save_storage_profile(
     secret_access_key: str | None,
     request: Request | None = None,
 ) -> StorageProfile:
+    if get_settings().cluster_node:
+        require_shared_storage(backend, endpoint_url)
     if backend not in STORAGE_BACKENDS:
         raise ValidationError("Backend storage tidak dikenal")
     current = await _active_profile(db)
@@ -250,6 +260,10 @@ async def save_storage_profile(
         else:
             raise ValidationError("Access key dan secret access key wajib diisi")
 
+    from app.services.independent_review import require_review
+    await require_review(db, ctx, "Konfigurasi penyimpanan", "storage",
+                         [current.id if current else None, backend, label, bucket, region, endpoint_url,
+                          access_key_id, secret_access_key], backend, global_only=True)
     if current is not None:
         current.is_active = False
         await db.flush()

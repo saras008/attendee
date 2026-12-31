@@ -44,7 +44,7 @@ def _create_employee(client, headers, org_id):
         headers=headers,
         json={
             "employee_number": "WEB-" + uuid.uuid4().hex[:8].upper(),
-            "full_name": "Dashboard Employee",
+            "full_name": f"Dashboard Employee {uuid.uuid4().hex[:8]}",
             "email": f"dash-{uuid.uuid4().hex[:8]}@example.com",
         },
     )
@@ -190,11 +190,11 @@ def test_summary_falls_back_to_effective_shift_but_respects_published_off(client
                                          week_start=today - timedelta(days=today.weekday()), status="published"))
                 db.add(EmployeeDailyShift(organization_id=org_id, employee_id=worker["id"], work_date=today))
             else:
-                shift = Shift(organization_id=org_id, name="Effective", code="EFF-SUM",
+                shift = Shift(office_id=office["id"], organization_id=org_id, name="Effective", code="EFF-SUM",
                               start_time=time(8), end_time=time(16))
                 db.add(shift)
                 await db.flush()
-                db.add(EmployeeShiftAssignment(organization_id=org_id, employee_id=worker["id"],
+                db.add(EmployeeShiftAssignment(office_id=office["id"], organization_id=org_id, employee_id=worker["id"],
                                                shift_id=shift.id, effective_from=today, effective_until=today))
             await db.commit()
 
@@ -215,7 +215,8 @@ def test_phase6_dashboard_permissions_reports_and_evidence(client, seed):
     org_id = seed["org"].id
     office = _create_office(client, headers, org_id)
     employee = _create_employee(client, headers, org_id)
-    workday = date.today()
+    # The unfiltered admin dashboard uses a UTC snapshot, independent of the test host.
+    workday = datetime.now(timezone.utc).date()
     record_id = _seed_attendance(org_id, employee["id"], office["id"], workday)
 
     permissions = client.get("/api/v1/auth/permissions", headers=headers)

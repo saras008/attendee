@@ -3,9 +3,11 @@ from datetime import date, datetime, time, timezone
 
 from sqlalchemy import (
     Boolean, CheckConstraint, Date, DateTime, ForeignKey, ForeignKeyConstraint, Index,
-    Integer, JSON, LargeBinary, MetaData, String, Text, Time, UniqueConstraint, func, text,
+    BigInteger, Integer, JSON, LargeBinary, MetaData, String, Text, Time, UniqueConstraint, func, text,
 )
-from sqlalchemy.dialects.postgresql import ExcludeConstraint, UUID
+from sqlalchemy.dialects.postgresql import ExcludeConstraint, JSONB, UUID
+from sqlalchemy.ext.hybrid import hybrid_property
+from sqlalchemy import case
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
 from app.core.timezones import DEFAULT_TIMEZONE
@@ -38,6 +40,11 @@ class Organization(Base):
     timezone: Mapped[str] = mapped_column(String(60), default=DEFAULT_TIMEZONE, nullable=False)
     status: Mapped[str] = mapped_column(String(20), default="active", nullable=False)
     service_type: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    photo_policy_since: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    photo_policy: Mapped[dict | None] = mapped_column(JSON)
+    driver_settings: Mapped[dict | None] = mapped_column(JSON)
+    driver_outsourcing: Mapped[bool] = mapped_column(Boolean, server_default=text("false"), default=False)
+    driver_enabled: Mapped[bool] = mapped_column(Boolean, server_default=text("false"), default=False)
     selfie_retention_days: Mapped[int | None] = mapped_column(Integer, nullable=True)
     selfie_retention_configured: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
@@ -114,6 +121,7 @@ class User(Base):
     full_name: Mapped[str] = mapped_column(String(150), nullable=False)
     password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     last_login_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), index=True)
     binding_migrated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     token_version: Mapped[int] = mapped_column(Integer, default=0, nullable=False, server_default="0")
@@ -180,6 +188,8 @@ class ClientCompany(Base):
 
 
 class ClientCompanyUser(Base):
+    driver_delegation: Mapped[dict | None] = mapped_column(JSON)
+    driver_role: Mapped[str] = mapped_column(String(16), server_default="viewer")
     __tablename__ = "client_company_users"
     organization_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
     client_company_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
@@ -203,6 +213,8 @@ class ClientCompanyUser(Base):
 
 class ClientServiceContract(Base):
     __tablename__ = "client_service_contracts"
+    photo_export: Mapped[bool] = mapped_column(Boolean, server_default=text("false"), default=False)
+    driver_policies: Mapped[list | None] = mapped_column(JSON)
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     organization_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
     client_company_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False, index=True)
@@ -233,7 +245,7 @@ class ClientServiceContract(Base):
             name="uq_client_service_contracts_identity",
         ),
         CheckConstraint(
-            "service_line IN ('security','cleaning','manpower')",
+            "service_line IN ('security','cleaning','manpower','driver')",
             name="ck_client_service_contracts_service_line",
         ),
         CheckConstraint("status IN ('active','inactive')", name="ck_client_service_contracts_status"),
@@ -273,6 +285,7 @@ class UserDevice(Base):
 
 
 class InstallationKey(Base):
+    verified_build: Mapped[int | None] = mapped_column(BigInteger)
     model: Mapped[str | None] = mapped_column(String(80))
     os_version: Mapped[str | None] = mapped_column(String(40))
     app_version: Mapped[str | None] = mapped_column(String(40))
@@ -296,6 +309,7 @@ class InstallationKey(Base):
 
 class PersonalBinding(Base):
     __tablename__ = "personal_bindings"
+    queue_report: Mapped[dict | None] = mapped_column(JSONB)
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     organization_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True))
     user_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True))
@@ -326,6 +340,8 @@ class PersonalBinding(Base):
 
 
 class RefreshToken(Base):
+    web_activity_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    monitor_only: Mapped[bool] = mapped_column(Boolean, server_default="false", nullable=False)
     browser_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
     mfa_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     mfa_method: Mapped[str | None] = mapped_column(String(32))
@@ -379,7 +395,32 @@ class Employee(Base):
     )
     department_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
     position_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
-    manager_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    permanent_manager_id: Mapped[uuid.UUID | None] = mapped_column("manager_id", UUID(as_uuid=True))
+    acting_manager_id: Mapped[uuid.UUID | None]
+    acting_from: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    acting_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+    @hybrid_property
+    def manager_id(self):
+        if self.acting_manager_id and self.acting_from <= utcnow() < self.acting_until:
+            return self.acting_manager_id
+        return self.permanent_manager_id
+
+    @manager_id.inplace.expression
+    @classmethod
+    def _effective_manager(cls):
+        return case(((cls.acting_from <= func.now()) & (cls.acting_until > func.now()),
+                     cls.acting_manager_id), else_=cls.permanent_manager_id).label("manager_id")
+
+    @manager_id.inplace.setter
+    def _set_manager(self, value):
+        self.permanent_manager_id = value
+
+    @manager_id.inplace.update_expression
+    @classmethod
+    def _update_manager(cls, value):
+        return [(cls.permanent_manager_id, value)]
+
     user_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), ForeignKey("users.id"), unique=True
     )
@@ -390,6 +431,10 @@ class Employee(Base):
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     __table_args__ = (
+        ForeignKeyConstraint(["organization_id", "acting_manager_id"], ["employees.organization_id", "employees.id"], name="fk_acting_manager"),
+        CheckConstraint("(acting_manager_id IS NULL AND acting_from IS NULL AND acting_until IS NULL) OR "
+                        "(acting_manager_id IS NOT NULL AND acting_manager_id <> id AND acting_from IS NOT NULL "
+                        "AND acting_until IS NOT NULL AND acting_from < acting_until)", name="ck_acting_period"),
         UniqueConstraint("organization_id", "employee_number", name="uq_employees_org_number"),
         UniqueConstraint("organization_id", "email", name="uq_employees_org_email"),
         UniqueConstraint("organization_id", "id", name="uq_employees_org_id"),
@@ -414,12 +459,14 @@ class Employee(Base):
             name="fk_employees_user",
         ),
         CheckConstraint(
-            "employment_status IN ('active','onboarding','on_leave','terminated')",
+            "employment_status IN ('active','onboarding','on_leave','terminated','draft','suspended','exiting','archived')",
             name="ck_employees_employment_status",
         ),
+        CheckConstraint("employment_status NOT IN ('draft','suspended','archived') OR status='inactive'",
+                        name="ck_employee_restricted"),
         CheckConstraint("status IN ('active','inactive')", name="ck_employees_status"),
         CheckConstraint(
-            "service_line IN ('security','cleaning','manpower')",
+            "service_line IN ('security','cleaning','manpower','driver')",
             name="ck_employees_service_line",
         ),
     )
@@ -484,6 +531,7 @@ class EmployeeOffice(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
     __table_args__ = (
+        Index("uq_employee_primary_site", "employee_id", unique=True, postgresql_where=text("is_primary")),
         ForeignKeyConstraint(
             ["organization_id", "employee_id"],
             ["employees.organization_id", "employees.id"],
@@ -499,6 +547,8 @@ class EmployeeOffice(Base):
 
 class AttendanceRecord(Base):
     __tablename__ = "attendance_records"
+    driver_activities: Mapped[dict | None] = mapped_column(JSON)
+    service_line_at_entry: Mapped[str | None] = mapped_column(String(20))
     roster_assignment_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), ForeignKey("roster_assignments.id", name="fk_attendance_roster", use_alter=True)
     )
@@ -704,7 +754,18 @@ class WorkScheduleDay(Base):
     )
 
 
+class ShiftSiteReview(Base):
+    """Unassigned legacy templates retained for administrative review."""
+    __tablename__ = "shift_site_review"
+    kind: Mapped[str] = mapped_column(Text, primary_key=True)
+    record_id: Mapped[uuid.UUID] = mapped_column(primary_key=True)
+    organization_id: Mapped[uuid.UUID]
+    office_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("offices.id"))
+    actor_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id"))
+
+
 class Shift(Base):
+    office_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("offices.id"), index=True)
     __tablename__ = "shifts"
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     organization_id: Mapped[uuid.UUID] = mapped_column(
@@ -729,7 +790,8 @@ class Shift(Base):
     )
 
     __table_args__ = (
-        UniqueConstraint("organization_id", "code", name="uq_shifts_org_code"),
+        UniqueConstraint("office_id", "code", name="uq_shifts_office_code"),
+        ForeignKeyConstraint(["organization_id", "office_id"], ["offices.organization_id", "offices.id"], name="fk_shift_site_org"),
         UniqueConstraint("organization_id", "id", name="uq_shifts_org_id"),
         CheckConstraint("status IN ('active','inactive','archived')", name="ck_shifts_status"),
         CheckConstraint("break_duration_minutes >= 0", name="ck_shifts_break"),
@@ -830,6 +892,14 @@ class EmployeeDailyShift(Base):
     employee_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
     work_date: Mapped[date] = mapped_column(Date, nullable=False)
     shift_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    additional_shift_ids: Mapped[list[str]] = mapped_column(
+        JSONB, nullable=False, default=list, server_default=text("'[]'::jsonb")
+    )
+
+    @classmethod
+    def includes_shift(cls, shift_id):
+        return (cls.shift_id == shift_id) | cls.additional_shift_ids.bool_op("?")(shift_id.cast(Text))
+
     updated_by: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(
@@ -837,6 +907,11 @@ class EmployeeDailyShift(Base):
     )
 
     __table_args__ = (
+        CheckConstraint(
+            "jsonb_typeof(additional_shift_ids) = 'array' AND "
+            "(shift_id IS NOT NULL OR additional_shift_ids = '[]'::jsonb) AND "
+            "NOT (additional_shift_ids ? shift_id::text)", name="ck_daily_extra_shifts",
+        ),
         UniqueConstraint("employee_id", "work_date", name="uq_employee_daily_shifts_employee_date"),
         Index("ix_employee_daily_shifts_org_work_date", "organization_id", "work_date"),
         ForeignKeyConstraint(
@@ -861,7 +936,7 @@ class ShiftScheduleWeek(Base):
     office_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
     week_start: Mapped[date] = mapped_column(Date, nullable=False)
     status: Mapped[str] = mapped_column(String(20), default="draft", nullable=False)
-    draft_cells: Mapped[dict[str, dict[str, str | None]]] = mapped_column(
+    draft_cells: Mapped[dict[str, dict[str, str | list[str] | None]]] = mapped_column(
         JSON, nullable=False, default=dict, server_default=text("'{}'")
     )
     published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
@@ -891,6 +966,8 @@ class ShiftExceptionRequest(Base):
     requested_by: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"))
     reviewed_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id"))
     expected_updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    follow_up_closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    shortages: Mapped[list[dict]] = mapped_column(JSONB, default=list, server_default="[]")
     employee_ids: Mapped[list[str]] = mapped_column(JSON)
     status: Mapped[str] = mapped_column(String(20), default="pending")
     reason: Mapped[str] = mapped_column(String(500))
@@ -932,6 +1009,7 @@ class EmployeeScheduleAssignment(Base):
 
 
 class EmployeeShiftAssignment(Base):
+    office_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("offices.id"), index=True)
     __tablename__ = "employee_shift_assignments"
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     organization_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False, index=True)
@@ -1122,7 +1200,7 @@ class AttendanceEvent(Base):
             "biometric_status IN ('not_evaluated','verified','review_required','rejected','not_required')",
             name="ck_attendance_events_biometric",
         ),
-        CheckConstraint("source IN ('online','offline')", name="ck_attendance_events_source"),
+        CheckConstraint("source IN ('online','offline','emergency')", name="ck_attendance_events_source"),
         CheckConstraint(
             "sync_status IS NULL OR sync_status IN ('accepted','pending_review','rejected','duplicate')",
             name="ck_attendance_events_sync_status",
@@ -1675,6 +1753,7 @@ class BiometricAuditLog(Base):
 
 
 class AttendanceEvidenceArtifact(Base):
+    thumbnail_ready: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
     __tablename__ = "attendance_evidence_artifacts"
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     organization_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False, index=True)
@@ -1777,12 +1856,13 @@ class RosterPost(Base):
     __table_args__ = (
         UniqueConstraint("office_id", "code", name="uq_roster_posts_office_code"),
         CheckConstraint("status IN ('active','inactive','archived')", name="ck_roster_posts_status"),
-        CheckConstraint("service_line IN ('security','cleaning','manpower','other')", name="ck_roster_posts_service_line"),
+        CheckConstraint("service_line IN ('security','cleaning','manpower','other','driver')", name="ck_roster_posts_service_line"),
     )
 
 
 class RosterAssignment(Base):
     __tablename__ = "roster_assignments"
+    driver_location: Mapped[dict | None] = mapped_column(JSON)
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     organization_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("organizations.id"), index=True, nullable=False)
     office_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("offices.id"), index=True, nullable=False)
@@ -2387,7 +2467,11 @@ class PatrolWeeklyPatternRevision(Base):
 
 
 class ReportOvertimeRequest(Base):
+    work_snapshot: Mapped[dict | None] = mapped_column(JSON)
+    pic_review: Mapped[dict | None] = mapped_column(JSON)
     __tablename__ = "report_overtime_requests"
+    verified_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id"))
+    verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     record_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("attendance_records.id"), primary_key=True)
     requested_minutes: Mapped[int] = mapped_column(Integer)
     approved_minutes: Mapped[int | None] = mapped_column(Integer)
@@ -2397,6 +2481,8 @@ class ReportOvertimeRequest(Base):
     decided_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id"))
     decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     __table_args__ = (
+        CheckConstraint("verified_by IS NULL OR (verified_by <> requested_by AND verified_by <> decided_by AND verified_at IS NOT NULL)",
+                        name="ck_ot_independent_verifier"),
         CheckConstraint("requested_minutes > 0 AND (approved_minutes IS NULL OR approved_minutes BETWEEN 0 AND requested_minutes)", name="ck_report_ot_minutes"),
         CheckConstraint("status IN ('pending','approved','rejected')", name="ck_report_ot_status"),
     )
@@ -2484,6 +2570,12 @@ class SecurityProfile(Base):
     __tablename__ = "security_profiles"
     user_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
     organization_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True))
+    credential_origin: Mapped[str | None] = mapped_column(String(300))
+    additional_keys: Mapped[dict | None] = mapped_column(JSON)
+    enrollment_origin: Mapped[str | None] = mapped_column(String(300))
+    totp_seed: Mapped[bytes | None] = mapped_column(LargeBinary)
+    totp_counter: Mapped[int | None] = mapped_column(BigInteger)
+    recovery_hashes: Mapped[list | None] = mapped_column(JSON)
     verified_email: Mapped[str] = mapped_column(String(254))
     verified_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     enrollment_hash: Mapped[str | None] = mapped_column(String(64))
@@ -2596,7 +2688,19 @@ class AttendancePolicyVersion(Base):
     )
 
 
+class MobilePush(Base):
+    __tablename__ = "mobile_push"
+    binding_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("personal_bindings.id", ondelete="CASCADE"), primary_key=True
+    )
+    family_id: Mapped[uuid.UUID]
+    token_digest: Mapped[str] = mapped_column(String(64), unique=True)
+    ciphertext: Mapped[bytes] = mapped_column(LargeBinary)
+    registered_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
 class PolicyNotice(Base):
+    push_after: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     __tablename__ = "policy_notices"
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
     organization_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("organizations.id"))
@@ -2607,3 +2711,536 @@ class PolicyNotice(Base):
     push_pending: Mapped[bool] = mapped_column(default=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     __table_args__ = (UniqueConstraint("organization_id", "user_id", "event", name="uq_policy_notice"),)
+
+
+class OfflineGrant(Base):
+    __tablename__ = "attendance_offline_grants"
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    session_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("attendance_sessions.id", ondelete="CASCADE"), unique=True)
+    binding_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("personal_bindings.id"))
+    assignment_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("roster_assignments.id"))
+    workday: Mapped[date] = mapped_column(Date)
+    policy: Mapped[dict] = mapped_column(JSON)
+    issued_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    capture_until: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    consumed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    digest: Mapped[str | None] = mapped_column(String(64))
+
+
+class DriverPlacement(Base):
+    __tablename__ = "driver_placements"
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    organization_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("organizations.id"))
+    employee_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("employees.id"), index=True)
+    client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client_companies.id"))
+    contract_ids: Mapped[list] = mapped_column(JSON)
+    start_date: Mapped[date] = mapped_column(Date)
+    end_date: Mapped[date | None] = mapped_column(Date)
+    reserve: Mapped[bool] = mapped_column(Boolean, default=False)
+    terms: Mapped[dict] = mapped_column(JSON, default=dict)
+    approved_by: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"))
+    applied_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    __table_args__ = (
+        ExcludeConstraint(
+            ("employee_id", "="),
+            (text("daterange(start_date, end_date, '[]')"), "&&"),
+            using="gist", name="ex_driver_placement_no_overlap",
+        ),
+        CheckConstraint("end_date IS NULL OR end_date >= start_date", name="ck_driver_placement_dates"),
+    )
+
+
+class DriverTransfer(Base):
+    __tablename__ = "driver_transfers"
+    employee_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("employees.id"), primary_key=True)
+    organization_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("organizations.id"))
+    effective_date: Mapped[date] = mapped_column(Date)
+    requested_by: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"))
+    applied_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class DriverVehicle(Base):
+    __tablename__ = "driver_vehicles"
+    __table_args__ = (
+        UniqueConstraint("organization_id", "plate", name="uq_driver_vehicle_plate"),
+        CheckConstraint("status IN ('active','maintenance','inactive','temporary')", name="ck_driver_vehicle_status"),
+    )
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    organization_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("organizations.id"))
+    plate: Mapped[str] = mapped_column(String(20))
+    status: Mapped[str] = mapped_column(String(20))
+    office_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("offices.id"))
+    client_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("client_companies.id"))
+    details: Mapped[dict] = mapped_column(JSON)
+    odometer: Mapped[int | None] = mapped_column(Integer)
+    photo: Mapped[bytes | None] = mapped_column(LargeBinary, deferred=True)
+    version: Mapped[int] = mapped_column(default=1)
+
+
+class DriverLicense(Base):
+    __tablename__ = "driver_licenses"
+    renewal: Mapped[bytes | None] = mapped_column(LargeBinary, deferred=True)
+    employee_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("employees.id"), primary_key=True)
+    organization_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("organizations.id"), index=True)
+    category: Mapped[str] = mapped_column(String(60))
+    license_class: Mapped[str] = mapped_column(String(24))
+    expires_on: Mapped[date] = mapped_column(Date)
+    document: Mapped[bytes] = mapped_column(LargeBinary, deferred=True)
+    version: Mapped[int] = mapped_column(default=1)
+
+
+class DriverDuty(Base):
+    """One unscheduled duty per successful Driver attendance entry."""
+    __tablename__ = "driver_duties"
+    attendance_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("attendance_records.id"), primary_key=True)
+    organization_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("organizations.id"))
+    employee_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("employees.id"))
+    office_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("offices.id"))
+    workday: Mapped[date] = mapped_column(Date)
+    work_mode: Mapped[str] = mapped_column(String(20))
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class DriverOrder(Base):
+    __tablename__ = "driver_orders"
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    organization_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("organizations.id"))
+    employee_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("employees.id"), index=True)
+    office_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("offices.id"))
+    contract_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("client_service_contracts.id"))
+    created_by: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    status: Mapped[str] = mapped_column(String(20), default="pending")
+    route: Mapped[dict] = mapped_column(JSON)
+    history: Mapped[list] = mapped_column(JSON, default=list)
+
+
+class DriverTrip(Base):
+    __tablename__ = "driver_trips"
+    review: Mapped[dict | None] = mapped_column(JSON(none_as_null=True))
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    organization_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("organizations.id"))
+    employee_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("employees.id"))
+    attendance_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("attendance_records.id"), index=True)
+    office_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("offices.id"))
+    contract_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("client_service_contracts.id"))
+    vehicle_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("driver_vehicles.id"))
+    order_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("driver_orders.id"), unique=True)
+    previous_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("driver_trips.id"), unique=True)
+    route: Mapped[dict] = mapped_column(JSON)
+    status: Mapped[str] = mapped_column(String(20))
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    start_km: Mapped[int]
+    end_km: Mapped[int | None]
+    events: Mapped[list] = mapped_column(JSON)
+    flags: Mapped[list] = mapped_column(JSON)
+    start_photo: Mapped[bytes | None] = mapped_column(LargeBinary, deferred=True)
+    end_photo: Mapped[bytes | None] = mapped_column(LargeBinary, deferred=True)
+    signature: Mapped[bytes | None] = mapped_column(LargeBinary, deferred=True)
+
+    __table_args__ = (
+        Index("uq_open_driver_trip", "employee_id", unique=True, postgresql_where=text("ended_at IS NULL")),
+        Index("uq_open_vehicle_trip", "vehicle_id", unique=True, postgresql_where=text("ended_at IS NULL")),
+        CheckConstraint("start_km >= 0 AND end_km >= start_km", name="ck_driver_trip_km"),
+        CheckConstraint("(status IN ('driving','waiting') AND ended_at IS NULL) OR "
+                        "(status IN ('completed','interrupted') AND ended_at IS NOT NULL)",
+                        name="ck_driver_trip_state"),
+    )
+
+
+class DriverCorrection(Base):
+    __tablename__ = "driver_corrections"
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    trip_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("driver_trips.id"))
+    submitted_by: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"))
+    submitted_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    reason: Mapped[str] = mapped_column(String(500))
+    proposed: Mapped[dict] = mapped_column(JSON)
+    proof: Mapped[bytes | None] = mapped_column(LargeBinary, deferred=True)
+    decision: Mapped[dict | None] = mapped_column(JSON(none_as_null=True))
+    __table_args__ = (Index("uq_pending_driver_correction", "trip_id", unique=True,
+                            postgresql_where=text("decision IS NULL")),)
+
+
+class DriverPermit(Base):
+    __tablename__ = "driver_permits"
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    organization_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("organizations.id"))
+    employee_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("employees.id"), index=True)
+    attendance_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("attendance_records.id"))
+    binding_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("personal_bindings.id"))
+    issued_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    terms: Mapped[dict] = mapped_column(JSON)
+    events: Mapped[list] = mapped_column(JSON, default=list)
+    digests: Mapped[list] = mapped_column(JSON, default=list)
+    start_photo: Mapped[bytes | None] = mapped_column(LargeBinary, deferred=True)
+    state: Mapped[str] = mapped_column(String(16), default="issued")
+    __table_args__ = (
+        Index("uq_driver_permit_live", "attendance_id", "binding_id", unique=True,
+              postgresql_where=text("state = 'issued'")),
+    )
+
+
+class DriverAlert(Base):
+    __tablename__ = "driver_alerts"
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True)
+    organization_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("organizations.id"))
+    employee_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("employees.id"))
+    office_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("offices.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    details: Mapped[dict] = mapped_column(JSON)
+    status: Mapped[str] = mapped_column(String(20), default="open")
+    history: Mapped[list] = mapped_column(JSON, default=list)
+
+
+class DriverDocumentArchive(Base):
+    __tablename__ = "driver_document_archive"
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    organization_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("organizations.id"), index=True)
+    kind: Mapped[str] = mapped_column(String(12))
+    subject_id: Mapped[uuid.UUID]
+    version: Mapped[int]
+    archived_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    document: Mapped[bytes] = mapped_column(LargeBinary, deferred=True)
+    __table_args__ = (
+        UniqueConstraint("organization_id", "kind", "subject_id", "version", name="uq_driver_archived_version"),
+    )
+
+
+class DriverFile(Base):
+    __tablename__ = "driver_files"
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    organization_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("organizations.id"))
+    contract_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client_service_contracts.id"), index=True)
+    kind: Mapped[str] = mapped_column(String(24))
+    state: Mapped[str] = mapped_column(String(24))
+    data: Mapped[dict] = mapped_column(JSON)
+    history: Mapped[list] = mapped_column(JSON)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class PhotoReview(Base):
+    signature_verified: Mapped[bool] = mapped_column(Boolean, default=False)
+    __tablename__ = "photo_reviews"
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    organization_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("organizations.id"))
+    employee_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("employees.id"))
+    assignment_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("roster_assignments.id"))
+    session_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("attendance_sessions.id"), unique=True)
+    proof_id: Mapped[str] = mapped_column(String(100))
+    captured_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    reason: Mapped[str] = mapped_column(String(500))
+    status: Mapped[str] = mapped_column(String(24), default="supervisor")
+    note: Mapped[str | None] = mapped_column(String(500))
+    record_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("attendance_records.id"))
+    __table_args__ = (UniqueConstraint("organization_id", "employee_id", "proof_id", name="uq_photo_review_owner"),)
+
+
+class PhotoExport(Base):
+    __tablename__ = "photo_exports"
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    organization_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("organizations.id"))
+    requester: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"))
+    office_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("offices.id"))
+    edition_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("report_editions.id"))
+    options: Mapped[dict] = mapped_column(JSON)
+    digest: Mapped[str] = mapped_column(String(64))
+    state: Mapped[str] = mapped_column(String(24), index=True)
+    created: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    heartbeat: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    expires: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    progress: Mapped[int] = mapped_column(Integer, default=0)
+    parts: Mapped[list] = mapped_column(JSON, default=list)
+    failures: Mapped[list] = mapped_column(JSON, default=list)
+    downloads: Mapped[list] = mapped_column(JSON, default=list)
+
+
+class PhotoBackup(Base):
+    __tablename__ = "photo_backups"
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    organization_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("organizations.id"))
+    requester: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"))
+    options: Mapped[dict] = mapped_column(JSON)
+    digest: Mapped[str] = mapped_column(String(64))
+    state: Mapped[str] = mapped_column(String(24), index=True)
+    created: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    heartbeat: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    expires: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    progress: Mapped[int] = mapped_column(Integer, default=0)
+    parts: Mapped[list] = mapped_column(JSON, default=list)
+    failures: Mapped[list] = mapped_column(JSON, default=list)
+    cursor_index: Mapped[int] = mapped_column(Integer, default=0)
+    pending: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+
+
+class CriticalApproval(Base):
+    __tablename__ = "critical_approvals"
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    organization_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("organizations.id"), index=True)
+    requester: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"))
+    reviewer: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id"))
+    action: Mapped[str] = mapped_column(String(64))
+    target: Mapped[str] = mapped_column(String(160))
+    summary: Mapped[str] = mapped_column(Text)
+    fingerprint: Mapped[str] = mapped_column(String(64))
+    reviewer_version: Mapped[str | None] = mapped_column(String(64))
+    global_only: Mapped[bool] = mapped_column(Boolean)
+    state: Mapped[str] = mapped_column(String(16))
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    __table_args__ = (
+        CheckConstraint("requester <> reviewer", name="ck_independent_reviewer"),
+        Index("uq_active_approval", "organization_id", "requester", "action", "target", unique=True,
+              postgresql_where=text("state IN ('pending','approved')")),
+    )
+
+
+class PrivacyCase(Base):
+    __tablename__ = "privacy_cases"
+    __table_args__ = (
+        ForeignKeyConstraint(["organization_id", "employee_id"], ["employees.organization_id", "employees.id"]),
+        UniqueConstraint("organization_id", "reference"),
+        Index("ix_privacy_subject", "organization_id", "employee_id", "kind", "state"),
+    )
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    organization_id: Mapped[uuid.UUID]
+    employee_id: Mapped[uuid.UUID]
+    subject_user: Mapped[uuid.UUID | None]
+    creator: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"))
+    reviewer: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id"))
+    reference: Mapped[str] = mapped_column(String(40))
+    kind: Mapped[str] = mapped_column(String(16))
+    state: Mapped[str] = mapped_column(String(16))
+    version: Mapped[int] = mapped_column(default=1)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    review_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class EmploymentHistory(Base):
+    __tablename__ = "employment_history"
+    __table_args__ = (
+        ForeignKeyConstraint(["organization_id", "employee_id"], ["employees.organization_id", "employees.id"]),
+        Index("ix_history_employee", "organization_id", "employee_id", "id"),
+    )
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    organization_id: Mapped[uuid.UUID]
+    employee_id: Mapped[uuid.UUID]
+    period: Mapped[int]
+    employment_status: Mapped[str] = mapped_column(String(30))
+    hire_date: Mapped[date | None]
+    effective_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    source: Mapped[str] = mapped_column(String(12))
+
+
+class PlacementChange(Base):
+    __tablename__ = "placement_changes"
+    __table_args__ = (
+        ForeignKeyConstraint(["organization_id", "employee_id"], ["employees.organization_id", "employees.id"]),
+        ForeignKeyConstraint(["organization_id", "target_id"], ["offices.organization_id", "offices.id"]),
+        Index("ix_placement_history", "organization_id", "employee_id", "effective_at"),
+        Index("ix_placement_due", "state", "effective_at"),
+        Index("uq_pending_placement", "employee_id", unique=True, postgresql_where=text("state = 'scheduled'")),
+    )
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    organization_id: Mapped[uuid.UUID]
+    employee_id: Mapped[uuid.UUID]
+    actor_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id"))
+    target_id: Mapped[uuid.UUID | None]
+    effective_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    recorded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    state: Mapped[str] = mapped_column(String(16))
+    kind: Mapped[str] = mapped_column(String(16))
+    locations: Mapped[list] = mapped_column(JSON)
+    impact: Mapped[dict] = mapped_column(JSON, default=dict)
+
+
+class EmploymentExit(Base):
+    __tablename__ = "employment_exits"
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    organization_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True))
+    employee_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True))
+    actor_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"))
+    owner_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id"))
+    effective_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    state: Mapped[str] = mapped_column(String(16))
+    __table_args__ = (
+        ForeignKeyConstraint(["organization_id", "employee_id"], ["employees.organization_id", "employees.id"]),
+        Index("uq_scheduled_exit", "employee_id", unique=True, postgresql_where=text("state='scheduled'")),
+        Index("ix_due_exit", "state", "effective_at"),
+    )
+
+
+class AccessReport(Base):
+    __tablename__ = "access_reports"
+    organization_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("organizations.id"), primary_key=True)
+    day: Mapped[date] = mapped_column(Date, primary_key=True)
+    findings: Mapped[list] = mapped_column(JSON)
+
+
+class EmployeeQualification(Base):
+    __tablename__ = "employee_qualifications"
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    organization_id: Mapped[uuid.UUID]
+    employee_id: Mapped[uuid.UUID]
+    code: Mapped[str] = mapped_column(String(60))
+    valid_from: Mapped[date]
+    expires_on: Mapped[date | None]
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    __table_args__ = (
+        ForeignKeyConstraint(["organization_id", "employee_id"], ["employees.organization_id", "employees.id"]),
+        CheckConstraint("expires_on IS NULL OR expires_on >= valid_from", name="ck_qualification_period"),
+        CheckConstraint("code <> 'SIM'", name="ck_qualification_license_source"),
+        Index("ix_employee_qualifications_lookup", "organization_id", "employee_id", "code"),
+    )
+
+
+class QualificationRule(Base):
+    __tablename__ = "qualification_rules"
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    organization_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("organizations.id"))
+    service_line: Mapped[str] = mapped_column(String(32))
+    office_id: Mapped[uuid.UUID | None]
+    post_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("roster_posts.id"))
+    code: Mapped[str] = mapped_column(String(60))
+    mandatory: Mapped[bool]
+    reminders: Mapped[list[int]] = mapped_column(JSON)
+    __table_args__ = (
+        ForeignKeyConstraint(["organization_id", "office_id"], ["offices.organization_id", "offices.id"]),
+        CheckConstraint("post_id IS NULL OR office_id IS NOT NULL", name="ck_qualification_post_site"),
+        Index("uq_qualification_scope", "organization_id", "service_line", "code", "office_id", "post_id",
+              unique=True, postgresql_nulls_not_distinct=True),
+    )
+
+
+class DashboardSetting(Base):
+    __tablename__ = "dashboard_settings"
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"), primary_key=True)
+    organization_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("organizations.id"), primary_key=True)
+    version: Mapped[int] = mapped_column(Integer)
+    options: Mapped[dict] = mapped_column(JSON)
+
+
+class SiteDelegation(Base):
+    __tablename__ = "site_delegations"
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    organization_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("organizations.id"), index=True)
+    office_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("offices.id"))
+    sender: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"))
+    recipient: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"))
+    reviewer: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id"))
+    starts: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    ends: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    reason: Mapped[str] = mapped_column(String(300))
+    revoked: Mapped[bool] = mapped_column(default=False)
+
+
+class MobileRevision(Base):
+    __tablename__ = "mobile_revisions"
+    version: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    scope: Mapped[str] = mapped_column(String(120), index=True)
+    settings: Mapped[dict] = mapped_column(JSON)
+    reason: Mapped[str] = mapped_column(String(500))
+    actor: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True))
+    restored_from: Mapped[int | None] = mapped_column(BigInteger)
+    activated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.clock_timestamp())
+
+
+class SupportTicket(Base):
+    __tablename__ = "support_tickets"
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    organization_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("organizations.id"))
+    reporter: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"))
+    owner: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id"))
+    category: Mapped[str] = mapped_column(String(32))
+    app_version: Mapped[str | None] = mapped_column(String(40))
+    priority: Mapped[str] = mapped_column(String(12))
+    status: Mapped[str] = mapped_column(String(16))
+    revision: Mapped[int] = mapped_column(Integer)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    __table_args__ = (
+        UniqueConstraint("organization_id", "id"),
+        Index("ix_support_queue", "organization_id", "updated_at"),
+        CheckConstraint("status IN ('new','assigned','processing','waiting','resolved','reopened')", name="support_status"),
+    )
+
+
+class SupportEvent(Base):
+    __tablename__ = "support_events"
+    organization_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True))
+    ticket_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
+    revision: Mapped[int] = mapped_column(Integer, primary_key=True)
+    actor: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"))
+    request_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True))
+    fingerprint: Mapped[str] = mapped_column(String(64))
+    message: Mapped[str] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(String(16))
+    priority: Mapped[str] = mapped_column(String(12))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    __table_args__ = (
+        ForeignKeyConstraint(["organization_id", "ticket_id"], ["support_tickets.organization_id", "support_tickets.id"]),
+        UniqueConstraint("organization_id", "actor", "request_id"),
+    )
+
+
+class AttendanceEmergencyPolicy(Base):
+    __tablename__ = "attendance_emergency_policies"
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    organization_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("organizations.id"))
+    office_id: Mapped[uuid.UUID]
+    starts_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    ends_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    extra_minutes: Mapped[int]
+    reason: Mapped[str] = mapped_column(Text)
+    evidence: Mapped[str] = mapped_column(Text)
+    submitted_by: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"))
+    submitted_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    decided_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id"))
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    status: Mapped[str] = mapped_column(String(12))
+    __table_args__ = (
+        ForeignKeyConstraint(["organization_id", "office_id"], ["offices.organization_id", "offices.id"]),
+        CheckConstraint("extra_minutes BETWEEN 1 AND 120"),
+        CheckConstraint("ends_at > starts_at AND ends_at <= starts_at + interval '24 hours'"),
+        CheckConstraint("status IN ('pending','approved','rejected')"),
+        CheckConstraint("(status='pending' AND decided_by IS NULL AND decided_at IS NULL) OR "
+                        "(status<>'pending' AND decided_by IS NOT NULL AND decided_at IS NOT NULL AND decided_by<>submitted_by)"),
+        ExcludeConstraint(("office_id", "="), (text("tstzrange(starts_at, ends_at, '[)')"), "&&"),
+                          where=text("status='approved'"), using="gist", name="ex_emergency_policy_overlap"),
+        Index("ix_emergency_policy_site", "organization_id", "office_id", "ends_at"),
+    )
+
+
+class AttendanceClarification(Base):
+    __tablename__ = "attendance_clarifications"
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    organization_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("organizations.id"))
+    office_id: Mapped[uuid.UUID]
+    employee_id: Mapped[uuid.UUID]
+    submitted_by: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"))
+    request_id: Mapped[uuid.UUID]
+    assignment_id: Mapped[uuid.UUID | None]
+    record_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("attendance_records.id"))
+    duty_date: Mapped[date]
+    category: Mapped[str] = mapped_column(String(24))
+    reason: Mapped[str] = mapped_column(Text)
+    evidence: Mapped[str] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(String(24))
+    deadline: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    edition_ids: Mapped[list] = mapped_column(JSON)
+    history: Mapped[list] = mapped_column(JSON)
+    __table_args__ = (
+        ForeignKeyConstraint(["organization_id", "employee_id"], ["employees.organization_id", "employees.id"]),
+        ForeignKeyConstraint(["organization_id", "office_id"], ["offices.organization_id", "offices.id"]),
+        ForeignKeyConstraint(["organization_id", "office_id", "assignment_id"],
+                             ["roster_assignments.organization_id", "roster_assignments.office_id", "roster_assignments.id"]),
+        UniqueConstraint("employee_id", "request_id", name="uq_clarification_request"),
+        Index("ix_clarification_period", "organization_id", "office_id", "status", "duty_date"),
+        CheckConstraint("assignment_id IS NOT NULL OR record_id IS NOT NULL"),
+        CheckConstraint("category IN ('absence','hours','assignment','missing_evidence','rejection')"),
+        CheckConstraint("status IN ('pending','revision_requested','approved','rejected')"),
+    )

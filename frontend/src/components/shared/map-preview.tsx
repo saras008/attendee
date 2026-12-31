@@ -71,7 +71,7 @@ export function MapPreviewAction({
       <Button
         variant="ghost"
         size="icon"
-        aria-label={`Preview ${name} on map`}
+        data-tooltip="Lihat di peta" aria-label={`Preview ${name} on map`}
         onClick={() => setOpen(true)}
       >
         <MapPin />

@@ -13,7 +13,6 @@ from app.models.entities import (
     ClientServiceContract as Contract, Employee, Office, PatrolRouteAssignment as Route,
     PatrolScan, RosterAssignment as R, SosEvent,
 )
-from app.permissions.context import HR_ADMIN, AUDITOR
 from app.phase6 import services, report_modes
 
 
@@ -32,14 +31,14 @@ async def operations(db, ctx, start, end, organization_id, office_id):
                 or_(Contract.end_date.is_(None), Contract.end_date >= R.duty_date),
                 Contract.status == "active"]
     if ctx.is_client_viewer:
-        from app.client_portal.service import _client_contract_scope
+        from app.client_portal.service import _client_contract_scope, ambiguous_duty
         today = local_today()
         company, scope = await _client_contract_scope(db, ctx, today=today)
         if office_id and office_id not in scope:
             raise ForbiddenError("Lokasi di luar kontrak")
         if not scope:
             return {"services": [], "bko": []}
-        filters.extend([R.organization_id == ctx.organization_id,
+        filters.extend([~ambiguous_duty(company.id), R.organization_id == ctx.organization_id,
                         or_(*(and_(R.office_id == office, R.service_line.in_(lines))
                               for office, lines in scope.items()))])
         contract.extend([Contract.client_company_id == company.id,
@@ -49,8 +48,8 @@ async def operations(db, ctx, start, end, organization_id, office_id):
         filters.append(R.employee_id.in_(services.report_employee_ids(ctx).correlate(None)))
         if not ctx.is_super_admin:
             filters.append(R.organization_id.in_(ctx.organization_ids))
-            if not ctx.roles & {HR_ADMIN, AUDITOR}:
-                allowed = ctx.office_ids or ctx.employee_office_ids
+            if not ctx.organization_wide_reports:
+                allowed = ctx.report_office_ids
                 if office_id and office_id not in allowed:
                     raise ForbiddenError("Lokasi di luar cakupan")
                 filters.append(R.office_id.in_(allowed))

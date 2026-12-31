@@ -119,7 +119,7 @@ async def list_items(
         "geofence_radius": Office.geofence_radius, "status": Office.status,
     }
     column = columns.get(sort_by, Office.created_at)
-    stmt = stmt.order_by(column.desc() if sort_dir == "desc" else column.asc())
+    stmt = stmt.order_by(column.desc() if sort_dir == "desc" else column.asc(), Office.id)
     result, total = await base.paginate(db, stmt, page, page_size)
     return result, total
 

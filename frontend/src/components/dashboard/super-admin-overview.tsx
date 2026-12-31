@@ -3,6 +3,7 @@
 import {
   AlertTriangle,
   ArrowRight,
+  CarFront,
   CalendarClock,
   RefreshCcw,
   Route,
@@ -47,6 +48,7 @@ interface ActivityItem {
 }
 
 const SERVICE_META: Record<ServiceLine, { label: string; icon: LucideIcon; border: string }> = {
+  driver: { label: "Driver", icon: CarFront, border: "border-l-teal-600" },
   security: { label: "Keamanan", icon: ShieldCheck, border: "border-l-blue-600" },
   cleaning: { label: "Kebersihan", icon: Sparkles, border: "border-l-emerald-600" },
   manpower: { label: "Penyediaan tenaga kerja", icon: Users, border: "border-l-orange-600" },
@@ -299,6 +301,7 @@ export function SuperAdminOverview({ data }: { data: DashboardData }) {
                   <option value="security">Keamanan</option>
                   <option value="cleaning">Kebersihan</option>
                   <option value="manpower">Manpower</option>
+                  <option value="driver">Driver</option>
                 </select>
               </div>
               <p className="text-xs text-muted-foreground">Filter ini hanya memengaruhi kartu layanan; KPI mengikuti organisasi, lokasi, dan periode.</p>

@@ -1,0 +1,28 @@
+# Last database override on the production primary only. Never merge the replica stack here.
+services:
+  postgres:
+    networks: !override [attendance, receipt-gateway]
+    entrypoint: ["/bin/sh", "/opt/receipt.sh"]
+    command: ["primary"]
+    environment:
+      PRIMARY_BIND_IP: ${PRIMARY_BIND_IP:?Private IPv4 of this host required}
+      REPLICA_BIND_IP: ${REPLICA_BIND_IP:?Private IPv4 of the second host required}
+      RECEIPT_STANDBY: ${RECEIPT_STANDBY:?Dedicated receipt slot required}
+      ATTENDANCE_DB_CIDR: ${ATTENDANCE_DB_CIDR:-172.29.137.0/24}
+    ports: !override
+      - "${PRIMARY_BIND_IP:?Private IPv4 required}:5432:5432"
+    volumes:
+      - ./docker/receipt.sh:/opt/receipt.sh:ro
+      - ${PRIMARY_SECRET_DIR:?Private primary certificate directory}/server.crt:/run/input/server.crt:ro
+      - ${PRIMARY_SECRET_DIR:?Private primary certificate directory}/server.key:/run/input/server.key:ro
+    tmpfs:
+      - /run/receipt:size=4m,mode=0700,noexec,nosuid,nodev
+  database-restore:
+    volumes:
+      - ${PRIMARY_SECRET_DIR:?Private primary certificate directory}/standby-ca.crt:/run/standby-ca.crt:ro
+networks:
+  receipt-gateway: {}
+  attendance:
+    ipam:
+      config:
+        - subnet: ${ATTENDANCE_DB_CIDR:-172.29.137.0/24}

@@ -21,7 +21,7 @@ export function AttendanceTrend({ days }: { days: AttendanceDay[] }) {
     return day.scheduled ? "0 absensi tercatat" : "Tidak ada shift terjadwal";
   };
   return (
-    <Card>
+    <Card className="ops-panel">
       <CardHeader>
         <CardTitle>Tren kehadiran{today && ` · ${dateLabel(days[0].date)}–${dateLabel(today.date)}`}</CardTitle>
       </CardHeader>
@@ -31,7 +31,8 @@ export function AttendanceTrend({ days }: { days: AttendanceDay[] }) {
             <span className="font-medium text-muted-foreground">Jumlah karyawan</span>
             <div role="status" className="flex flex-wrap items-center gap-1.5">
               {statuses.map(({ key, label }) => (
-                <Badge key={key} variant={key === "present" ? "success" : key === "late" ? "warning" : "default"}>
+                <Badge key={key} variant={key === "present" ? "success" : key === "late" ? "warning" : "default"}
+                  className="rounded-[3px] px-2 py-0.5 text-[11px] font-semibold">
                   {selected.date === today?.date && key === "present" ? "Hari ini · " : ""}{label} {number.format(selected[key])}
                 </Badge>
               ))}
@@ -39,12 +40,12 @@ export function AttendanceTrend({ days }: { days: AttendanceDay[] }) {
           </div>
           <div className="overflow-x-auto px-1">
             <div className="grid grid-cols-[2rem_1fr] gap-1 py-1" style={{ minWidth: days.length > 7 ? days.length * 22 : undefined }}>
-              <div className="flex h-32 flex-col justify-between text-right text-[10px] tabular-nums text-muted-foreground" aria-hidden="true">
+              <div className="flex h-32 flex-col justify-between text-right text-[10px] tabular-nums text-ops-muted" aria-hidden="true">
                 {[4, 3, 2, 1, 0].map((tick) => <span key={tick}>{tick * step}</span>)}
               </div>
               <div className="relative">
                 <div className="pointer-events-none absolute inset-x-0 top-0 flex h-32 flex-col justify-between" aria-hidden="true">
-                  {[4, 3, 2, 1, 0].map((tick) => <span key={tick} className="border-t border-slate-100" />)}
+                  {[4, 3, 2, 1, 0].map((tick) => <span key={tick} className="border-t border-line-soft" />)}
                 </div>
                 <div className="relative -mt-4 grid" style={{ gridTemplateColumns: `repeat(${days.length}, minmax(0, 1fr))` }}>
                   {days.map((day, index) => (
@@ -52,18 +53,18 @@ export function AttendanceTrend({ days }: { days: AttendanceDay[] }) {
                       onFocus={() => setSelectedDate(day.date)} onMouseEnter={() => setSelectedDate(day.date)}
                       aria-pressed={selected.date === day.date}
                       aria-label={`${dateLabel(day.date)} · ${dayLabel(day)}`}
-                      className={cn("relative flex min-w-0 flex-col items-center rounded-lg pt-4 focus-visible:z-10 focus-visible:outline-2 focus-visible:outline-blue-600",
-                        selected.date === day.date && "bg-slate-100")}>
-                      {total(day) > 0 && <span aria-hidden="true" className="pointer-events-none absolute text-[10px] font-semibold text-slate-700"
+                      className={cn("relative flex min-w-0 flex-col items-center rounded-[3px] pt-4 focus-visible:z-10 focus-visible:outline-2 focus-visible:outline-primary",
+                        selected.date === day.date && "bg-info-soft/60")}>
+                      {total(day) > 0 && <span aria-hidden="true" className="pointer-events-none absolute text-[10px] font-semibold text-ink"
                         style={{ bottom: `calc(1.75rem + ${(total(day) / max) * 8}rem + 2px)` }}>{number.format(total(day))}</span>}
-                      <span className={cn("flex h-32 w-3/5 max-w-7 flex-col justify-end overflow-hidden rounded-t sm:w-1/2",
-                        selected.date === day.date && "bg-blue-50")}>
+                      <span className={cn("flex h-32 w-3/5 max-w-7 flex-col justify-end overflow-hidden rounded-t-[2px]",
+                        selected.date === day.date && "bg-white/60")}>
                         {[...statuses].reverse().map(({ key, color }) => (
                           <span key={key} className={color} style={{ height: `${(day[key] / max) * 100}%` }} />
                         ))}
-                        {!total(day) && <span className={cn("h-1", day.scheduled ? "bg-slate-400" : "border-b border-dashed border-slate-300")} />}
+                        {!total(day) && <span className={cn("h-1", day.scheduled ? "bg-[#a6b7ca]" : "border-b border-dashed border-line")} />}
                       </span>
-                      <span className="mt-2 h-5 whitespace-nowrap text-[10px] text-muted-foreground">
+                      <span className="mt-2 h-5 whitespace-nowrap text-[10px] text-ops-muted">
                         {day.date === today?.date ? "Hari ini" : (days.length <= 7 || index % 7 === 0) && dateLabel(day.date)}
                       </span>
                     </button>
@@ -73,7 +74,7 @@ export function AttendanceTrend({ days }: { days: AttendanceDay[] }) {
             </div>
           </div>
         </>}
-        <ul className="mt-4 flex flex-wrap gap-4 text-xs text-muted-foreground">
+        <ul className="mt-4 flex flex-wrap gap-4 text-xs text-ops-muted">
           {statuses.map(({ key, label, color }) => (
             <li key={key} className="flex items-center gap-2">
               <span aria-hidden="true" className={cn("size-2.5 rounded-full", color)} />{label}
@@ -81,15 +82,15 @@ export function AttendanceTrend({ days }: { days: AttendanceDay[] }) {
           ))}
         </ul>
         {days.length > 0 && <details className="mt-4 text-sm">
-          <summary className="cursor-pointer font-medium text-blue-700">Lihat angka per hari</summary>
+          <summary className="cursor-pointer font-semibold text-primary">Lihat angka per hari</summary>
           <div className="mt-2 overflow-x-auto">
             <table className="w-full text-left">
               <thead><tr><th scope="col" className="py-2">Tanggal</th>{statuses.map(({ key, label }) => (
                 <th key={key} scope="col" className="px-2 text-right">{label}</th>
               ))}<th scope="col" className="px-2 text-right">Shift terjadwal</th></tr></thead>
               <tbody>{days.map((day) => (
-                <tr key={day.date} className="border-t">
-                  <th scope="row" className="py-2 font-normal">{dateLabel(day.date)}</th>
+                <tr key={day.date} className="border-t border-line-soft">
+                  <th scope="row" className="py-2 font-normal text-ink">{dateLabel(day.date)}</th>
                   {statuses.map(({ key }) => <td key={key} className="px-2 text-right tabular-nums">{number.format(day[key])}</td>)}
                   <td className="px-2 text-right tabular-nums">{day.scheduled ? number.format(day.scheduled) : "Tidak terjadwal"}</td>
                 </tr>

@@ -2,6 +2,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { mergeSummary, type SiteAttendance } from "./model";
 import DashboardPage from "./page";
 import { api } from "@/lib/api/client";
 
@@ -28,7 +29,7 @@ type Fixture = {
   period_start: string; previous_start: string; active_employees: number;
   leave_pending: number | null; leave_queue: unknown[]; organizations: unknown[];
   sites: unknown[]; employment: unknown[]; roster: unknown; roster_rows: RosterRowFixture[];
-  roster_pages: number; comparison: unknown; attendance: unknown[]; site_attendance: unknown[];
+  roster_details_allowed: boolean; roster_pages: number; comparison: unknown; attendance: unknown[]; site_attendance: unknown[];
   recent_activity: unknown[]; activity_pages: number; is_historical: boolean;
   final_day: unknown; sites_with_different_local_date: number;
   running_shift?: unknown; kpis?: unknown; alerts?: unknown[];
@@ -53,9 +54,9 @@ function fixture(options?: FixtureOptions): Fixture {
   };
   const alerts = [
     { id: "shortfall-site-a", severity: "kritis", title: "2 kekurangan personel di Kantor Pusat",
-      detail: "1 dari 3 kebutuhan shift berjalan terisi", office_id: "site-a", href: null, target: "roster", roster_status: null },
+      detail: "1 dari 3 kebutuhan shift berjalan terisi", office_id: "site-a", href: null, target: "shortfall", shortfall_by_service: { security: 2 }, roster_status: null },
     { id: "not-checked-in", severity: "tinggi", title: "1 shift berjalan belum check-in melewati toleransi",
-      detail: "Lihat petugas, lokasi, dan jam mulai", office_id: null, href: null, target: "roster", roster_status: "not_checked_in" },
+      detail: "Lihat petugas, lokasi, dan jam mulai", office_id: null, href: null, target: "roster", roster_status: "not_checked_in_overdue" },
     { id: "leave-queue", severity: "sedang", title: "3 pengajuan cuti, izin, atau sakit menunggu persetujuan",
       detail: null, office_id: null, href: "/leave", target: null, roster_status: null },
   ];
@@ -87,7 +88,7 @@ function fixture(options?: FixtureOptions): Fixture {
       start_date: "2026-12-15", end_date: "2026-12-16",
     })),
     roster: coverage(2, 0, 0, 1, 1),
-    roster_pages: 1,
+    roster_details_allowed: true, roster_pages: 1,
     comparison: { current: coverage(2, 0), previous: coverage(1, 0), delta_points: null },
     roster_rows: options?.roster_rows ?? [
       { employee_name: "Petugas mulai", office_id: "site-a", starts_at: "2026-12-13T13:00:00+09:00",
@@ -126,12 +127,13 @@ function sectionPayload(full: Fixture, sections?: string, rosterPage?: number): 
   const live = {
     active_employees: full.active_employees, employment: full.employment, roster: full.roster,
     roster_rows: full.roster_rows.filter((_, index) => Math.floor(index / 50) === (rosterPage ?? 1) - 1),
-    roster_pages: full.roster_pages, site_attendance: full.site_attendance,
-    running_shift: full.running_shift, kpis: full.kpis, alerts: full.alerts,
+    roster_details_allowed: full.roster_details_allowed, roster_pages: full.roster_pages, site_attendance: full.site_attendance,
+    running_shift: full.running_shift, kpis: full.kpis, alerts: full.alerts?.slice(0, 2),
     unavailable_signals: full.unavailable_signals, has_unfinished_shifts: full.has_unfinished_shifts,
     final_day: full.final_day,
   };
   const queue = {
+    alerts: full.alerts?.slice(2),
     leave_pending: full.leave_pending, leave_queue: full.leave_queue,
     recent_activity: full.recent_activity, activity_pages: full.activity_pages,
   };
@@ -147,6 +149,40 @@ function sectionPayload(full: Fixture, sections?: string, rosterPage?: number): 
   };
 }
 
+it("ranks queue alerts before informational alerts and caps the combined list", () => {
+  const info = {
+    severity: "informasi" as const, title: "Shift", detail: null, office_id: null,
+    href: null, target: null, roster_status: null,
+  };
+  const result = mergeSummary({
+    generated_at: "2026-12-13T00:00:00Z", roster: coverage(0, 0),
+    alerts: Array.from({ length: 20 }, (_, index) => ({
+      ...info, id: String(index), oldest_at: new Date(2026, 0, 20 - index).toISOString(),
+    })),
+  }, { alerts: [{ ...info, id: "rejected-activity", severity: "sedang" }] });
+  expect(result?.alerts).toHaveLength(20);
+  expect(result?.alerts[0].id).toBe("rejected-activity");
+  expect(result?.alerts[1].id).toBe("19");
+  expect(result?.alerts.some(alert => alert.id === "0")).toBe(false);
+});
+
+it("matches reversed site trends by ID with linear lookup work", () => {
+  const template = fixture().site_attendance[0] as SiteAttendance;
+  const sites = Array.from({ length: 1000 }, (_, index) => ({ ...template, id: String(index) }));
+  let reads = 0;
+  const trends = sites.slice().reverse().map((site) => ({
+    ...site,
+    get id() { reads++; return site.id; },
+    comparison: { ...emptyComparison, delta_points: Number(site.id) },
+  }));
+  const result = mergeSummary({
+    generated_at: "2026-12-13T00:00:00Z", roster: coverage(0, 0), site_attendance: sites,
+  }, undefined, { site_attendance: trends });
+  expect(result?.site_attendance.map((site) => site.comparison.delta_points))
+    .toEqual(sites.map((site) => Number(site.id)));
+  expect(reads).toBeLessThanOrEqual(2 * sites.length);
+});
+
 describe("Ringkasan", () => {
   beforeEach(() => {
     window.localStorage.clear();
@@ -158,6 +194,7 @@ describe("Ringkasan", () => {
         target_date: params.target_date,
         activity_page: params.activity_page ? Number(params.activity_page) : undefined,
       });
+      if (params.roster_status === "not_checked_in_overdue") full.roster_rows = full.roster_rows.slice(0, 1);
       return sectionPayload(full, params.sections, params.roster_page ? Number(params.roster_page) : undefined) as never;
     });
   });
@@ -168,11 +205,63 @@ describe("Ringkasan", () => {
     vi.clearAllMocks();
   });
 
+  it("hides stale activity while paging and returns to the last available page", async () => {
+    const client = new QueryClient();
+    let release!: () => void;
+    const delay = new Promise<void>((resolve) => { release = resolve; });
+    const pages: number[] = [];
+    vi.mocked(api.get).mockImplementation(async (_, config) => {
+      const { sections, activity_page } = config?.params as Record<string, string>;
+      const page = Number(activity_page);
+      if (page) pages.push(page);
+      if (page === 2) await delay;
+      const full = fixture({ activity_page: page });
+      if (pages.length >= 2) full.activity_pages = 1;
+      if (page === 2) full.recent_activity = [];
+      return sectionPayload(full, sections) as never;
+    });
+    render(<QueryClientProvider client={client}><DashboardPage /></QueryClientProvider>);
+    fireEvent.click(await screen.findByText("Lihat semua aktivitas"));
+    await screen.findByText("Staf Aktivitas");
+    fireEvent.click(screen.getByText("Berikutnya"));
+    expect(await screen.findByText("Memuat aktivitas…")).toBeVisible();
+    expect(screen.queryByText("Staf Aktivitas")).toBeNull();
+    expect(screen.getByText("Berikutnya")).toBeDisabled();
+    release();
+    await waitFor(() => expect(pages).toEqual([1, 2, 1]));
+    expect(await screen.findByText("Staf Aktivitas")).toBeVisible();
+    await waitFor(() => expect(screen.getByText("Berikutnya")).toBeDisabled());
+    client.clear();
+  });
+
+  it.each(["trends", "queue"])("shows live KPIs while %s is pending", async (pending) => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    let release!: () => void;
+    const delay = new Promise<void>((resolve) => { release = resolve; });
+    vi.mocked(api.get).mockImplementation(async (_, config) => {
+      const { sections } = config?.params as Record<string, string>;
+      if (sections === pending) await delay;
+      return sectionPayload(fixture({}), sections) as never;
+    });
+    render(<QueryClientProvider client={client}><DashboardPage /></QueryClientProvider>);
+    expect(await screen.findByText("Hadir tercatat")).toBeVisible();
+    fireEvent.click(screen.getByText("Lihat indikator pendukung"));
+    expect(screen.getByText("22")).toBeVisible();
+    const loading = pending === "trends" ? "Memuat tren kehadiran…" : "Memuat pengajuan dan aktivitas…";
+    expect(screen.getByText(loading)).toBeVisible();
+    release();
+    await waitFor(() => expect(screen.queryByText(loading)).not.toBeInTheDocument());
+    expect(screen.getByText("Kehadiran per lokasi")).toBeVisible();
+    expect(screen.getByRole("list", { name: "Pengajuan menunggu persetujuan" })).toBeVisible();
+    client.clear();
+  });
+
   it("renders backend-authoritative KPIs, alerts, map and section-polled data", async () => {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     render(<QueryClientProvider client={client}><DashboardPage /></QueryClientProvider>);
 
     expect(await screen.findByText("22")).toBeInTheDocument();
+    fireEvent.click(screen.getByText("Lihat indikator pendukung"));
     expect(screen.getByText("13,6%")).toBeVisible();
     expect(screen.getByRole("progressbar", { name: "Cakupan shift berjalan" })).toHaveAttribute("aria-valuenow", "33");
     for (const label of ["Pemenuhan shift berjalan", "Kekurangan personel", "Hadir tercatat", "Belum check-in",
@@ -191,10 +280,17 @@ describe("Ringkasan", () => {
     expect(screen.getByText("Periode berjalan masih mencakup shift hari ini yang belum selesai.")).toBeVisible();
 
     const alerts = within(screen.getByRole("list", { name: "Peringatan Ringkasan" }));
+    expect(alerts.getByText(/3 pengajuan cuti/)).toBeVisible();
     expect(alerts.getByText("2 kekurangan personel di Kantor Pusat")).toBeVisible();
     expect(alerts.getByText("1 shift berjalan belum check-in melewati toleransi")).toBeVisible();
     fireEvent.click(within(alerts.getByText("1 shift berjalan belum check-in melewati toleransi").closest("li")!).getByRole("button", { name: /Lihat rincian/ }));
-    expect(screen.getByText("Petugas mulai")).toBeVisible();
+    expect(await screen.findByText("Petugas mulai")).toBeVisible();
+    expect(api.get).toHaveBeenLastCalledWith("admin/dashboard/summary", expect.objectContaining({
+      params: expect.objectContaining({ roster_status: "not_checked_in_overdue", roster_page: 1 }),
+    }));
+    fireEvent.click(screen.getByText("Lihat rincian kebutuhan"));
+    expect(screen.getByText("Sekuriti · 2 belum terisi")).toBeVisible();
+    expect(screen.getByText(/Kantor Pusat · Kebutuhan 3 · Terisi 1 · Kekurangan 2/)).toBeVisible();
     expect(screen.queryByText("Petugas berikutnya")).not.toBeInTheDocument();
 
     expect(screen.getByRole("heading", { name: "Persetujuan cuti, izin, dan sakit" })).toBeVisible();
@@ -232,7 +328,7 @@ describe("Ringkasan", () => {
     })));
     expect(window.location.search).toContain("office_id=site-a");
     expect(window.location.search).toContain("target_date=2026-12-12");
-    expect(window.localStorage.getItem("smart-attendance:summary-filters:v1")).toContain("site-a");
+    expect(window.localStorage.getItem("smart-attendance:summary-filters:v1:summary-user:::")).toContain("site-a");
     expect(await screen.findByText("1 lokasi dalam cakupan Ringkasan · Kantor Pusat")).toBeInTheDocument();
     client.clear();
   });
@@ -264,30 +360,77 @@ describe("Ringkasan", () => {
     client.clear();
   });
 
-  it("paginates roster detail rows via roster_page", async () => {
+  it("disables restricted drill-downs while retaining summary counts", async () => {
+    vi.mocked(api.get).mockImplementation(async (_path, options) => {
+      const full = fixture({ roster_rows: [] });
+      full.roster_details_allowed = false;
+      full.roster_pages = 0;
+      return sectionPayload(full, String(options?.params?.sections)) as never;
+    });
+    const client = new QueryClient();
+    render(<QueryClientProvider client={client}><DashboardPage /></QueryClientProvider>);
+    expect(await screen.findByText(/Akun Anda hanya dapat melihat jumlah shift/)).toBeVisible();
+    expect(screen.getByRole("button", { name: /Terjadwal · 2/ })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Lihat rincian" })).toBeDisabled();
+    expect(screen.queryByText(/Lihat shift ·/)).not.toBeInTheDocument();
+    client.clear();
+  });
+
+  it("requests only live rows for selection and resets the drill-down on scope change", async () => {
+    const client = new QueryClient();
+    render(<QueryClientProvider client={client}><DashboardPage /></QueryClientProvider>);
+    await screen.findByText("22");
+    vi.mocked(api.get).mockClear();
+    fireEvent.click(screen.getByRole("button", { name: "Shift berjalan" }));
+    expect(await screen.findByText("Petugas mulai")).toBeVisible();
+    expect(api.get).toHaveBeenCalledTimes(1);
+    expect(api.get).toHaveBeenCalledWith("admin/dashboard/summary", expect.objectContaining({
+      params: expect.objectContaining({ sections: "live", roster_status: "running", roster_page: 1 }),
+    }));
+    fireEvent.change(screen.getByLabelText("Lokasi"), { target: { value: "site-a" } });
+    expect((await screen.findByText("Lihat shift · Terjadwal")).closest("details")).not.toHaveAttribute("open");
+    expect(api.get).toHaveBeenCalledWith("admin/dashboard/summary", expect.objectContaining({
+      params: expect.objectContaining({ office_id: "site-a", roster_status: "scheduled", roster_page: 1 }),
+    }));
+    client.clear();
+  });
+
+  it("paginates live detail only and recovers the last matching page after refresh", async () => {
+    let count = 105;
     vi.mocked(api.get).mockImplementation(async (_path, options) => {
       const params = (options?.params ?? {}) as Record<string, string | undefined>;
       const full = fixture({
-        roster_rows: Array.from({ length: 60 }, (_, index) => ({
+        roster_rows: Array.from({ length: count }, (_, index) => ({
           employee_name: `Petugas ${index + 1}`, office_id: "site-a",
           starts_at: "2026-12-13T13:00:00+09:00", ends_at: "2026-12-13T15:00:00+09:00",
           status: "not_started" as const, timezone: "Asia/Makassar",
         })),
       });
-      full.roster_pages = 2;
+      full.roster_pages = Math.ceil(count / 50);
+      full.roster = coverage(count, 0, 0, 0, count);
       return sectionPayload(full, params.sections, params.roster_page ? Number(params.roster_page) : undefined) as never;
     });
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     render(<QueryClientProvider client={client}><DashboardPage /></QueryClientProvider>);
     expect(await screen.findByText("22")).toBeInTheDocument();
-    fireEvent.click(screen.getByText("Lihat shift · Terjadwal"));
-    expect(screen.getByText("Petugas 1")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: /Belum mulai · 105/ }));
+    expect(await screen.findByText("Petugas 1")).toBeVisible();
+    vi.mocked(api.get).mockClear();
     expect(screen.queryByText("Petugas 51")).not.toBeInTheDocument();
-    expect(screen.getByText("Halaman 1 dari 2")).toBeVisible();
+    expect(screen.getByText("Halaman 1 dari 3")).toBeVisible();
     fireEvent.click(screen.getByRole("button", { name: "Berikutnya" }));
     expect(await screen.findByText("Petugas 51")).toBeVisible();
+    expect(api.get).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole("button", { name: "Berikutnya" }));
+    expect(await screen.findByText("Petugas 101")).toBeVisible();
+    count = 55;
+    vi.mocked(api.get).mockClear();
+    fireEvent.click(screen.getByRole("button", { name: "Perbarui" }));
+    expect(await screen.findByText("Halaman 2 dari 2")).toBeVisible();
+    expect(screen.getByText("Petugas 51")).toBeVisible();
+    expect(screen.getByRole("button", { name: /Belum mulai · 55/ })).toHaveAttribute("aria-pressed", "true");
     await waitFor(() => expect(api.get).toHaveBeenCalledWith("admin/dashboard/summary", expect.objectContaining({
-      params: expect.objectContaining({ sections: "live", roster_page: 2 }),
+      params: expect.objectContaining({ sections: "live", roster_page: 2, roster_status: "not_started" }),
     })));
     client.clear();
   });
@@ -307,7 +450,7 @@ describe("Ringkasan", () => {
     expect(await screen.findByText("22")).toBeInTheDocument();
     fireEvent.click(screen.getByText(/1 shift berjalan belum check-in melewati toleransi/)
       .closest("li")!.querySelector("button")!);
-    expect(screen.getAllByText("Petugas").length).toBeGreaterThan(0);
+    expect(await screen.findByRole("rowheader", { name: "Petugas" })).toBeVisible();
     client.clear();
   });
 

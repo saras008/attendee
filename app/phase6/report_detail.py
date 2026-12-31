@@ -5,10 +5,20 @@ from datetime import timedelta
 from sqlalchemy import select
 
 from app.core.timezones import local_zone
-
 from app.models.entities import (
-    AttendanceRecord as Record, Department, Employee, Office, Organization, Position, Shift, ReportOvertimeRequest as OT, User,
+    AttendanceBreak,
+    Department,
+    Employee,
+    Office,
+    Organization,
+    Position,
+    Shift,
+    User,
 )
+from app.models.entities import AttendanceRecord as Record
+from app.models.entities import ReportOvertimeRequest as OT
+from app.phase6.overtime_evidence import extra_minutes, final_work, overlap_exists, stale
+from app.phase6.report_modes import report_permissions
 
 CODES = {
     "present": "H", "late": "T", "pending_review": "P", "absent": "A",
@@ -24,9 +34,10 @@ LEGEND = {
 }
 
 
-async def personal_views(db, stmt, assignments, start, end, filtered):
+async def personal_views(db, stmt, assignments, start, end, filtered, *, ctx):
     query = (
         stmt.group_by(None).order_by(None).with_only_columns(
+            Record.service_line_at_entry, Record.applied_break_minutes, overlap_exists().label("overlap"),
             Record.id, Record.employee_id, Record.office_id, Record.attendance_date,
             Record.attendance_status, Record.approval_status, Record.shift_id,
             Record.scheduled_check_in, Record.scheduled_check_out,
@@ -36,6 +47,15 @@ async def personal_views(db, stmt, assignments, start, end, filtered):
         ).order_by(Record.attendance_date, Record.id)
     )
     records = {r.id: r for r in await db.execute(query)}
+    rights = report_permissions(ctx)
+    breaks = defaultdict(list)
+    for key, first, last in await db.execute(select(
+        AttendanceBreak.attendance_record_id, AttendanceBreak.started_at, AttendanceBreak.ended_at
+    ).where(
+        AttendanceBreak.attendance_record_id.in_(query.order_by(None).with_only_columns(Record.id)),
+        AttendanceBreak.status == "closed", AttendanceBreak.ended_at.is_not(None),
+    )):
+        breaks[key].append((first, last))
     decisions = {o.record_id: (o, name) for o, name in await db.execute(
         select(OT, User.full_name).outerjoin(User, User.id == OT.decided_by)
         .where(OT.record_id.in_(query.order_by(None).with_only_columns(Record.id)))
@@ -95,15 +115,16 @@ async def personal_views(db, stmt, assignments, start, end, filtered):
             person["late_minutes"] += row.late_minutes
         person["cells"].setdefault(day.isoformat(), []).append(len(entries))
         decision, approver = decisions.get(row.id, (None, None)) if row else (None, None)
-        extra = None
-        if row and row.actual_check_out:
-            if row.scheduled_check_out:
-                extra = max(0, int((row.actual_check_out - row.scheduled_check_out).total_seconds() // 60))
-            elif row.target_work_minutes is not None:
-                extra = max(0, row.actual_work_minutes - row.target_work_minutes)
-        final = bool(row and row.actual_check_in and row.actual_check_out and
-                     row.attendance_status in ("present", "late") and
-                     row.approval_status not in ("pending", "rejected") and not row.assignment_review_required)
+        extra = extra_minutes(row, breaks[row.id]) if row else None
+        final = final_work(row) and not row.overlap
+        changed = bool(decision and stale(row, decision.work_snapshot))
+        mine = bool(decision and decision.requested_by == ctx.user.id)
+        actionable = bool(final and row.overtime_minutes and not ctx.is_auditor
+                          and row.service_line_at_entry != "driver")
+        paid = (decision.approved_minutes if decision and decision.status == "approved" and final
+                and not changed and decision.approved_minutes is not None
+                and 0 < decision.approved_minutes <= row.overtime_minutes else None)
+        actual = row.actual_work_minutes if row and not row.overlap else None
         entries.append({
             "record_id": str(row.id) if row else None,
             "assignment_id": str(row.roster_assignment_id) if row and row.roster_assignment_id else None,
@@ -113,8 +134,20 @@ async def personal_views(db, stmt, assignments, start, end, filtered):
             "approved": decision.approved_minutes if decision else None,
             "decision": decision.status if decision else None,
             "approver": approver,
-            "payroll": decision.approved_minutes if decision and decision.status == "approved"
-                       and final and decision.approved_minutes <= row.overtime_minutes else None,
+            "payroll": paid,
+            "office_id": str(office) if office else None,
+            "service_line": (row.service_line_at_entry if row else None) or identity.service_line,
+            "overlap": bool(row and row.overlap),
+            "actual": actual,
+            "planned": row.target_work_minutes if row and row.target_work_minutes is not None else (
+                max(0, int((ends-begins).total_seconds()//60)) if begins and ends else None),
+            "regular": max(0, actual - extra) if actual is not None and extra is not None else None,
+            "unapproved": row.overtime_minutes - (paid or 0) if final else None,
+            "stale_decision": changed,
+            "requested_by_me": mine,
+            "can_request": actionable and (not decision or changed),
+            "can_decide": bool(actionable and rights["reports.approve"] and not mine and not changed
+                               and decision and decision.status == "pending" and ctx.employee_id != emp),
             "person": key, "date": day.isoformat(), "code": code, "office": place.name if place else None,
             "zone": zone.key, "shift": names.get(shift), "start": stamp(begins), "end": stamp(ends),
             "check_in": stamp(row.actual_check_in) if row else None,
@@ -123,7 +156,7 @@ async def personal_views(db, stmt, assignments, start, end, filtered):
             "work": row.actual_work_minutes if row else None,
             "late": row.late_minutes if row else None,
             "early": row.early_departure_minutes if row else None,
-            "overtime": row.overtime_minutes if row else None,
+            "overtime": row.overtime_minutes if row and not row.overlap else None,
         })
 
     for emp, office, day, begins, ends, shift, state, record_id in assignments:

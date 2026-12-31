@@ -19,11 +19,12 @@ router = APIRouter(prefix="/announcements", tags=["Announcements"])
 
 @router.get("", response_model=list[AnnouncementAdminResponse])
 async def list_announcements(
+    offset: int = Query(0, ge=0),
     limit: int = Query(default=50, ge=1, le=200),
     ctx: TenantContext = Depends(get_tenant_context),
     db: AsyncSession = Depends(get_db),
 ):
-    rows = await service.list_for_managers(db, ctx, limit)
+    rows = await service.list_for_managers(db, ctx, limit, offset)
     return [
         {
             **_fields(row["announcement"]),
@@ -64,11 +65,12 @@ async def create_announcement(
 
 @router.get("/me", response_model=list[EmployeeAnnouncementResponse])
 async def list_my_announcements(
+    offset: int = Query(0, ge=0),
     limit: int = Query(default=50, ge=1, le=200),
     ctx: TenantContext = Depends(get_tenant_context),
     db: AsyncSession = Depends(get_db),
 ):
-    rows = await service.list_for_employee(db, ctx, limit)
+    rows = await service.list_for_employee(db, ctx, limit, offset)
     return [
         {
             **_fields(row["announcement"]),

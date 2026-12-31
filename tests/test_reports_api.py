@@ -30,14 +30,15 @@ def _create_office(client, headers, org_id):
 
 
 def _create_employee(client, headers, org_id, offices=None):
+    suffix = uuid.uuid4().hex[:8]
     response = client.post(
         f"/api/v1/employees?organization_id={org_id}",
         headers=headers,
         json={
-            "employee_number": "LAP-" + uuid.uuid4().hex[:8].upper(),
-            "full_name": "Laporan Employee",
+            "employee_number": "LAP-" + suffix.upper(),
+            "full_name": f"Laporan Employee {suffix}",
             **({"office_ids": offices, "primary_office_id": offices[0]} if offices else {}),
-            "email": f"laporan-{uuid.uuid4().hex[:8]}@example.com",
+            "email": f"laporan-{suffix}@example.com",
         },
     )
     assert response.status_code == 201, response.text
@@ -88,7 +89,16 @@ def test_report_modes_are_backend_determined(client, seed):
     assert hr_permissions["reports_modes"] == ["monitoring", "rekap"]
     assert hr_permissions["reports_monitoring_source"] == "summary"
 
-    client_headers = secondary_headers(client, seed, email="reports.client@example.com", roles=["client_viewer"])
+    from tests.test_client_portal import _client_account, _office
+    site = _office(client, seed, "REKAP-MODES")
+    client_headers, user = _client_account(client, seed, site, "reports.client@example.com")
+    assert client.get("/api/v1/auth/permissions", headers=client_headers).json()["reports_modes"] == []
+    result = client.post("/api/v1/client-portal/admin/customers", headers=admin_headers, json={
+        "name": "Mode customer", "code": "MODE", "user_ids": [user],
+        "contracts": [{"office_id": site["id"], "service_line": "security",
+                       "start_date": datetime.now(JAKARTA).date().isoformat()}],
+    })
+    assert result.status_code == 201, result.text
     client_permissions = client.get("/api/v1/auth/permissions", headers=client_headers).json()
     assert client_permissions["reports_modes"] == ["monitoring", "rekap"]
     assert client_permissions["reports_monitoring_source"] == "client_portal"
@@ -173,6 +183,11 @@ def test_attendance_report_enforces_role_and_scope(client, seed):
 
     other_office = _create_office(client, admin_headers, seed["other"].id)
     hr_headers = secondary_headers(client, seed, email="rekap.hr@example.com", roles=["hr_admin"])
+    for scope in ({"office_id": other_office["id"]}, {"organization_id": str(seed["other"].id)}):
+        denied = client.get("/api/v1/reports/attendance/export", params={**params, **scope}, headers=hr_headers)
+        assert denied.status_code == 403
+        assert "content-disposition" not in denied.headers
+        assert "text/csv" not in denied.headers.get("content-type", "")
     assert client.get(
         "/api/v1/reports/attendance",
         params={**params, "office_id": other_office["id"]},
@@ -293,6 +308,29 @@ def test_contract_rekap_has_aggregate_columns_only(client, seed):
     assert client.get(path + "?include_detail=true", headers=headers).json()["detail"] is None
 
 
+    # Same office, separate service. The second client cannot see the security record.
+    cleaning, second_user = _client_account(client, seed, site, "clean.rekap@example.com")
+
+    def add_customer(code, user_id, line):
+        response = client.post("/api/v1/client-portal/admin/customers", headers=auth_headers(client), json={
+            "name": code, "code": code, "user_ids": [user_id],
+            "contracts": [{"office_id": site["id"], "service_line": line, "start_date": today.isoformat()}],
+        })
+        assert response.status_code == 201
+
+    add_customer("CLEAN", second_user, "cleaning")
+    assert client.get(path, headers=cleaning).json()["rows"] == []
+    assert client.get(path, headers=headers).json()["summary"]["total_present"] == 1
+    # Same service and site with no customer link on the duty must fail closed.
+    third, third_user = _client_account(client, seed, site, "overlap.rekap@example.com")
+    add_customer("OVERLAP", third_user, "security")
+    for actor in (headers, third):
+        for route in (path, path + "/export", path + "/export?format=xlsx", "/api/v1/client-portal/overview",
+                      "/api/v1/reports/operations"):
+            assert client.get(route, headers=actor).status_code == 403
+    assert client.get(path, headers=cleaning).status_code == 200
+
+
 def test_report_rights_by_role():
     from types import SimpleNamespace
     from app.phase6.report_modes import report_permissions
@@ -403,7 +441,7 @@ def test_overtime_decision_scope(client, seed):
     assert entry["approver"]
 
 
-def test_report_multiple_duties_and_bko(client, seed, enrolled_employee):
+def test_report_multiple_duties_and_bko(client, seed, enrolled_employee, monkeypatch):
     from app.biometrics.services.pipeline import get_face_pipeline
     client.app.dependency_overrides.pop(get_face_pipeline, None)
     admin = auth_headers(client)
@@ -455,6 +493,12 @@ def test_report_multiple_duties_and_bko(client, seed, enrolled_employee):
     assert {e["assignment_id"] for e in details["entries"] if e["person"] == emp} == {
         first.json()["id"], second.json()["id"]}
     assert next(p for p in details["people"] if p["id"] == emp)["matched"] == 2
+    # The third duty can begin tomorrow, including across a month or year boundary.
+    relief_date = end.astimezone(JAKARTA).date()
+    base["duty_date"] = str(relief_date)
+    # Read the report on the day the relief duty begins, never for a future period.
+    monkeypatch.setattr("app.phase6.reports.local_today", lambda: relief_date)
+    ops += f"&date_from={today}&date_to={relief_date}"
     assert assign(emp, end, end + timedelta(hours=1)).status_code == 201
     result = client.post("/api/v1/roster/bko", headers=admin, json=dict(
         **base, replaces_employee_id=emp, replacement_employee_id=other, reason="Cuti mendadak",

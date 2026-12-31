@@ -36,6 +36,8 @@ async def presign_photo_upload(
     if organization_id is None:
         raise ValidationError("Organization context is required for direct uploads")
 
+    if payload.event_uuid.version == 5:
+        raise ValidationError("Reserved server proof identifier")
     target = await get_active_target(db)
     if target.backend != "s3" or not target.bucket:
         raise ValidationError("Direct uploads require an active S3-compatible storage profile")

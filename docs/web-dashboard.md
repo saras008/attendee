@@ -1,5 +1,42 @@
 # Dashboard web Smart Attendance
 
+## Peringatan dan aktivitas di Ringkasan
+
+Saat dimuat terpisah, bagian `live` mengirim peringatan shift dan kehadiran,
+sedangkan `queue` mengirim peringatan pengajuan tertunda dan aktivitas ditolak.
+Ringkasan mengurutkan gabungan keduanya berdasarkan tingkat keparahan, lalu
+waktu paling awal (`oldest_at`), dan menampilkan maksimal 20 peringatan.
+Tautan aktivitas ditolak membawa cakupan organisasi, lokasi, layanan dan
+periode. Filter `rejected_activity=true` di `/attendance/records` memilih
+catatan yang memiliki aktivitas ditolak menurut waktu lokal lokasi, termasuk
+jika catatan akhirnya diterima. Tiap catatan muncul sekali walaupun beberapa
+aktivitasnya ditolak. Tanggal historis tidak menampilkan peringatan.
+
+Untuk tanggal historis, aktivitas berakhir sebelum pukul 00.00 hari berikutnya
+di zona waktu masing-masing lokasi. Saat berpindah halaman, daftar menampilkan
+indikator pemuatan. Jika jumlah halaman berkurang, daftar kembali ke halaman
+terakhir yang tersedia.
+
+## Rincian shift di Ringkasan
+
+Pada bagian `live` dari `GET /api/v1/admin/dashboard/summary`, server menerapkan
+`roster_status` sebelum membagi hasil menjadi halaman berisi maksimal 50 baris.
+`roster_page` dimulai dari 1. `roster_pages` mengikuti hasil pilihan, sedangkan
+angka pada tombol status tetap mencakup seluruh penugasan untuk tanggal bertugas.
+
+- `scheduled` (bawaan) dan filter status harian hanya mencakup tanggal bertugas yang dipilih.
+- `running` mencakup shift yang masih berjalan, termasuk shift yang mulai kemarin.
+- `not_checked_in_overdue` mengikuti aturan toleransi yang sama dengan peringatan.
+  Kedua pilihan shift berjalan kosong untuk tanggal historis.
+- Peringatan kekurangan personel menampilkan kebutuhan, jumlah terisi, dan
+  kekurangan per lini layanan di lokasi terkait. Slot kosong bisa belum memiliki petugas.
+- Jika `roster_details_allowed` bernilai `false`, server mengirim daftar kosong dan
+  nol halaman. Hak melihat nama diperiksa terpisah. Nama yang disamarkan tampil sebagai **Petugas**.
+
+Pemilihan status dan halaman hanya memuat ulang bagian `live`. Jika jumlah
+halaman berkurang, daftar kembali ke halaman terakhir yang tersedia. Perubahan
+cakupan atau tanggal menutup rincian dan mengembalikan pilihan ke **Terjadwal** halaman 1.
+
 ## Keputusan desain putaran 1
 
 Target desain berikut disepakati pada 21 Desember 2026. Implementasi masih perlu diverifikasi terhadap target ini.
@@ -12,7 +49,7 @@ Target desain berikut disepakati pada 21 Desember 2026. Implementasi masih perlu
 >
 > **Status tab Divisi & Jabatan (28 Desember 2026):** Halaman `/structure` memakai satu entri navigasi dengan tab `?tab=departments|positions`, kartu data master, pencarian nama/kode, filter status, paginasi server, dialog buat/edit, dan perubahan status aktif/nonaktif; `departments.read` atau `positions.read` membuka halaman ini, sementara penulisan tetap `departments.write`/`positions.write` untuk Super Admin dan HR. Usulan putaran 3–6 di bawah (menu `Divisi` dan `Jabatan` terpisah, tabel TanStack, side-panel edit, ekspor, aksi massal, dan konfirmasi hapus) tetap menjadi **target desain/backlog**, bukan perilaku saat ini. Istilah **Organisasi**, **Divisi**, dan **Jabatan** dicatat di [GLOSSARY.md](../GLOSSARY.md).
 >
-> **Status tab Template shift (28 Desember 2026):** [ADR 0018](adr/0018-template-shift-dan-penguncian-referensi.md) telah diimplementasikan pada `/shift-templates` dan `/api/v1/admin/shifts` tanpa entitas atau tabel baru. `Shift` menjadi **Template shift** milik satu organisasi: daftar dibatasi satu organisasi terpilih (pemilih muncul bila pengguna berwenang atas lebih dari satu organisasi; Super Admin memakai organisasi sesi utama), pencarian/filter status/pengurutan/paginasi ditangani server, peran baca yang diizinkan dapat mengakses tanpa kontrol tulis, dan `employee`/`client_viewer` ditolak. Tampilan memakai tabel desktop dan kartu ponsel tanpa metrik jumlah karyawan; buat/duplikat memakai dialog, ubah memakai panel samping, arsip memerlukan konfirmasi, formulir kotor meminta konfirmasi, dan pilihan toleransi eksplisit antara mengikuti kebijakan absensi atau toleransi khusus. Backend menegakkan siklus hidup `active` ↔ `inactive` → `archived` (terminal), validasi kode/jam/istirahat/toleransi, serta penguncian kode, jam, istirahat, dan toleransi saat template dirujuk data operasional (hanya nama dan status yang dapat berubah, ditampilkan lewat ringkasan referensi di `GET /api/v1/admin/shifts/{id}`). Istilah **Template shift** dicatat di [GLOSSARY.md](../GLOSSARY.md).
+> **Template shift per lokasi operasional** mengikuti [ADR 0019](adr/0019-template-shift-per-lokasi.md). Ikuti [panduan migrasi](shift-site-migration.md) sebelum aktivasi. Halaman `/shift-templates` menyediakan pemilih organisasi, pencarian lokasi, **Semua Lokasi**, daftar peninjauan template lama, dan penyalinan massal dengan pratinjau konflik kode. Kode unik di setiap lokasi dan lokasi pemilik terkunci. Penugasan langsung tersedia di tab lokasi kerja pada profil karyawan. Pencarian/filter status/pengurutan/paginasi ditangani server, peran baca yang diizinkan dapat mengakses tanpa kontrol tulis, dan `employee`/`client_viewer` ditolak. Tampilan memakai tabel desktop dan kartu ponsel tanpa metrik jumlah karyawan; buat/duplikat memakai dialog, ubah memakai panel samping, arsip memerlukan konfirmasi, formulir kotor meminta konfirmasi, dan pilihan toleransi eksplisit antara mengikuti kebijakan absensi atau toleransi khusus. Backend menegakkan siklus hidup `active` ↔ `inactive` → `archived` (terminal), validasi kode/jam/istirahat/toleransi, serta penguncian kode, jam, istirahat, dan toleransi saat template dirujuk data operasional (hanya nama dan status yang dapat berubah, ditampilkan lewat ringkasan referensi di `GET /api/v1/admin/shifts/{id}`). Istilah **Template shift** dicatat di [GLOSSARY.md](../GLOSSARY.md).
 
 1. Sesuaikan ringkasan dengan tugas pengguna. Super Admin memantau organisasi yang dapat diakses, HR Admin menangani kehadiran dan pengajuan, Operations Manager memantau pemenuhan dan kinerja lokasi, Supervisor atau Danru memantau anggota dan shift berjalan, dan klien melihat kinerja sesuai kontrak. Profil ini tidak menambah hak akses. Server tetap menentukan cakupan data dan tindakan. [Portal klien](CLIENT_PORTAL.md) tetap hanya baca.
 2. Dalam 10 detik pertama, pengguna operasional harus dapat menemukan lokasi yang kekurangan personel, masalah kehadiran, dan tindakan berikutnya.
@@ -62,6 +99,21 @@ Disepakati pada 21 Desember 2026. Susunan ini mencakup usulan modul baru. Perset
 | Laporan | Monitoring Operasional, Rekap, Tata kelola |
 | Administrasi | Pengguna, Hak Akses, Pengumuman, Audit |
 | Pengaturan | Sistem, Penyimpanan, Kesehatan Sistem |
+
+### Navigasi Driver
+
+- **Lokasi operasional → Penempatan tim** membuka pemilih jenis jasa. Untuk Sekuriti, Kebersihan dan Tenaga kerja, pilih karyawan lalu buka penugasan di profil. Untuk Driver, HR memilih organisasi, pengemudi, klien, kontrak lokasi dan periode. Tautan lokasi kerja membuka penugasan pada profil yang sama. Peringatan masa berlaku SIM di formulir bersifat informatif.
+- **Kehadiran & Shift → Penjadwalan Shift** menggunakan filter jenis jasa. Pilihan Driver menampilkan panel penugasan lokasi dan pengganti bagi pengelola Driver.
+- **Karyawan → Administrasi Driver** memuat SIM, perpindahan dan pengaturan HR. **Laporan → Laporan Driver** mengikuti izin laporan Driver.
+- **Driver → Monitoring** menyatukan status tim, SOS dan lembur. Kendaraan di administrasi serta perjalanan di monitoring hanya tersedia dalam mode lama. Portal Driver berada di **Klien & layanan** untuk pengguna klien yang berhak.
+- Tautan lama tetap tersedia sesuai izin. Dashboard Driver mengarahkan pengguna ke Monitoring.
+
+### Filter klien pada monitoring
+
+Kedua halaman dimulai dengan **Semua klien**. Pilihan klien mengikuti cakupan akses pengguna dan dikirim ke server sebagai `client_id`. Hapus pilihan untuk melihat kembali data yang tidak terkait dengan kontrak klien.
+
+- **Driver** menggunakan penempatan aktif untuk tim dan SOS, serta kontrak asal untuk absensi, lembur, order, perjalanan dan dokumen. Jika ada SOS aktif di luar pilihan, klik **Lihat semua klien** untuk menanganinya.
+- **Patroli** menggunakan kontrak sekuriti di lokasi pada tanggal tugas, termasuk untuk scan setelah tengah malam. Perubahan klien mengatur ulang lokasi dan shift. Rekap dan ekspor mengikuti filter yang sama. Satu putaran bisa muncul untuk beberapa klien jika kontrak mereka mencakup lokasi dan tanggal yang sama. Tampilan semua klien tetap menghitung putaran itu sekali.
 
 ### Profil tanggung jawab
 
@@ -120,3 +172,20 @@ Status desain menurut ADR 0003–0005 dan [spesifikasi tampilan Laporan](laporan
 44. Periode payroll awal berjalan dari tanggal 26 bulan sebelumnya hingga tanggal 25 bulan berjalan. Dukung bulan kalender dan periode khusus klien atau lokasi. Validasi kehadiran, BKO, lembur, izin dan alpa sebelum finalisasi. Kunci setelah persetujuan dan wajibkan otorisasi serta audit untuk pembukaan kembali.
 45. Smart Insights menggunakan aturan dan statistik yang dapat diperiksa untuk menemukan perubahan kehadiran, kekurangan berulang, tren BKO, keterlambatan berulang dan kepatuhan patroli di bawah target. Tautkan setiap temuan ke data sumber sesuai izin.
 46. Pembuat laporan khusus memungkinkan pengguna memilih sumber dan kolom berizin, filter, periode, pengelompokan, total, rata-rata dan persentase. Dukung penyimpanan dan pembagian templat sesuai hak akses, penjadwalan dan ekspor.
+
+## Penyegaran visual dashboard
+
+30 Desember 2026. Ketentuan ini memperbarui token warna dan tipografi pada
+butir 21–22 untuk halaman Ringkasan dan kerangka portal bersama; semantik,
+prioritas informasi, serta perilaku produk lainnya tetap berlaku.
+
+- Arah visual adalah papan kendali operasional lapangan, bukan dasbor SaaS
+  generik: tinta pinus `#0E211D`, latar kertas mineral `#F2F3EE`, panel putih
+  datar bergaris 1 px, jade `#0C6B58` sebagai aksi/sehat utama, amber sinyal
+  `#E9A100` untuk perhatian, bata `#C0392B` untuk risiko kritis, dan biru baja
+  `#2B6F8A` untuk informasi.
+- Gunakan Barlow untuk isi/UI dan Barlow Condensed untuk judul halaman, judul
+  bagian, serta angka KPI. Sudut panel 3–4 px tanpa bayangan mengambang.
+- Konsentrasikan penekanan visual pada pita KPI terintegrasi dan konsol gelap
+  cakupan shift berjalan. Peta, tabel, tren, antrean, dan aktivitas tetap
+  tenang dan mudah dipindai. Status selalu memakai teks atau ikon selain warna.

@@ -19,6 +19,7 @@ def _settings(**overrides) -> Settings:
     values = {
         "_env_file": None,
         "app_env": "production",
+        "rate_limit_enabled": True,
         "secret_key": "a-production-secret-with-at-least-32-bytes",
         "bootstrap_admin_password": "A-strong-production-password-2026",
         "database_url": "postgresql+asyncpg://user:password@localhost/database",
@@ -36,8 +37,15 @@ def _settings(**overrides) -> Settings:
     return Settings(**values)
 
 
-def test_production_settings_require_explicit_security_readiness():
-    settings = _settings()
+@pytest.mark.parametrize("reference", ["", "UNREVIEWED-14"])
+def test_production_rejects_unapproved_biometrics(reference):
+    with pytest.raises(ValidationError, match="written release approval"):
+        _settings(biometric_release_ref=reference)
+
+
+def test_production_settings_require_explicit_security_readiness(monkeypatch):
+    monkeypatch.setattr("app.core.config.APPROVED_BIOMETRIC_RELEASES", frozenset({"TEST-14"}))
+    settings = _settings(biometric_release_ref="TEST-14")
     assert settings.biometric_require_onnx_models
     assert settings.biometric_threshold_calibrated
 
@@ -85,9 +93,10 @@ def test_production_biometrics_enabled_requires_validation_flags():
         },
     ],
 )
-def test_production_settings_reject_incomplete_security_configuration(overrides):
+def test_production_settings_reject_incomplete_security_configuration(overrides, monkeypatch):
+    monkeypatch.setattr("app.core.config.APPROVED_BIOMETRIC_RELEASES", frozenset({"TEST-14"}))
     with pytest.raises(ValidationError):
-        _settings(**overrides)
+        _settings(biometric_release_ref="TEST-14", **overrides)
 
 
 def test_development_settings_allow_uncalibrated_biometrics():
@@ -192,3 +201,17 @@ def test_evidence_retention_rejects_nonpositive_policy():
     )
     with pytest.raises(AppValidationError, match="positive selfie retention"):
         _evidence_retention_days(organization, fallback_days=30)
+
+@pytest.mark.parametrize("origin", ["*", "http://live.test", "https://user@live.test",
+                                   "https://localhost", "https://live.test/path", "https://*.test"])
+def test_reject_unsafe_production_origins(origin):
+    with pytest.raises(ValidationError, match="HTTPS origin"):
+        _settings(biometric_enabled=False, cors_origins=origin)
+
+
+def test_production_rate_limit_and_allowlist():
+    with pytest.raises(ValidationError, match="rate limiting"):
+        _settings(biometric_enabled=False, rate_limit_enabled=False)
+    assert _settings(biometric_enabled=False).cors_origin_list == []
+    origin = "https://staging.attendance.test"
+    assert _settings(biometric_enabled=False, cors_origins=origin).cors_origin_list == [origin]

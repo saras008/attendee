@@ -165,6 +165,7 @@ for (const width of [1440, 390]) {
         extra: i === 0 && j === 0 ? 35 : 0,
         record_id: i + "-" + j,
         eligible: true,
+        can_request: i === 0 && j === 0,
       })),
     );
     const people = names.map((name, i) => {
@@ -245,6 +246,10 @@ for (const width of [1440, 390]) {
     let requested = false;
     await page.route("**/api/backend/**", (route) => {
       const url = new URL(route.request().url());
+      if (url.pathname.endsWith("/reports/photos/options"))
+        return route.fulfill({ json: { contracts: [], manage: false, final: false } });
+      if (url.pathname.endsWith("/reports/photos"))
+        return route.fulfill({ json: [] });
       if (url.pathname.endsWith("/offices"))
         return route.fulfill({
           json: {
@@ -373,7 +378,7 @@ for (const width of [1440, 390]) {
                 detail: {
                   ...data.detail,
                   entries: entries.map((e, i) =>
-                    i === 0 ? { ...e, decision: "pending", requested: 25 } : e,
+                    i === 0 ? { ...e, decision: "pending", requested: 25, requested_by_me: true, can_request: false } : e,
                   ),
                 },
               }

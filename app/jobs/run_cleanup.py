@@ -19,7 +19,7 @@ async def _run(job: str, fn: Callable[[object], Awaitable[dict[str, object]]]) -
         async with AsyncSessionLocal() as db:
             result = await fn(db)
             await db.commit()
-        status = "failed" if job == "operational_photos" and result.get("failed") else "ok"
+        status = "failed" if result.get("failed") else "ok"
         return {"job": job, "status": status, "result": result}
     except Exception as exc:  # one failing job must not block the others
         return {"job": job, "status": "failed", "error": type(exc).__name__}

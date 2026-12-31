@@ -174,6 +174,15 @@ def test_payroll_blockers_and_revoked_scope(client, seed):
     asyncio.run(setup())
     doc = client.post(DOC, headers=admin, json={**period,"payroll":True}).json()
     checks = client.get(DOC+"/"+doc["id"]+"/checks", headers=admin).json()
+    costs = {item["message"]: item["targets"] for item in checks["discrepancies"]}
+    assert costs["BKO belum dikonfirmasi"] == costs["Lembur belum diputuskan"] == ["payroll", "billing"]
+    regular = client.post(DOC, headers=admin, json=period).json()
+    path = DOC + "/" + regular["id"] + "/checks"
+    local_view = client.get(path, headers=local).json()
+    assert "Lembur belum diputuskan" not in local_view["blockers"]
+    assert all("payroll" not in item["targets"] for item in local_view["discrepancies"])
+    assert any(item["targets"] == ["billing"] for item in local_view["discrepancies"])
+    assert client.get(DOC + "/" + doc["id"] + "/checks", headers=local).status_code == 403
     assert "BKO belum dikonfirmasi" in checks["blockers"]
     assert "Lembur belum diputuskan" in checks["blockers"]
     assert client.post(DOC+"/"+doc["id"], headers=admin, json=dict(action="validate",version=1)).status_code == 409

@@ -20,7 +20,7 @@ COPY tests ./tests
 COPY scripts/seed_position_demo_data.py ./scripts/seed_position_demo_data.py
 COPY scripts/provision_security.py ./scripts/provision_security.py
 
-RUN mkdir -p /app/models /app/storage/attendance-evidence && \
+RUN mkdir -p /app/database-archives /app/models /app/alerts /app/storage/state /app/storage/attendance-evidence && \
     useradd --create-home --uid 10001 appuser && \
     chown -R appuser:appuser /app
 USER appuser

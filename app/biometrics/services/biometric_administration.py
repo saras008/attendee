@@ -2,7 +2,8 @@ import uuid
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from sqlalchemy import and_, case, func, literal, select, update as sql_update
+from sqlalchemy import and_, case, func, literal, select
+from sqlalchemy import update as sql_update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.biometrics.repositories import biometrics
@@ -12,15 +13,30 @@ from app.biometrics.services.pipeline import FaceProcessingPipeline
 from app.core.config import get_settings
 from app.core.exceptions import ConflictError, ForbiddenError, NotFoundError, ValidationError
 from app.models.entities import (
-    BiometricAuditLog, BiometricModelCatalog, BiometricProfile, BiometricTemplate,
-    BiometricVerificationAttempt, Employee, EmployeeOffice, FaceEnrollmentSession,
+    BiometricAuditLog,
+    BiometricModelCatalog,
+    BiometricProfile,
+    BiometricTemplate,
+    BiometricVerificationAttempt,
+    Employee,
+    EmployeeOffice,
+    FaceEnrollmentSession,
     Organization,
 )
 from app.permissions.context import (
-    AUDITOR, BIOMETRIC_AUDIT_ROLES, BIOMETRIC_READ_ROLES, BUJP_ADMIN, HR_ADMIN,
-    KORLAP, OFFICE_ADMIN, SQUAD_LEADER, SUPER_ADMIN, SUPERVISOR, TenantContext,
+    AUDITOR,
+    BIOMETRIC_AUDIT_ROLES,
+    BIOMETRIC_READ_ROLES,
+    BUJP_ADMIN,
+    HR_ADMIN,
+    KORLAP,
+    OFFICE_ADMIN,
+    SQUAD_LEADER,
+    SUPER_ADMIN,
+    SUPERVISOR,
+    TenantContext,
 )
-
+from app.services.privacy_holds import held, lock_holds
 
 BIOMETRIC_OFFICE_ROLES = {OFFICE_ADMIN, BUJP_ADMIN, SQUAD_LEADER, KORLAP}
 
@@ -103,6 +119,13 @@ async def _review_enrollment(
     profile = await biometrics.require_profile(db, organization_id, session.employee_id)
 
     if approved:
+        from app.biometrics.services.privacy import require_consent
+        await require_consent(db, organization_id, session.employee_id)
+        if not await db.scalar(select(BiometricTemplate.id).where(
+            BiometricTemplate.id == template.id, BiometricTemplate.organization_id == organization_id,
+            BiometricTemplate.employee_id == session.employee_id, biometrics.usable_template(),
+        )):
+            raise ConflictError("Enrollment template is no longer eligible")
         await db.execute(
             sql_update(BiometricTemplate)
             .where(
@@ -156,7 +179,7 @@ async def revoke_template(
     db: AsyncSession, ctx: TenantContext, employee_id: uuid.UUID
 ) -> dict:
     employee = await require_manageable_employee(db, ctx, employee_id)
-    template = await biometrics.active_template(db, employee.organization_id, employee_id)
+    template = await biometrics.active_template(db, employee.organization_id, employee_id, include_expired=True)
     if template is None:
         raise NotFoundError("No active biometric template")
     template.template_status = "revoked"
@@ -183,7 +206,10 @@ async def delete_template(
     db: AsyncSession, ctx: TenantContext, employee_id: uuid.UUID
 ) -> dict:
     employee = await require_manageable_employee(db, ctx, employee_id)
-    active = await biometrics.active_template(db, employee.organization_id, employee_id)
+    await lock_holds(db)
+    if await db.scalar(select(held(employee.organization_id, employee_id))):
+        raise ConflictError("Template deletion is under privacy review")
+    active = await biometrics.active_template(db, employee.organization_id, employee_id, include_expired=True)
     if active is not None:
         raise ConflictError("Revoke the active template before deleting it")
     templates = (
@@ -225,7 +251,7 @@ async def reenroll(
     pipeline: FaceProcessingPipeline,
 ) -> tuple[FaceEnrollmentSession, str, str]:
     employee = await require_manageable_employee(db, ctx, employee_id)
-    active = await biometrics.active_template(db, employee.organization_id, employee_id)
+    active = await biometrics.active_template(db, employee.organization_id, employee_id, include_expired=True)
     if active:
         await revoke_template(db, ctx, employee_id)
     return await biometric_enrollment.create_session(db, ctx, employee_id, pipeline)

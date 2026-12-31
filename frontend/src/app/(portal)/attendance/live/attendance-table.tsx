@@ -1,42 +1,45 @@
 "use client";
 
 import { Button } from "@/components/ui/button";
-import { DEFAULT_TIMEZONE, formatTimeWithZone } from "@/lib/timezone";
+import { dateLabel, formatTimeWithZone } from "@/lib/timezone";
 
 import {
-  duration, initials, REASON_LABELS, STATUS_STYLES, verificationStyle,
+  duration, initials, REASON_LABELS, SERVICE_LINE_LABELS, STATUS_STYLES, verificationStyle,
   type AttendanceRow,
 } from "./model";
 
-function recordTime(value: string | number | Date) {
-  return formatTimeWithZone(value, DEFAULT_TIMEZONE);
-}
-
 export function AttendanceTable({
   rows,
+  hidden,
   onDetail,
 }: {
   rows: AttendanceRow[];
+  hidden: string[];
   onDetail: (record: AttendanceRow["record"]) => void;
 }) {
   return (
-    <div className="overflow-x-auto">
+    <div className="max-h-[65vh] overflow-auto">
       <table className="w-full min-w-[1000px] text-left text-sm">
-        <thead>
+        <thead className="sticky top-0 z-10 bg-white">
           <tr className="border-b border-slate-200 text-slate-500">
             <th scope="col" className="px-4 py-3 font-semibold">Karyawan</th>
+            {!hidden.includes("organization") && <th scope="col" className="px-4 py-3 font-semibold">Organisasi</th>}
+            {!hidden.includes("service") && <th scope="col" className="px-4 py-3 font-semibold">Layanan</th>}
+            {!hidden.includes("post") && <th scope="col" className="px-4 py-3 font-semibold">Pos atau area</th>}
             <th scope="col" className="px-4 py-3 font-semibold">Site / Lokasi</th>
-            <th scope="col" className="px-4 py-3 font-semibold">Shift</th>
+            <th scope="col" className="px-4 py-3 font-semibold">Shift dan tanggal bertugas</th>
             <th scope="col" className="px-4 py-3 font-semibold">Jam Masuk</th>
             <th scope="col" className="px-4 py-3 font-semibold">Jam Pulang</th>
-            <th scope="col" className="px-4 py-3 font-semibold">Durasi Kerja</th>
-            <th scope="col" className="px-4 py-3 font-semibold">Verifikasi</th>
+            {!hidden.includes("late") && <th scope="col" className="px-4 py-3 font-semibold">Keterlambatan</th>}
+            {!hidden.includes("duration") && <th scope="col" className="px-4 py-3 font-semibold">Durasi Kerja</th>}
+            {!hidden.includes("verification") && <th scope="col" className="px-4 py-3 font-semibold">Verifikasi</th>}
             <th scope="col" className="px-4 py-3 font-semibold">Status</th>
             <th scope="col" className="px-4 py-3 font-semibold">Rincian</th>
           </tr>
         </thead>
         <tbody>
           {rows.map(({ record, site, shift }) => {
+            const recordTime = (value: string) => formatTimeWithZone(value, record.office_timezone);
             const status = STATUS_STYLES[record.attendance_status] ?? {
               label: record.attendance_status,
               className: "bg-slate-100 text-slate-700",
@@ -60,6 +63,9 @@ export function AttendanceTable({
                     </div>
                   </div>
                 </td>
+                {!hidden.includes("organization") && <td className="px-4 py-3">{record.organization_name ?? "—"}</td>}
+                {!hidden.includes("service") && <td className="px-4 py-3">{record.service_line ? SERVICE_LINE_LABELS[record.service_line] ?? "—" : "—"}</td>}
+                {!hidden.includes("post") && <td className="px-4 py-3">{record.post_name ?? "—"}</td>}
                 <td className="px-4 py-3 text-slate-700">{site}</td>
                 <td className="px-4 py-3">
                   {shift === "—" ? (
@@ -69,12 +75,14 @@ export function AttendanceTable({
                       {shift}
                     </span>
                   )}
+                  {record.attendance_date && (
+                    <time dateTime={record.attendance_date} className="mt-1 block whitespace-nowrap text-xs text-slate-600">
+                      {dateLabel(record.attendance_date, { day: "numeric", month: "short", year: "numeric" })}
+                    </time>
+                  )}
                 </td>
                 <td className="px-4 py-3 font-mono tabular-nums text-slate-800">
                   {record.actual_check_in ? recordTime(record.actual_check_in) : "—"}
-                  {record.attendance_status === "late" && record.late_minutes > 0 ? (
-                    <span className="ml-1 text-amber-700">(+{record.late_minutes}m)</span>
-                  ) : null}
                 </td>
                 <td className="whitespace-nowrap px-4 py-3 font-mono tabular-nums text-slate-800">
                   {record.actual_check_out ? recordTime(record.actual_check_out) : "—"}
@@ -87,7 +95,10 @@ export function AttendanceTable({
                     </p>
                   )}
                 </td>
-                <td className="whitespace-nowrap px-4 py-3 tabular-nums text-slate-800">
+                {!hidden.includes("late") && <td className="whitespace-nowrap px-4 py-3">
+                  {record.actual_check_in && !excluded ? duration(record.late_minutes) : "—"}
+                </td>}
+                {!hidden.includes("duration") && <td className="whitespace-nowrap px-4 py-3 tabular-nums text-slate-800">
                   {completed ? duration(record.actual_work_minutes) : !excluded && record.actual_check_in && !hasCheckout ? "Berlangsung" : "—"}
                   {completed && record.target_work_minutes != null && (
                     <span className="text-slate-500"> / {duration(record.target_work_minutes)}</span>
@@ -95,12 +106,12 @@ export function AttendanceTable({
                   {completed && (record.work_shortfall_minutes ?? 0) > 0 && (
                     <p className="text-xs font-medium text-amber-800">Kurang {duration(record.work_shortfall_minutes)}</p>
                   )}
-                </td>
-                <td className="px-4 py-3">
+                </td>}
+                {!hidden.includes("verification") && <td className="px-4 py-3">
                   <span className={`inline-flex rounded-full px-2.5 py-0.5 text-xs font-medium ${verification.className}`}>
                     {verification.label}
                   </span>
-                </td>
+                </td>}
                 <td className="px-4 py-3">
                   <span className={`inline-flex rounded-full px-2.5 py-0.5 text-xs font-medium ${status.className}`}>
                     {status.label}

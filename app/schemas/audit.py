@@ -5,6 +5,9 @@ from app.schemas.common import ORMModel
 
 
 class AuditLogResponse(ORMModel):
+    request_id: str | None = None
+    category: str | None = None
+    result: str | None = None
     id: UUID
     organization_id: UUID
     organization_name: str | None = None

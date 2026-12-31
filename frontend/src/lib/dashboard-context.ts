@@ -155,13 +155,14 @@ function defaultSummaryFilters(): SummaryFilters {
   return { organization: "", service: "", office: "", date: "", days: "7" };
 }
 
-function summarySnapshot(): string {
+function summarySnapshot(storageKey: string, initialOffice: string): string {
   if (typeof window === "undefined") return JSON.stringify(defaultSummaryFilters());
-  const stored = safeParse(window.localStorage.getItem(SUMMARY_STORAGE_KEY));
+  const stored = safeParse(window.localStorage.getItem(storageKey));
   const params = new URLSearchParams(window.location.search);
   const days = params.get("days");
   return JSON.stringify({
     ...defaultSummaryFilters(),
+    office: initialOffice,
     ...stored,
     ...(params.has("organization_id") ? { organization: params.get("organization_id") ?? "" } : {}),
     ...(params.has("service_line") ? { service: params.get("service_line") ?? "" } : {}),
@@ -190,17 +191,18 @@ export function summaryQuery(filters: SummaryFilters): Record<string, string> {
   };
 }
 
-export function useSummaryFilters() {
+export function useSummaryFilters(scope: string, initialOffice = "") {
+  const storageKey = SUMMARY_STORAGE_KEY + ":" + scope;
   const snapshot = useSyncExternalStore(
     subscribeSummary,
-    summarySnapshot,
+    () => summarySnapshot(storageKey, initialOffice),
     () => JSON.stringify(defaultSummaryFilters()),
   );
   const filters = JSON.parse(snapshot) as SummaryFilters;
 
   function update(next: Partial<SummaryFilters>) {
     const merged = { ...filters, ...next };
-    window.localStorage.setItem(SUMMARY_STORAGE_KEY, JSON.stringify(merged));
+    window.localStorage.setItem(storageKey, JSON.stringify(merged));
     const url = new URL(window.location.href);
     for (const [key, value] of Object.entries(summaryQuery(merged))) {
       if (value) url.searchParams.set(key, value);
@@ -214,7 +216,7 @@ export function useSummaryFilters() {
     ...filters,
     update,
     reset() {
-      window.localStorage.removeItem(SUMMARY_STORAGE_KEY);
+      window.localStorage.removeItem(storageKey);
       const url = new URL(window.location.href);
       for (const key of Object.keys(summaryQuery(defaultSummaryFilters()))) url.searchParams.delete(key);
       window.history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`);

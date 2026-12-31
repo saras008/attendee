@@ -16,13 +16,13 @@ from app.models.entities import Office, PatrolScan, Shift, User
 EXPORT_ROLES = {"super_admin", "hr_admin", "bujp_admin", "korlap"}
 
 
-async def rounds(db, ctx, *, office_id, date_from, date_to, shift_id):
+async def rounds(db, ctx, *, office_id, date_from, date_to, shift_id, client_id=None):
     if not (ctx.is_super_admin or ctx.roles & service.COMMAND_ROLES):
         raise ForbiddenError("Akses monitoring patroli diperlukan.")
     if not 0 <= (date_to - date_from).days < 31:
         raise ValidationError("Pilih periode antara 1 dan 31 hari.")
     rows = await service.list_route_assignments(
-        db, ctx, office_id=office_id, duty_date=date_from, date_to=date_to, shift_id=shift_id,
+        db, ctx, office_id=office_id, duty_date=date_from, date_to=date_to, shift_id=shift_id, client_id=client_id,
     )
     offices = {item.id: item for item in await db.scalars(
         select(Office).where(Office.id.in_({row["office_id"] for row in rows})),

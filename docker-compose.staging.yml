@@ -1,0 +1,4 @@
+# Compatibility entry for the standalone dashboard stack. Mobile has a separate project.
+name: attendance-dashboard-staging
+include:
+  - docker-compose.dashboard-staging.yml

@@ -107,3 +107,12 @@ def test_notification_scope_must_match_audience(client, seed, employee):
 def test_employee_cannot_publish_announcement(client, seed, employee):
     response = _post(client, employee["headers"])
     assert response.status_code == 403, response.text
+
+
+def test_older_required_announcement_remains_reachable(client, seed, employee):
+    admin = auth_headers(client)
+    older = _post(client, admin, requires_acknowledgement=True).json()
+    _post(client, admin, title="Informasi baru")
+    for path, headers in [("/me", employee["headers"]), ("", admin)]:
+        page = client.get(f"/api/v1/announcements{path}?limit=1&offset=1", headers=headers)
+        assert [row["id"] for row in page.json()] == [older["id"]]

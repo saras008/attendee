@@ -91,8 +91,8 @@ export function SiteMap({ sites, selectedId, onSelect }: {
   return (
     <div className="space-y-3">
       <div ref={element} role="region" aria-label="Peta lokasi Ringkasan"
-        className="isolate h-64 w-full rounded-md border border-slate-200 bg-slate-100" />
-      <ul className="flex flex-wrap gap-3 text-xs text-muted-foreground">
+        className="isolate h-72 w-full rounded-[3px] border border-line bg-[#eaf0f6]" />
+      <ul className="flex flex-wrap gap-x-4 gap-y-2 text-[11px] text-ops-muted">
         {(["kekurangan", "perlu_perhatian", "terpenuhi", "tanpa_shift_aktif"] as const).map((key) => {
           const style = siteStatusFor(key);
           return <li key={key} className="flex items-center gap-1.5">

@@ -391,11 +391,14 @@ async def update_review_policy(
 @router.get("/dashboard", response_model=CleaningDashboardResponse)
 async def cleaning_dashboard(
     duty_date: date,
+    prefer_active: bool = False,
     team: bool = False,
     include_unrostered: bool = False,
     ctx: TenantContext = Depends(get_tenant_context),
     db: AsyncSession = Depends(get_db),
 ):
+    if prefer_active and not team:
+        duty_date = await service.active_duty_date(db, ctx) or duty_date
     return await service.dashboard(db, ctx, duty_date=duty_date, team=team, include_unrostered=include_unrostered)
 
 

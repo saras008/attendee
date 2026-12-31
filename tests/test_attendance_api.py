@@ -93,7 +93,11 @@ def test_enrolled_employee_checks_in_without_biometric_when_feature_disabled(cli
     assert response.status_code in (200, 201), response.text
     result = response.json()
     assert result["attendance_id"]
+    active = client.get("/api/v1/attendance/records/me?active_only=true", headers=headers)
+    assert active.status_code == 200, active.text
+    assert [item["id"] for item in active.json()["items"]] == [result["attendance_id"]]
     assert result["event_id"]
+    assert "missing_check_out" not in result["exceptions"]
 
     live = client.get(
         "/api/v1/attendance/records",
@@ -247,9 +251,21 @@ def test_checkout_geofence_rejection_and_review_preserve_confirmed_check_in(clie
                         json={"batch_id": str(uuid4()), "items": [offline]})
     assert batch.status_code == 200, batch.text
     assert batch.json()["results"][0]["status"] == "pending_review", batch.text
+    saved_id = batch.json()["batch_id"]
+    assert "_request_digest" not in batch.text
+    replay = client.post(f"{base}/sync/batches", headers=employee_headers,
+                         json={"batch_id": saved_id, "items": [offline]})
+    assert replay.json() == batch.json()
+    assert client.get(f"{base}/sync/batches/{saved_id}", headers=employee_headers).json() == batch.json()
+    conflict = client.post(f"{base}/sync/batches", headers=employee_headers,
+                           json={"batch_id": saved_id, "items": [{**offline, "longitude": 0}]})
+    assert conflict.status_code == 409
     duplicate = client.post(f"{base}/sync/batches", headers=employee_headers,
                             json={"batch_id": str(uuid4()), "items": [offline]})
     assert duplicate.json()["results"][0]["status"] == "duplicate", duplicate.text
+    changed = client.post(f"{base}/sync/batches", headers=employee_headers,
+                          json={"batch_id": str(uuid4()), "items": [{**offline, "longitude": 0}]})
+    assert changed.json()["results"][0]["rejection_reason"] == "altered_event"
 
     approved = client.post(review_path, headers=admin, json={"decision": "approve"})
     assert approved.status_code == 200, approved.text
@@ -396,3 +412,148 @@ def test_employee_cannot_cancel_another_employees_session(client, seed, employee
     )
 
     assert response.status_code in {403, 404}, response.text
+
+
+def test_unclosed_shift_allows_new_day_without_changing_old_record(client, seed, employee):
+    start = datetime.now(timezone.utc) - timedelta(days=7)
+    workday = start.astimezone(ZoneInfo("Asia/Jakarta")).date()
+
+    async def add_open_shift():
+        async with AsyncSession(engine) as db:
+            db.add(AttendanceRecord(
+                organization_id=seed["org"].id, employee_id=UUID(employee["employee_id"]),
+                office_id=UUID(employee["office_id"]), attendance_type="check_in", status="active",
+                occurred_at=start, received_at=start, attendance_date=workday, actual_check_in=start,
+                attendance_status="present", idempotency_key="unclosed-shift-test",
+            ))
+            await db.commit()
+
+    asyncio.run(add_open_shift())
+    response = client.post("/api/v1/attendance/sessions", json={"event_type": "check_in"},
+                           headers=employee["headers"])
+    assert response.status_code == 201, response.text
+    session = response.json()
+    submitted = client.post("/api/v1/attendance/check-in", headers=employee["headers"], json={
+        "session_id": session["id"], "session_token": session["session_token"],
+        "latitude": -6.2, "longitude": 106.8, "gps_accuracy_meters": 10,
+        "device_timestamp": datetime.now(timezone.utc).isoformat(), "idempotency_key": "next-shift-test",
+    })
+    assert submitted.status_code in (200, 201), submitted.text
+    again = client.post("/api/v1/attendance/sessions", json={"event_type": "check_in"},
+                        headers=employee["headers"])
+    assert again.status_code == 409
+    assert again.json()["code"] == "attendance_open_shift"
+
+    async def verify_history():
+        async with AsyncSession(engine) as db:
+            old = await db.scalar(select(AttendanceRecord).where(
+                AttendanceRecord.idempotency_key == "unclosed-shift-test"))
+            assert old.actual_check_out is None
+            assert old.actual_check_in == start
+            assert old.attendance_status == "present"
+
+    asyncio.run(verify_history())
+
+
+def test_live_checkout_exception_tracks_deadline_and_actual_checkout(client, seed, employee):
+    from app.attendance.api import _record_responses
+
+    async def verify():
+        async with AsyncSession(engine, expire_on_commit=False) as db:
+            now = datetime.now(timezone.utc)
+            record = AttendanceRecord(
+                organization_id=seed["org"].id, employee_id=UUID(employee["employee_id"]),
+                office_id=UUID(employee["office_id"]), attendance_type="check_in", status="active",
+                occurred_at=now, received_at=now, attendance_date=now.date(),
+                actual_check_in=now - timedelta(hours=6), scheduled_check_out=now - timedelta(hours=1),
+                attendance_status="present", idempotency_key="verification-shift",
+                policy_snapshot={"allowed_late_checkout_minutes": 120},
+            )
+            db.add(record)
+            await db.flush()
+            stale = AttendanceException(organization_id=record.organization_id,
+                                        employee_id=record.employee_id, attendance_record_id=record.id,
+                                        code="missing_check_out")
+            db.add(stale)
+            await db.flush()
+            current = (await _record_responses(db, [record]))[0]
+            assert current.verification_status == "terverifikasi"
+            assert "missing_check_out" not in current.exception_codes
+            await db.delete(stale)
+            record.scheduled_check_out = now - timedelta(hours=3)
+            await db.flush()
+            overdue = (await _record_responses(db, [record]))[0]
+            assert overdue.verification_status == "bukti_tidak_lengkap"
+            record.actual_check_out = now
+            db.add(AttendanceException(organization_id=record.organization_id,
+                                        employee_id=record.employee_id, attendance_record_id=record.id,
+                                        code="missing_check_out"))
+            await db.flush()
+            completed = (await _record_responses(db, [record]))[0]
+            assert completed.verification_status == "terverifikasi"
+            assert "missing_check_out" not in completed.exception_codes
+
+    asyncio.run(verify())
+
+
+def test_pending_approvals_reach_record_101(client, seed, employee):
+    start = datetime(2026, 1, 1, 8, tzinfo=timezone.utc)
+
+    async def populate():
+        async with AsyncSession(engine) as db:
+            for index in range(101):
+                at = start + timedelta(days=index)
+                db.add(AttendanceRecord(
+                    organization_id=seed["org"].id, employee_id=UUID(employee["employee_id"]),
+                    office_id=UUID(employee["office_id"]), attendance_type="check_in",
+                    status="active", occurred_at=at, received_at=at, attendance_date=at.date(),
+                    actual_check_in=at, attendance_status="pending_review", approval_status="pending",
+                    idempotency_key=f"queue-{index}",
+                ))
+            await db.commit()
+
+    asyncio.run(populate())
+    headers = auth_headers(client)
+    ids = set()
+    for page, size in ((1, 100), (2, 1)):
+        result = client.get("/api/v1/attendance/approvals/pending", headers=headers,
+                            params={"page": page, "page_size": 100})
+        assert result.status_code == 200
+        body = result.json()
+        assert body["total"] == 101 and body["pages"] == 2
+        assert len(body["items"]) == size
+        ids.update(item["id"] for item in body["items"])
+    assert len(ids) == 101
+
+
+def test_early_checkin_stays_active_across_midnight_until_checkout(client, seed, employee, monkeypatch):
+    start = datetime(2026, 1, 5, 23, 50, tzinfo=ZoneInfo(seed["org"].timezone))
+    duty = start.date() + timedelta(days=1)
+    record_id = uuid4()
+
+    async def save(checkout=False):
+        async with AsyncSession(engine) as db:
+            if checkout:
+                row = await db.get(AttendanceRecord, record_id)
+                row.actual_check_out = start + timedelta(hours=8)
+            else:
+                db.add(AttendanceRecord(
+                    id=record_id, organization_id=seed["org"].id, employee_id=UUID(employee["employee_id"]),
+                    office_id=UUID(employee["office_id"]), attendance_type="check_in", status="active",
+                    occurred_at=start, received_at=start, actual_check_in=start, attendance_date=duty,
+                    attendance_status="present", idempotency_key="midnight-active",
+                ))
+            await db.commit()
+
+    def active_ids():
+        res = client.get("/api/v1/attendance/records/me?active_only=true", headers=employee["headers"])
+        assert res.status_code == 200
+        return [item["id"] for item in res.json()["items"]]
+
+    asyncio.run(save())
+    monkeypatch.setattr("app.attendance.api.local_today", lambda zone: start.date())
+    assert active_ids() == [str(record_id)]
+    monkeypatch.setattr("app.attendance.api.local_today", lambda zone: duty)
+    assert active_ids() == [str(record_id)]
+    asyncio.run(save(checkout=True))
+    assert active_ids() == []

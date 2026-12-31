@@ -19,6 +19,7 @@ from app.models.entities import (
 from app.permissions.context import AUDITOR, SUPER_ADMIN, TenantContext
 from app.permissions.dependencies import get_tenant_context
 from app.repositories.base import pages
+from app.services.audit_service import audit_payload
 from app.schemas import AuditLogResponse, PaginatedResponse
 
 router = APIRouter(prefix="/audit-logs", tags=["Audit"])
@@ -102,6 +103,7 @@ async def _lookup_names(db: AsyncSession, rows: list[AuditLog]) -> dict[tuple[st
 async def list_audit_logs(
     pagination: PaginationParams = Depends(),
     organization_id: UUID | None = Query(default=None),
+    request_id: str | None = Query(default=None, pattern="^[a-f0-9]{32}$"),
     action: str | None = Query(default=None, max_length=100),
     resource_type: str | None = Query(default=None, max_length=100),
     actor_id: UUID | None = Query(default=None),
@@ -113,7 +115,13 @@ async def list_audit_logs(
         raise ForbiddenError("Audit log access denied")
     stmt = select(AuditLog)
     if not ctx.is_super_admin:
-        stmt = stmt.where(AuditLog.organization_id.in_(ctx.organization_ids))
+        allowed = {g.organization_id for g in ctx.grants
+                   if g.name == AUDITOR and g.organization_id == ctx.user.organization_id and not g.office_id}
+        if not allowed:
+            raise ForbiddenError("Organization-wide audit access required")
+        stmt = stmt.where(AuditLog.organization_id.in_(allowed))
+    if request_id:
+        stmt = stmt.where(AuditLog.metadata_json["request_id"].as_string() == request_id)
     if organization_id:
         ctx.assert_org_access(organization_id)
         stmt = stmt.where(AuditLog.organization_id == organization_id)
@@ -125,7 +133,8 @@ async def list_audit_logs(
         stmt = stmt.where(AuditLog.actor_id == actor_id)
     if resource_id:
         stmt = stmt.where(AuditLog.resource_id == resource_id)
-    stmt = stmt.order_by(AuditLog.created_at.desc())
+    order = AuditLog.created_at.asc() if pagination.sort_dir == "asc" else AuditLog.created_at.desc()
+    stmt = stmt.order_by(order, AuditLog.id)
     total = int(await db.scalar(select(func.count()).select_from(stmt.subquery())) or 0)
     rows = (await db.scalars(
         stmt.limit(pagination.page_size).offset((pagination.page - 1) * pagination.page_size)
@@ -135,7 +144,7 @@ async def list_audit_logs(
     for row in rows:
         resource_label = names.get((row.resource_type, row.resource_id)) if row.resource_id else None
         if not resource_label:
-            payload = row.after_data or row.before_data or {}
+            payload = audit_payload(row.resource_type, row.after_data or row.before_data) or {}
             for key in ("name", "full_name", "email", "employee_number", "code", "label"):
                 val = payload.get(key)
                 if isinstance(val, str) and val.strip():
@@ -170,8 +179,11 @@ async def list_audit_logs(
             resource_type=row.resource_type,
             resource_id=row.resource_id,
             resource_label=resource_label,
-            before_data=row.before_data,
-            after_data=row.after_data,
+            request_id=(row.metadata_json or {}).get("request_id"),
+            category=(row.metadata_json or {}).get("category"),
+            result=(row.metadata_json or {}).get("result"),
+            before_data=audit_payload(row.resource_type, row.before_data),
+            after_data=audit_payload(row.resource_type, row.after_data),
             ip_address=row.ip_address,
             reference_labels=reference_labels or None,
             created_at=row.created_at,

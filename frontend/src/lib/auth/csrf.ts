@@ -1,8 +1,10 @@
 import type { NextRequest } from "next/server";
 
-import { APP_URL, CSRF_COOKIE } from "@/lib/config";
+import { APP_URL, COOKIE_SECURE, CSRF_COOKIE } from "@/lib/config";
 
 function allowedOrigins(request: NextRequest): string[] {
+  // Deployed web nodes share one configured public origin behind the LB.
+  if (COOKIE_SECURE) return [APP_URL];
   const origins = new Set<string>([APP_URL, new URL(request.url).origin]);
   const forwardedHost = request.headers.get("x-forwarded-host");
   const forwardedProto = request.headers.get("x-forwarded-proto");

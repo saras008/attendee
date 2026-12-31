@@ -177,11 +177,12 @@ async def attendance_overview(
     generated_at = datetime.now(timezone.utc)
     if date_from == date_to:
         schedules = select(
-            EmployeeDailyShift.employee_id, Shift.start_time, Organization.timezone
+            EmployeeDailyShift.employee_id, Shift.start_time, Office.timezone
         ).join(Shift, and_(
-            Shift.id == EmployeeDailyShift.shift_id,
+            EmployeeDailyShift.includes_shift(Shift.id),
             Shift.organization_id == EmployeeDailyShift.organization_id,
         )).join(EmployeeOffice, and_(
+            EmployeeOffice.office_id == Shift.office_id,
             EmployeeOffice.employee_id == EmployeeDailyShift.employee_id,
             EmployeeOffice.organization_id == EmployeeDailyShift.organization_id,
             EmployeeOffice.is_primary.is_(True),
@@ -190,7 +191,7 @@ async def attendance_overview(
             ShiftScheduleWeek.office_id == EmployeeOffice.office_id,
             ShiftScheduleWeek.week_start == date_from - timedelta(days=date_from.weekday()),
             ShiftScheduleWeek.status == "published",
-        )).join(Organization, Organization.id == EmployeeDailyShift.organization_id).where(
+        )).join(Office, Office.id == Shift.office_id).where(
             EmployeeDailyShift.employee_id.in_(employee_scope),
             EmployeeDailyShift.work_date == date_from,
         )

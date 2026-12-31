@@ -1,12 +1,19 @@
+from datetime import timedelta
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import get_settings
 from app.core.exceptions import NotFoundError
 from app.models.entities import (
-    BiometricAuditLog, BiometricProfile, BiometricTemplate, BiometricVerificationAttempt,
-    BiometricVerificationSession, FaceEnrollmentAttempt, FaceEnrollmentSession,
+    BiometricAuditLog,
+    BiometricProfile,
+    BiometricTemplate,
+    BiometricVerificationAttempt,
+    BiometricVerificationSession,
+    FaceEnrollmentAttempt,
+    FaceEnrollmentSession,
 )
 from app.services.audit_service import redact
 
@@ -42,11 +49,19 @@ async def get_template(
     )
 
 
+def usable_template():
+    now = func.statement_timestamp()
+    return (BiometricTemplate.created_at > now - timedelta(days=get_settings().biometric_template_retention_days)) & (
+        or_(BiometricTemplate.expires_at.is_(None), BiometricTemplate.expires_at > now)
+    ) & BiometricTemplate.revoked_at.is_(None)
+
+
 async def active_template(
-    db: AsyncSession, organization_id: UUID, employee_id: UUID
+    db: AsyncSession, organization_id: UUID, employee_id: UUID, *, include_expired: bool = False
 ) -> BiometricTemplate | None:
     return await db.scalar(
         select(BiometricTemplate).where(
+            True if include_expired else usable_template(),
             BiometricTemplate.organization_id == organization_id,
             BiometricTemplate.employee_id == employee_id,
             BiometricTemplate.template_status == "active",

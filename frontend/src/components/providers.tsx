@@ -4,6 +4,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { useState, type ReactNode } from "react";
 
 import { SessionProvider } from "@/hooks/use-session";
+import { IconTooltips } from "@/components/ui/icon-tooltips";
 import { ToastProvider } from "@/components/ui/toast";
 
 export function Providers({ children }: { children: ReactNode }) {
@@ -23,6 +24,7 @@ export function Providers({ children }: { children: ReactNode }) {
 
   return (
     <QueryClientProvider client={queryClient}>
+      <IconTooltips />
       <ToastProvider>
         <SessionProvider>{children}</SessionProvider>
       </ToastProvider>

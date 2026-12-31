@@ -168,7 +168,7 @@ async def create_announcement(
     return announcement
 
 
-async def list_for_managers(db: AsyncSession, ctx: TenantContext, limit: int) -> list[dict]:
+async def list_for_managers(db: AsyncSession, ctx: TenantContext, limit: int, offset: int = 0) -> list[dict]:
     _require_manager(ctx)
     organization_id = ctx.organization_id
     stmt = select(Announcement).where(Announcement.organization_id == organization_id)
@@ -177,7 +177,7 @@ async def list_for_managers(db: AsyncSession, ctx: TenantContext, limit: int) ->
         if not allowed:
             return []
         stmt = stmt.where(Announcement.office_id.in_(allowed))
-    announcements = list(await db.scalars(stmt.order_by(Announcement.created_at.desc()).limit(limit)))
+    announcements = list(await db.scalars(stmt.order_by(Announcement.created_at.desc(), Announcement.id.desc()).offset(offset).limit(limit)))
     if not announcements:
         return []
 
@@ -210,7 +210,7 @@ async def list_for_managers(db: AsyncSession, ctx: TenantContext, limit: int) ->
     return result
 
 
-async def list_for_employee(db: AsyncSession, ctx: TenantContext, limit: int) -> list[dict]:
+async def list_for_employee(db: AsyncSession, ctx: TenantContext, limit: int, offset: int = 0) -> list[dict]:
     employee = await require_self_employee(db, ctx)
     office_ids = await _employee_office_ids(db, employee)
     rows = await db.execute(
@@ -223,7 +223,7 @@ async def list_for_employee(db: AsyncSession, ctx: TenantContext, limit: int) ->
             ),
         )
         .where(_visible_to_employee(employee.organization_id, office_ids))
-        .order_by(Announcement.created_at.desc())
+        .order_by(Announcement.created_at.desc(), Announcement.id.desc()).offset(offset)
         .limit(limit)
     )
     return [

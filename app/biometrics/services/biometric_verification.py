@@ -1,6 +1,6 @@
 import secrets
 import uuid
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 from sqlalchemy import select, update as sql_update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -11,6 +11,7 @@ from app.biometrics.services._common import (
 )
 from app.biometrics.services.biometric_encryption import BiometricEncryptionService
 from app.biometrics.services.face_verification import FaceVerificationService
+from app.biometrics.services.privacy import allow_attempt
 from app.biometrics.services.pipeline import FaceProcessingPipeline
 from app.biometrics.schemas.verification import VerificationCaptureRequest
 from app.core.config import get_settings
@@ -28,6 +29,7 @@ async def create_session(
 ) -> tuple[BiometricVerificationSession, str, str]:
     settings = get_settings()
     employee = await require_self_employee(db, ctx)
+    await allow_attempt(db, employee.organization_id, employee.id)
     template = await biometrics.active_template(db, employee.organization_id, employee.id)
     if template is None:
         raise ConflictError("No active biometric template is available")
@@ -68,9 +70,11 @@ async def verify(
     session_id: uuid.UUID,
     payload: VerificationCaptureRequest,
     pipeline: FaceProcessingPipeline,
+    *, captured_at: datetime | None = None,
 ) -> BiometricVerificationAttempt:
     settings = get_settings()
     employee = await require_self_employee(db, ctx)
+    await allow_attempt(db, employee.organization_id, employee.id)
     session = await biometrics.get_verification_session(db, ctx.organization_id, session_id)
     if session is None:
         raise NotFoundError("Verification session not found")
@@ -90,9 +94,9 @@ async def verify(
             BiometricVerificationSession.status == "awaiting_capture",
             BiometricVerificationSession.challenge_hash == hash_secret(payload.nonce),
             BiometricVerificationSession.challenge_type == session.challenge_type,
-            BiometricVerificationSession.challenge_expires_at > now,
+            BiometricVerificationSession.challenge_expires_at > (captured_at or now),
             BiometricVerificationSession.challenge_consumed_at.is_(None),
-            BiometricVerificationSession.expires_at > now,
+            BiometricVerificationSession.expires_at > (captured_at or now),
             BiometricVerificationSession.consumed_at.is_(None),
         )
         .values(status="consumed", consumed_at=now, challenge_consumed_at=now)

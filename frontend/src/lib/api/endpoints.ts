@@ -1,6 +1,7 @@
 export const endpoints = {
   attendance: {
     records: "attendance/records",
+    matrix: "attendance/matrix",
     overview: "attendance/overview",
     pendingApprovals: "attendance/approvals/pending",
     review: (id: string) => `attendance/records/${id}/review`,
@@ -93,6 +94,8 @@ export const endpoints = {
     detail: (id: string) => `admin/attendance-policies/${id}`,
   },
   shifts: {
+    sites: "admin/shifts/sites",
+    copy: "admin/shifts/copy",
     list: "admin/shifts",
     create: "admin/shifts",
     detail: (id: string) => `admin/shifts/${id}`,
@@ -159,10 +162,12 @@ export const endpoints = {
   admin: {
     users: "admin/users",
     user: (id: string) => `admin/users/${id}`,
+    userEmail: (id: string) => `admin/users/${id}/email`,
     userStatus: (id: string) => `admin/users/${id}/status`,
     userRoleHistory: (id: string) => `admin/users/${id}/role-history`,
     userRoles: (id: string) => `admin/users/${id}/roles`,
     userResetPassword: (id: string) => `admin/users/${id}/reset-password`,
+    userMfa: (id: string) => `admin/users/${id}/mfa`,
     userDevice: (id: string) => `admin/users/${id}/device`,
     userResetDevice: (id: string) => `admin/users/${id}/device/reset`,
     roles: "admin/roles",

@@ -45,6 +45,9 @@ def test_presign_uses_caller_tenant_and_signed_size(client, seed, s3_target):
     response = client.post(URL, headers=employee_headers, json=_payload())
     assert response.status_code == 200, response.text
     body = response.json()
+    from uuid import NAMESPACE_URL, uuid5
+    reserved = str(uuid5(NAMESPACE_URL, "synthetic"))
+    assert client.post(URL, headers=employee_headers, json=_payload(event_uuid=reserved)).status_code == 422
     assert body["method"] == "PUT"
     assert body["expires_in"] == 600
     assert body["object_key"] == (

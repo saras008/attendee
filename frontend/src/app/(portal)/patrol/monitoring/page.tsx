@@ -4,6 +4,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Clock3, Info, RefreshCw, Route, ScanLine, ShieldCheck } from "lucide-react";
 import { useState } from "react";
 import { OfficePicker } from "@/components/shared/entity-pickers";
+import { MonitoringClientFilter, type MonitoringClient } from "@/components/shared/monitoring-client-filter";
 import { PageHeader } from "@/components/shared/page-header";
 import { Pagination } from "@/components/shared/pagination";
 import { Badge } from "@/components/ui/badge";
@@ -48,6 +49,7 @@ export default function PatrolMonitoringPage() {
   const canAct = hasAnyRole(session?.permissions, ["super_admin", "hr_admin", "office_admin", "bujp_admin", "squad_leader", "korlap"]);
   const canExport = hasAnyRole(session?.permissions, ["super_admin", "hr_admin", "bujp_admin", "korlap"]);
   const [day, setDay] = useState(() => localDateIn(DEFAULT_TIMEZONE));
+  const [client, setClient] = useState("");
   const [office, setOffice] = useState("");
   const [shift, setShift] = useState("");
   const [finding, setFinding] = useState("");
@@ -65,22 +67,22 @@ export default function PatrolMonitoringPage() {
       await queryClient.invalidateQueries({ queryKey: key });
     },
   });
-  const params = { office_id: office || undefined, shift_id: shift || undefined };
+  const params = { client_id: client || undefined, office_id: office || undefined, shift_id: shift || undefined };
   const scanParams = { ...params, date_from: day, date_to: day, duty_basis: true };
   const board = useQuery({
-    queryKey: [...key, "rounds", day, office, shift],
-    queryFn: () => api.get<{ rounds: Round[]; shifts: { id: string; name: string | null }[] }>(endpoints.guard.monitoringRounds, { params: { ...params, duty_date: day } }),
+    queryKey: [...key, "rounds", day, client, office, shift],
+    queryFn: () => api.get<{ clients?: (MonitoringClient & { offices: MonitoringClient[] })[]; rounds: Round[]; shifts: { id: string; name: string | null }[] }>(endpoints.guard.monitoringRounds, { params: { ...params, duty_date: day } }),
     enabled: !!day && canAct,
     refetchInterval: refreshInterval,
   });
   const scans = useQuery({
-    queryKey: [...key, "scans", day, office, shift, finding, page],
+    queryKey: [...key, "scans", day, client, office, shift, finding, page],
     queryFn: () => api.get<Paginated<Scan>>(endpoints.guard.scans, { params: { ...scanParams, finding_status: finding || undefined, page, page_size: 20 } }),
     enabled: !!day && canAct,
     refetchInterval: refreshInterval,
   });
   const incidents = useQuery({
-    queryKey: [...key, "incidents", day, office, shift],
+    queryKey: [...key, "incidents", day, client, office, shift],
     queryFn: () => api.get<Paginated<Scan>>(endpoints.guard.scans, { params: { ...scanParams, finding_status: "incident", page: 1, page_size: 5 } }),
     enabled: !!day && canAct,
     refetchInterval: refreshInterval,
@@ -95,9 +97,10 @@ export default function PatrolMonitoringPage() {
     ? Math.min(board.dataUpdatedAt, scans.dataUpdatedAt, incidents.dataUpdatedAt) : 0;
   const busy = board.isFetching || scans.isFetching || incidents.isFetching;
   const error = board.error || scans.error || incidents.error;
+  const sites = board.data?.clients?.find((item) => item.id === client)?.offices;
   const round = rows.find((item) => item.id === selected);
   function resetScope() {
-    setPage(1); setFlag(""); setSelected(undefined); setIncident(undefined);
+    setPage(1); setFlag(""); setSelected(undefined); setIncident(undefined); setReviewScan(undefined); setReason("");
   }
 
   return <div className="space-y-5">
@@ -112,12 +115,22 @@ export default function PatrolMonitoringPage() {
         </Button>
       </>} />
     {!canAct ? <p className="text-sm text-muted-foreground">Monitoring tersedia untuk pengelola operasional dalam cakupan lokasi mereka.</p> : <>
-      <Card className={panel}><CardContent className="grid gap-3 p-4 sm:grid-cols-3">
+      <Card className={panel}><CardContent className="grid gap-3 p-4 sm:grid-cols-2 lg:grid-cols-4">
         <label className="grid gap-1 text-sm">Tanggal tugas<Input type="date" value={day} onChange={(event) => {
           setDay(event.target.value); setShift(""); resetScope();
         }} /></label>
-        <div className="grid gap-1 text-sm"><span>Lokasi</span><OfficePicker ariaLabel="Lokasi Monitoring" placeholder="Semua lokasi" className="w-full"
-          value={office} onChange={(value) => { setOffice(value); setShift(""); resetScope(); }} /></div>
+        <MonitoringClientFilter clients={board.data?.clients} value={client} onChange={(value) => {
+          setClient(value); setOffice(""); setShift(""); resetScope();
+        }} />
+        <div className="grid min-w-0 gap-1 text-sm"><span>Lokasi</span>{client ? (
+          <Select aria-label="Lokasi Monitoring" value={office} onChange={(event) => {
+            setOffice(event.target.value); setShift(""); resetScope();
+          }}>
+            <option value="">Semua lokasi</option>
+            {sites?.map((site) => <option key={site.id} value={site.id}>{site.name}</option>)}
+          </Select>
+        ) : <OfficePicker ariaLabel="Lokasi Monitoring" placeholder="Semua lokasi" className="w-full"
+          value={office} onChange={(value) => { setOffice(value); setShift(""); resetScope(); }} />}</div>
         <label className="grid gap-1 text-sm">Shift<Select value={shift} onChange={(event) => { setShift(event.target.value); resetScope(); }}>
           <option value="">Semua shift</option>
           {board.data?.shifts.map((item) => <option key={item.id} value={item.id}>{item.name ?? "Shift lama"}</option>)}
@@ -212,7 +225,7 @@ export default function PatrolMonitoringPage() {
           </table></div>}
           <Pagination result={scans.data} page={page} onPageChange={setPage} />
         </CardContent></Card>
-        <PatrolSummary key={day} day={day} office={office} shift={shift} canExport={canExport} />
+        <PatrolSummary client={client} key={day} day={day} office={office} shift={shift} canExport={canExport} />
       </>}
       <Dialog open={Boolean(reviewScan)} onOpenChange={(open) => { if (!open && !review.isPending) setReviewScan(undefined); }}>
         <DialogContent>
