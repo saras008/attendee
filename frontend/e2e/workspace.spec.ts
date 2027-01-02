@@ -36,6 +36,7 @@ for (const width of [360, 768, 1440]) {
       );
       await page.route("**/api/backend/**", (r) => {
         const url = new URL(r.request().url());
+        if (url.pathname.endsWith("/admin/dashboard/services")) return r.fulfill({ json: [] });
         if (url.pathname.endsWith("/admin/dashboard/sos")) return r.fulfill({ json: sosFixture });
         if (url.pathname.endsWith("/workspace")) {
           if (r.request().method() === "PUT")

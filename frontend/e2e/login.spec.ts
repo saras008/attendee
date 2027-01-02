@@ -47,6 +47,7 @@ test("uses the verified login session without fetching it again after OTP", asyn
   });
   await page.route("**/api/backend/**", (route) => {
     const url = new URL(route.request().url());
+    if (url.pathname.endsWith("/admin/dashboard/services")) return route.fulfill({ json: [] });
     if (url.pathname.endsWith("/admin/dashboard/sos")) return route.fulfill({ json: sosFixture });
     return route.fulfill({
       json: url.pathname.endsWith("/admin/dashboard/summary")

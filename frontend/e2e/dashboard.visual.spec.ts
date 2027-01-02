@@ -24,6 +24,7 @@ async function prepare(page: Page, superAdmin: boolean) {
   );
   await page.route("**/api/backend/**", (route) => {
     const path = new URL(route.request().url()).pathname;
+    if (path.endsWith("/admin/dashboard/services")) return route.fulfill({ json: [] });
     if (path.endsWith("/admin/dashboard/sos")) return route.fulfill({ json: sosFixture });
     if (path.endsWith("/admin/dashboard/summary")) {
       const sections = new URL(route.request().url()).searchParams.get("sections");

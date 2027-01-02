@@ -10,6 +10,7 @@ for (const width of [360, 430, 1440]) {
     await page.route("**/api/auth/session", (route) => route.fulfill({ json: officeSessionFixture }));
     await page.route("**/api/backend/**", (route) => {
       const url = new URL(route.request().url());
+      if (url.pathname.endsWith("/admin/dashboard/services")) return route.fulfill({ json: [] });
       if (url.pathname.endsWith("/admin/dashboard/sos")) return route.fulfill({ json: sosFixture });
       return route.fulfill({ json: url.pathname.endsWith("/admin/dashboard/summary")
         ? summarySectionResponse(dashboardFixture, url.searchParams.get("sections"))
