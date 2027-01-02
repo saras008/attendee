@@ -5,6 +5,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
 import { api, apiDownload } from "@/lib/api/client";
 import { Discrepancies, type Discrepancy } from "./discrepancies";
+import { PeriodClosing } from "./period-closing";
 import { useReportScope } from "./shared";
 
 const states: Record<string, string> = {
@@ -286,7 +287,7 @@ export function Editions({
                       checked={payroll}
                       onChange={(e) => setPayroll(e.target.checked)}
                     />
-                    Draf payroll
+                    Draf payroll lokasi
                   </label>
                 )}
                 <Button
@@ -306,6 +307,7 @@ export function Editions({
           </div>
         </section>
       )}
+      {rights.payroll && <PeriodClosing key={office} office={office} start={start} end={end} />}
       {send.error && (
         <p className="text-destructive" role="alert">
           {send.error.message}

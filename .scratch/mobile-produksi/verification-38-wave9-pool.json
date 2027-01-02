@@ -1,0 +1,38 @@
+{
+  "environment": "local_synthetic",
+  "shared_host": true,
+  "production_equivalent": false,
+  "result": "local_pass",
+  "sync_target_ms": 60000,
+  "observations": {
+    "registered": 1000,
+    "burst_pool": {
+      "connections": 5,
+      "checkouts": 600,
+      "peak": 8,
+      "sql_calls": 20400
+    },
+    "retry_schedule": "inline",
+    "preparation_s": 476.095,
+    "fixture_access_minutes": 1440,
+    "people": 300,
+    "success_ratio": 1.0,
+    "not_started": 0,
+    "drain_with_retries_s": 25.531,
+    "process_cpu_s": 20.358,
+    "process_peak_rss_mib": 265.19,
+    "isolated_face_threads": true,
+    "unique_received": 300,
+    "retries": 300,
+    "concurrency": 8,
+    "queue_p95_ms": 24162.9,
+    "api_p95_ms": 739.6,
+    "sync_p95_ms": 24516.0,
+    "accepted_p95_ms": 24516.0,
+    "sync_max_ms": 25482.4,
+    "inference_jobs": 600,
+    "inference_peak_outstanding": 3,
+    "inference_limit": 4,
+    "inference_p95_ms": 22.9
+  }
+}

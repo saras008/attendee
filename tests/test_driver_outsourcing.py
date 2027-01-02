@@ -164,12 +164,41 @@ def test_outsourcing(client, seed, enrolled_employee, monkeypatch):
             db.add(ShiftScheduleWeek(organization_id=org,office_id=office,
                 week_start=today-timedelta(days=today.weekday()),status="published"))
             await db.flush()
+            # Transaction-local, synthetic role in the isolated PostgreSQL fixture only.
+            from sqlalchemy import text
+            from app.security.database_roles import TABLES, WORKER, permissions
+
+            role = "driver_worker_" + uuid4().hex
+            await db.execute(text(f"CREATE ROLE {role} NOLOGIN"))
+            await db.execute(text(f"GRANT USAGE ON SCHEMA public TO {role}"))
+            for privilege in ("SELECT", "INSERT", "UPDATE", "DELETE"):
+                names = sorted(
+                    table for table in TABLES
+                    if privilege in dict(permissions(table)).get(WORKER, [])
+                    and table in DriverFile.metadata.tables
+                )
+                await db.execute(text(f"GRANT {privilege} ON {','.join(names)} TO {role}"))
+            await db.execute(text(f"SET LOCAL ROLE {role}"))
+
             async def count():
                 return len(list(await db.scalars(select(PolicyNotice).where(
                     PolicyNotice.event.like("driver-in:%")))))
+            from app.driver.files import lock_draft
+            from app.driver.portal import main_users
+
+            async with AsyncSession(engine) as competing:
+                assert await lock_draft(competing, contract, wait=True)
+                assert not await lock_draft(db, contract, wait=False)
+            with monkeypatch.context() as flags:
+                flags.setattr(get_settings(), "client_portal_enabled", False)
+                assert not await main_users(db, org, str(company), office)
             for delay,expected in [(14,0),(15,1),(30,2),(60,4),(61,4)]:
                 await process(db,tenant,start+timedelta(minutes=delay))
                 assert await count()==expected
+            with monkeypatch.context() as flags:
+                flags.setattr(get_settings(), "client_documents_enabled", False)
+                await process(db, tenant, start + timedelta(days=1))
+                assert not await db.scalar(select(DriverFile.id))
             for _ in range(2):
                 await process(db,tenant,start+timedelta(days=1))
             draft = (await db.scalars(select(DriverFile))).one()
@@ -177,6 +206,18 @@ def test_outsourcing(client, seed, enrolled_employee, monkeypatch):
             assert draft.data["unresolved"] == 1
             assert draft.data["pending_days"] == {f"{employee}/{today}": f"{draft.data['rows'][0][1]} · {today}"}
             assert draft.state=="draft"
+            await db.execute(text("RESET ROLE"))
+            from app.core.exceptions import ConflictError
+            from app.driver.files import snapshot
+            from app.models.entities import LeaveRequest
+            import pytest
+
+            db.add(LeaveRequest(organization_id=org, employee_id=employee, leave_type="sick",
+                                start_date=today, end_date=today, days=1, status="pending"))
+            await db.flush()
+            agreement = await db.get(ClientServiceContract, contract)
+            with pytest.raises(ConflictError):
+                await snapshot(db, agreement, today, today, [f"{employee}/{today}"])
             await db.rollback()
 
     asyncio.run(check_worker())
@@ -187,6 +228,19 @@ def test_outsourcing(client, seed, enrolled_employee, monkeypatch):
         client.post(endpoint, headers=me, json=body | {"attendance_id": str(uuid4())}).status_code
         == 403
     )
+    async def change_expiry(day):
+        async with AsyncSession(engine) as db:
+            document = await db.get(DriverLicense, employee)
+            document.expires_on = day
+            await db.commit()
+
+    asyncio.run(change_expiry(today - timedelta(days=1)))
+    blocked = client.post(endpoint, headers=me, json=body)
+    assert blocked.status_code == 409 and "SIM" in blocked.text
+    standby = client.get(DASH, headers=me).json()
+    assert not standby["eligible"] and standby["action"] == "check_out"
+    assert not client.get("/api/v1/driver/portal", headers=pic).json()["drivers"][0]["eligible_to_drive"]
+    asyncio.run(change_expiry(today + timedelta(days=60)))
     response = client.post(endpoint, headers=me, json=body)
     assert response.status_code == 200, response.text
     day = client.get(DASH, headers=me).json()
@@ -360,6 +414,29 @@ def test_outsourcing(client, seed, enrolled_employee, monkeypatch):
     states = {i["id"]:i["state"] for i in client.get(files, headers=pic).json()["files"]}
     assert states[doc.split("/")[-1]] == "superseded"
     assert states[revised.json()["id"]] == "locked"
+    async def audit_chain():
+        from sqlalchemy import select
+
+        from app.models.entities import AuditLog
+
+        original = UUID(doc.split("/")[-1])
+        replacement = UUID(revised.json()["id"])
+        async with AsyncSession(engine) as db:
+            rows = list(await db.scalars(select(AuditLog).where(
+                AuditLog.organization_id == org,
+                AuditLog.resource_id.in_([original, replacement]),
+                AuditLog.resource_type == "driver_file",
+            )))
+        exports = [r for r in rows if r.action == "driver.file_export"]
+        assert {r.after_data["format"] for r in exports} == {"pdf", "xlsx"}
+        assert all(r.resource_id == original and r.after_data["version"] == 8 for r in exports)
+        changed = next(r for r in rows if r.action == "driver.file_correct")
+        assert changed.resource_id == replacement and changed.after_data["replaces"] == str(original)
+        prior = next(r for r in rows if r.action == "driver.file_superseded")
+        assert prior.resource_id == original and prior.after_data["replacement"] == str(replacement)
+        assert prior.before_data["version"] == 8
+
+    asyncio.run(audit_chain())
     other_person,post_id=uuid4(),uuid4()
     duty_day=today+timedelta(days=2)
     start=datetime.combine(duty_day,datetime.min.time(),ZoneInfo(seed["org"].timezone))+timedelta(hours=8)

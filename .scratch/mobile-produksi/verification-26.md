@@ -74,3 +74,7 @@ lintas host dengan data sintetis representatif, seluruh objek yang wajib
 disimpan serta verifikasi hak akses sesuai [ADR 0027](../../docs/adr/0027-cadangan-foto-operasional.md).
 Jadwal pengujian berikutnya paling lambat Januari 2027 dan setelah perubahan
 besar. Tidak ada penjadwalan otomatis atau perubahan konfigurasi produksi.
+
+[Pemeriksaan konfigurasi sebelum deployment dan pemulihan](deploy-wave13.md) · Gelombang 13.
+
+[Gelombang 14 · bukti dan batas verifikasi](deploy-wave14.md)

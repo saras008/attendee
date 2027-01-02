@@ -25,3 +25,11 @@ Gunakan `.venv/bin/python -m scripts.pilot_metrics --organization UUID berkas.js
 Sumber harus melaporkan hasil pemeriksaan manifest dan pemulihan, lima jenis uji isolasi dua organisasi, status sertifikat dan versi, serta tenggat hari kerja yang disahkan untuk SEV-3/4. Isi eligible_sync saat jaringan kembali dalam kondisi aktif untuk transaksi layak kirim tanpa waktu tinjauan manusia. Batas kesegaran sementara mengikuti Q56 sejak akhir periode, 30 detik untuk sumber kritis dan 300 detik untuk lainnya. Laporan historis tidak membuktikan kondisi terkini.
 
 Masih perlu ekspor langsung dari 03 dan 11, validasi cakupan pilot nyata, uji isolasi aktual dan latihan piket terotorisasi. Tampilan web, SOS dan pengiriman notifikasi ditangani terpisah. Hasil sintetis tidak memberikan izin rilis.
+
+[Gelombang 12 · Riwayat foreground, penerimaan PostGIS dan agregat diagnostik](feed-wave12.md) diuji secara lokal.
+
+[Gelombang 13 · Jurnal staging lintas sesi dengan penyimpanan terenkripsi](monitor-wave13.md).
+
+[Implementasi dan batas uji gelombang 13](monitor-wave13.md)
+
+[Gelombang 14 · Jalur otomatis staging dan pengujian panel](monitor-wave14.md)

@@ -1,11 +1,13 @@
 import asyncio
+
 from sqlalchemy import select
+
 from app.core.config import get_settings
 from app.core.database import AsyncSessionLocal
 from app.core.security import hash_password
 from app.core.timezones import DEFAULT_TIMEZONE
-from app.models.entities import Organization, User, Role, UserRole
-
+from app.models.entities import Organization, Role, User, UserRole
+from app.schemas.auth import LoginRequest
 
 DEFAULT_ROLES = {
     "super_admin": "Full system administration",
@@ -52,14 +54,20 @@ async def bootstrap():
                 await db.flush()
             role_map[name] = role
 
-        email = settings.bootstrap_admin_email.lower()
         # Bootstrap is for a fresh installation. Never recreate a retired login.
         if await db.scalar(select(User.id).limit(1)) is None:
             if org is None:
                 raise RuntimeError("Bootstrap admin requires an active organization")
+            # The initial account must be accepted by the same schema as login.
+            try:
+                login = LoginRequest(
+                    email=settings.bootstrap_admin_email, password=settings.bootstrap_admin_password
+                )
+            except ValueError:
+                raise RuntimeError("Bootstrap credentials do not satisfy login requirements") from None
             admin = User(
                 organization_id=org.id,
-                email=email,
+                email=login.email.lower(),
                 full_name=settings.bootstrap_admin_name,
                 password_hash=hash_password(settings.bootstrap_admin_password),
             )

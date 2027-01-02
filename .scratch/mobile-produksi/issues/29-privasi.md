@@ -44,3 +44,7 @@ Ikuti [prosedur perubahan](../implementation-plan.md) bila skema atau kontrak be
 Kontrak sebelum implementasi — perluas POST /privacy/cases dengan jenis face_consent, referensi bukti eksternal dan batas waktu wajib melalui review_at. Persetujuan umum tidak mengizinkan biometrik. Pertahankan akses web petugas privasi dan verifikasi ulang. Penarikan membatalkan penggunaan dan menjadwalkan penghapusan template saat tidak ditahan. Sesi tanpa izin aktif ditolak 409. Tiga penolakan verifikasi beruntun memicu 429 selama 60 detik. Tidak ada endpoint baru atau perubahan skema. Produksi tetap nonaktif tanpa keputusan pemilik risiko.
 
 Tambahan sebelum perubahan register — jenis face_refusal mencatat bukti penolakan tanpa perlu membuat persetujuan sebelumnya. Hentikan juga izin lama saat ada penolakan baru. Izin baru membutuhkan pendaftaran wajah baru. Saat restore, bandingkan register, profil, template dan skor upaya untuk mencegah pemulihan izin atau data yang sudah dihapus.
+
+Gelombang 9 · Tambahkan pemeriksaan agregat lintas kelompok sesuai rencana evaluasi yang telah ditentukan. Tolak kelompok hilang atau ganda dan masukan di luar skema. Pertahankan hasil per kelompok untuk semua metrik, termasuk dukungan sampel minimum dan batas atas Wilson. Tanpa data identitas, persetujuan otomatis atau perubahan konfigurasi.
+
+[Hasil gelombang 9](../security-wave9.md) · Pengujian lokal lulus. Persetujuan dan validasi independen tetap terbuka.

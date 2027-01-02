@@ -82,6 +82,10 @@ function KpiTile({
     </div>
   );
 
+  if (item.href?.startsWith("#")) {
+    return <a className="block h-full focus-visible:outline-2 focus-visible:outline-primary"
+      href={item.href} aria-label={item.linkLabel}>{content}</a>;
+  }
   if (linkable && item.href) {
     return (
       <Link href={item.href} aria-label={item.linkLabel}
@@ -127,14 +131,15 @@ export function SummaryKpis({
       href: undefined, linkLabel: undefined },
   ] : [
     { label: "Pemenuhan shift berjalan", value: kpis?.pemenuhan_shift_berjalan == null ? undefined : percent.format(kpis.pemenuhan_shift_berjalan / 100), icon: CheckCircle2,
-      detail: running?.basis === "staffing_target" ? "Dibanding kebutuhan personel yang dikonfigurasi" : "Perkiraan dari shift berjalan yang terjadwal",
-      tone: "jade", href: undefined, linkLabel: undefined },
+      detail: running?.basis === "staffing_target" ? "Dibanding kebutuhan personel yang dikonfigurasi"
+        : running?.basis === "mixed" ? "Target dan perkiraan untuk shift tanpa target" : "Perkiraan dari shift berjalan yang terjadwal",
+      tone: "jade", href: "#cakupan-shift", linkLabel: "Lihat cakupan shift berjalan" },
     { label: "Kekurangan personel", value: kpis?.kekurangan_personel, icon: AlertTriangle,
       detail: [
         running?.pending_review ? `${running.pending_review} menunggu tinjauan, belum terisi (bukan alpa)` : "",
         running?.on_leave ? `${running.on_leave} berizin tidak mengurangi kebutuhan` : "",
       ].filter(Boolean).join(" · ") || "Kebutuhan shift berjalan yang belum terisi",
-      tone: "amber", href: undefined, linkLabel: undefined },
+      tone: "amber", href: "#status-lokasi", linkLabel: "Lihat kekurangan per lokasi" },
     { label: "Hadir tercatat", value: kpis?.hadir_tercatat, activeRatio: kpis?.hadir_vs_aktif, icon: UserCheck, detail: "Tepat waktu dan terlambat", tone: "jade",
       href: attendanceHref("confirmed"), linkLabel: "Lihat absensi hadir tercatat" },
     { label: "Belum check-in", value: kpis?.belum_check_in, icon: Clock3,

@@ -1,0 +1,57 @@
+{
+  "registered": 50,
+  "people": 50,
+  "retry_schedule": "inline",
+  "unique_received": 50,
+  "retries": 50,
+  "success_ratio": 1.0,
+  "queue_p95_ms": 3150.5,
+  "api_p95_ms": 1596.9,
+  "retry_p95_ms": 293.9,
+  "sync_p95_ms": 3327.8,
+  "within_limits": true,
+  "host_load_1m": [
+    8.76171875,
+    8.76171875
+  ],
+  "preparation_s": 22.685,
+  "drain_with_retries_s": 3.376,
+  "workers": [
+    {
+      "requests": 50,
+      "peak": 6,
+      "sql_calls": 1550,
+      "opened": 6,
+      "full_at_acquire": 0,
+      "cpu_seconds": 1.724,
+      "rss_mib": 242.16,
+      "acquisitions": 50,
+      "returned": 50,
+      "completed": 1550,
+      "acquire_p95_ms": 253.4,
+      "held_p95_ms": 1100.9,
+      "statement_p95_ms": 13.4,
+      "acquire_total_s": 1.4111,
+      "held_total_s": 11.1709,
+      "statement_total_s": 9.6328
+    },
+    {
+      "requests": 50,
+      "peak": 5,
+      "sql_calls": 1550,
+      "opened": 5,
+      "full_at_acquire": 0,
+      "cpu_seconds": 1.694,
+      "rss_mib": 252.83,
+      "acquisitions": 50,
+      "returned": 50,
+      "completed": 1550,
+      "acquire_p95_ms": 248.2,
+      "held_p95_ms": 1082.9,
+      "statement_p95_ms": 12.8,
+      "acquire_total_s": 1.287,
+      "held_total_s": 10.0563,
+      "statement_total_s": 8.5637
+    }
+  ]
+}

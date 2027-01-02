@@ -65,7 +65,7 @@ async def submit(db, ctx, payload):
         if (not grant or grant.assignment_id != duty.id or grant.consumed_at
                 or capture.device_timestamp != when or capture.event_type != event_type):
             raise ConflictError("Invalid recovery evidence")
-        grant, denial = await authorize(db, ctx, employee, grant.binding_id, capture, now, recovery=True)
+        grant, denial, _ = await authorize(db, ctx, employee, grant.binding_id, capture, now, recovery=True)
         if denial:
             raise ValidationError(denial)
         grant.consumed_at = now

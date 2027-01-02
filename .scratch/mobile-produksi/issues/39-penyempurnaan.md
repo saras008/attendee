@@ -43,3 +43,5 @@ Ikuti [prosedur perubahan](../implementation-plan.md) bila skema atau kontrak be
 ## Comments
 
 Kontrak gelombang 6 — Warna organisasi berasal dari MobileBrand, kecerahan mengikuti sistem pada navigasi, jadwal, absensi, aktivitas dan profil. Pertahankan palet terang layar khusus pilot. Kajian iOS awal tanpa porting dan tanpa perubahan API.
+
+Gelombang 8 · [Pengujian malam](../p1-wave8.md) mencakup lima beranda, kamera simulasi, teks 200% dan perubahan tema saat kamera terbuka. Uji fisik tetap terbuka. Tidak ada porting iOS.

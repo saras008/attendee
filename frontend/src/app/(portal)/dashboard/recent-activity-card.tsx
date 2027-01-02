@@ -19,7 +19,7 @@ export function RecentActivityCard({
   onActivityPageChange,
   onRefetch,
 }: {
-  data: Summary;
+  data: Pick<Summary, "recent_activity" | "activity_pages" | "snapshot_date" | "period_start">;
   zone: string;
   zoneText: string;
   activityPage: number | null;

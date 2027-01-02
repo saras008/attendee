@@ -197,8 +197,10 @@ def test_signed_sync(client, seed, enrolled_employee, monkeypatch, recovery, dri
                 ctx = await get_tenant_context(actor, db)
                 evidence = SyncItem.model_validate(item)
                 deadline = evidence.device_timestamp + timedelta(hours=24)
-                permit, denial = await authorize(db, ctx, person, binding.id, evidence, deadline)
+                permit, denial, authorized_session = await authorize(db, ctx, person, binding.id, evidence, deadline)
                 assert denial is None and str(permit.id) == grant
+                assert authorized_session.id == evidence.session_id
+                assert authorized_session.employee_id == person.id
                 await db.rollback()
 
         asyncio.run(boundary())
@@ -266,8 +268,13 @@ def test_signed_sync(client, seed, enrolled_employee, monkeypatch, recovery, dri
     monkeypatch.setattr(sync_service, "utcnow", lambda: delayed)
     monkeypatch.setattr(biometric_verification, "utcnow", lambda: delayed)
     batch_id = str(uuid4())
+    # The second and third items must observe the first savepoint while
+    # another request contends for the very same employee lock.
+    altered = signed(longitude=0)
+
     def replay(body):
-        return client.post(BASE + "/sync/batches", headers=headers, json={"batch_id": batch_id, "items": [body]})
+        return client.post(BASE + "/sync/batches", headers=headers,
+                           json={"batch_id": batch_id, "items": [body, body, altered]})
     from app.attendance.services import attendance_engine
     from app.core.exceptions import StorageUnavailableError
 
@@ -282,7 +289,13 @@ def test_signed_sync(client, seed, enrolled_employee, monkeypatch, recovery, dri
         received, concurrent = pool.map(replay, [item, item])
     assert received.status_code == concurrent.status_code == 200
     assert concurrent.json() == received.json()
-    assert received.json()["results"][0]["status"] == "pending_review"
+    first, second, third = received.json()["results"]
+    assert first["status"] == "pending_review"
+    assert second["status"] == "duplicate"
+    assert second["attendance_id"] == first["attendance_id"]
+    assert third["status"] == "rejected" and third["rejection_reason"] == "altered_event"
+    assert first["event_id"] == second["event_id"]
+    assert third["event_id"] is None  # Altered grant is rejected before event lookup.
     queue = client.get(BASE + "/sync/queue", headers=auth_headers(client)).json()
     assert queue["total"] == 1 and queue["items"][0]["state"] == "review"
     assert "_request_digest" not in received.text

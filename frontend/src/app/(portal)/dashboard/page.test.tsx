@@ -464,4 +464,64 @@ describe("Ringkasan", () => {
     expect(screen.getByText("22")).toBeInTheDocument();
     client.clear();
   });
+
+  it("counts consecutive failures by source and clears them only after that source recovers", async () => {
+    const client = new QueryClient();
+    render(<QueryClientProvider client={client}><DashboardPage /></QueryClientProvider>);
+    await screen.findByText("22");
+    const refresh = screen.getByRole("button", { name: /Perbarui/ });
+    for (let cycle = 1; cycle <= 2; cycle++) {
+      vi.mocked(api.get).mockRejectedValueOnce(new Error("attendance unavailable"));
+      fireEvent.click(refresh);
+      await waitFor(() => expect(client.getQueryCache().findAll({
+        queryKey: ["dashboard-summary", "live"],
+      })[0].state.errorUpdateCount).toBe(cycle));
+      await waitFor(() => expect(refresh).toBeEnabled());
+      expect(screen.getByText("22")).toBeInTheDocument();
+      expect(screen.queryByText(/Tren gagal/)).toBeNull();
+      if (cycle === 1) expect(screen.queryByText(/Kehadiran gagal/)).toBeNull();
+    }
+    expect(await screen.findByText(/Kehadiran gagal diperbarui 2 kali/)).toBeVisible();
+    fireEvent.click(refresh);
+    await waitFor(() => expect(screen.queryByText(/Kehadiran gagal/)).toBeNull());
+    client.clear();
+  });
+
+  it("discards a late live result and hides old counts while the new site is unavailable", async () => {
+    const client = new QueryClient();
+    render(<QueryClientProvider client={client}><DashboardPage /></QueryClientProvider>);
+    await screen.findByText("22");
+    let release!: () => void;
+    const delay = new Promise<void>((resolve) => { release = resolve; });
+    vi.mocked(api.get).mockImplementation(async (_, config) => {
+      const params = config?.params;
+      if (params?.sections === "live") {
+        if (params.office_id) throw new Error("site unavailable");
+        await delay;
+      }
+      return sectionPayload(fixture(), String(params?.sections)) as never;
+    });
+    fireEvent.click(screen.getByRole("button", { name: /Perbarui/ }));
+    fireEvent.change(screen.getByLabelText("Lokasi"), { target: { value: "site-a" } });
+    await screen.findByText("Data tidak tersedia");
+    expect(await screen.findByText(/Tren kehadiran ·/)).toBeVisible();
+    expect(screen.getByText("Persetujuan cuti, izin, dan sakit")).toBeVisible();
+    release();
+    await delay;
+    expect(screen.queryByText("22")).toBeNull();
+    expect(screen.getByLabelText("Lokasi")).toHaveValue("site-a");
+    client.clear();
+  });
+
+  it("hides the last snapshot if a new request loses office permission", async () => {
+    const client = new QueryClient();
+    render(<QueryClientProvider client={client}><DashboardPage /></QueryClientProvider>);
+    await screen.findByText("22");
+    vi.mocked(api.get).mockRejectedValueOnce(Object.assign(new Error("forbidden"), { status: 403 }));
+    fireEvent.click(screen.getByRole("button", { name: /Perbarui/ }));
+    await screen.findByText(/Akses ringkasan untuk pilihan/);
+    expect(screen.queryByText("22")).toBeNull();
+    expect(screen.queryByText("Petugas sick")).toBeNull();
+    client.clear();
+  });
 });

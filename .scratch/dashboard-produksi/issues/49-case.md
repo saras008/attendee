@@ -1,6 +1,6 @@
 # 49 · Tindak lanjuti masalah operasional
 
-Status: needs-triage
+Status: ready-for-agent
 
 Prioritas: P0 · Fase 5 · Lingkup modul terkait
 
@@ -22,10 +22,10 @@ Gunakan definisi pemenuhan ADR 0002 dan pembaruan terpisah ADR 0029. Batasi peru
 
 ## Verifikasi
 
-- [ ] Reproduksi kondisi awal menggunakan contoh sintetis. Jika sudah terpenuhi, lampirkan regresi tanpa mengulang implementasi.
-- [ ] Kekurangan yang sama tidak menghasilkan tiket ganda dan tanpa respons 15 menit diteruskan satu kali.
-- [ ] Uji satu sumber gagal dan pergantian filter saat permintaan belum selesai.
-- [ ] Penuhi [definisi selesai](../acceptance-criteria.md) dan perbarui [pelacak](../implementation-progress.md).
+- [x] Reproduksi kondisi awal menggunakan contoh sintetis. Jika sudah terpenuhi, lampirkan regresi tanpa mengulang implementasi.
+- [x] Kekurangan yang sama tidak menghasilkan tiket ganda dan tanpa respons 15 menit diteruskan satu kali.
+- [x] Uji satu sumber gagal dan pergantian filter saat permintaan belum selesai.
+- [x] Penuhi [definisi selesai](../acceptance-criteria.md) dan perbarui [pelacak](../implementation-progress.md).
 
 ## Risiko dan pemulihan
 
@@ -37,6 +37,8 @@ Jika hasil menyimpang dari syarat di atas, tahan aktivasi. Nonaktifkan tampilan 
 
 ## Bukti penyelesaian
 
-Belum dilampirkan. Isi versi, lingkungan, langkah dan hasil aktual, tautan bukti tersamarkan, risiko tersisa dan peninjau.
+[Bukti lokal dan pemulihan](../fase-5/49-case.md)
 
 ## Comments
+
+Enam uji terfokus lulus lokal. Pilot serta produksi tetap ditahan.

@@ -1,16 +1,16 @@
 from uuid import UUID
 
+import jwt
 from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import OAuth2PasswordBearer
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
-import jwt
 
-from app.core.database import get_db
 from app.core.config import get_settings
-from app.core.device_sessions import eligible_users, valid_session
+from app.core.database import get_db
+from app.core.device_sessions import access_user_query, mobile_access_user, valid_session
 from app.core.security import decode_access_token
-from app.models.entities import User, UserRole, Role
+from app.models.entities import Role, User, UserRole
 
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/v1/auth/login")
 
@@ -64,10 +64,14 @@ async def get_current_user(
     except (jwt.InvalidTokenError, ValueError, TypeError):
         raise credentials_error
 
-    user = await db.scalar(eligible_users().where(User.id == user_id))
+    audience = payload.get("aud")
+    if audience == "mobile":
+        user = await mobile_access_user(db, user_id, family_id, binding_id)
+    else:
+        user = await db.scalar(access_user_query(), {"auth_user_id": user_id})
     if not user or not user.is_active or user.token_version != token_version:
         raise credentials_error
-    if not await valid_session(db, user, payload.get("aud"), family_id, binding_id, request=request):
+    if audience != "mobile" and not await valid_session(db, user, audience, family_id, binding_id, request=request):
         raise credentials_error
     request.state.audit_identity = (user.id, user.organization_id, db.bind)
     if getattr(request.state, "monitor_only", False):

@@ -128,6 +128,13 @@ export const NAV_SECTIONS: Array<{ title: string; items: NavItem[] }> = [
     title: "Patroli",
     items: [
       {
+        label: "Pos dan insiden",
+        href: "/patrol/security",
+        permission: "employees.read",
+        roles: OPERATIONS_MANAGE_ROLES,
+        keywords: "keamanan pos tamu buku mutasi insiden SOS",
+      },
+      {
         label: "Rute",
         href: "/patrol/routes",
         permission: "employees.read",
@@ -217,6 +224,8 @@ export function hasAnyRole(permissions: PermissionsPayload | null | undefined, r
 }
 
 function isNavItemVisible(item: NavItem, permissions: PermissionsPayload | null | undefined, previewEnabled: boolean): boolean {
+  if (item.href.startsWith("/patrol/") && !permissions?.permissions["dashboard.security"]) return false;
+  if (item.href.startsWith("/cleaning/") && !permissions?.permissions["dashboard.cleaning"]) return false;
   if (item.href === "/offices/placements" && !hasPermission(permissions, "offices.read")) return false;
   if (permissions?.driver_outsourcing && ["/driver/vehicles", "/driver/journeys"].includes(item.href)) return false;
   if (["/driver", "/driver/placements", "/driver/scheduling", "/driver/vehicles"].includes(item.href) && !permissions?.driver_admin) return false;

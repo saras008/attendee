@@ -175,6 +175,10 @@ async def decide_exception(
     item.reviewed_by = ctx.user.id
     item.decided_at = datetime.now(UTC)
     item.decision_reason = reason
+    if decision.approved and item.shortages:
+        from app.phase6.operations_cases import from_publication
+
+        await from_publication(db, ctx, request, office, item.shortages, item.decided_at)
     await log_audit(
         db,
         ctx,

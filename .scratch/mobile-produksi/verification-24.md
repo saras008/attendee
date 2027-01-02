@@ -34,3 +34,5 @@ Kontribusi antrean pengirim dominan pada konfigurasi ini. Jangan menjumlahkan P9
 ## Gelombang ketujuh · 1 Januari 2027 WIB
 
 Dua pengukuran standar dengan `bash scripts/test-isolated.sh --pilot-capacity` pada host bersama menghasilkan P95 74,33 detik (gagal) dan 15,01 detik (lulus). Masing-masing menerima 50 transaksi unik dan memeriksa 50 pengiriman ulang. [Kedua hasil mentah](verification-24-wave7.json) disimpan. Simulasi infrastruktur lain terdeteksi pada host. Belum ada bukti kestabilan pada host khusus atau dengan inferensi nyata.
+
+Gelombang 11 · [Bukti HTTP dua proses dan Redis](capacity-wave11.md). Hasil lokal belum mengesahkan kapasitas produksi.

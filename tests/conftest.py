@@ -55,7 +55,7 @@ ADMIN_EMAIL = "admin@example.com"
 ADMIN_PASSWORD = "Test-Only-Password-123!"
 
 
-async def _reset_and_seed():
+async def _reset_database():
     marker = os.environ.get("FIXTURE_DB_MARKER", "")
     check_target(settings.app_env, engine.url, marker)
     async with engine.begin() as connection:
@@ -74,6 +74,9 @@ async def _reset_and_seed():
             "CREATE INDEX IF NOT EXISTS ix_offices_location_gist ON offices USING gist (location)"
         ))
 
+
+async def _reset_and_seed():
+    await _reset_database()
     return await seed_test_identities()
 
 

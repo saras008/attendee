@@ -140,7 +140,7 @@ async def board(db: AsyncSession, ctx: TenantContext, office_id: UUID, duty_date
                         template = sid
                         break
         assignments.append(ShiftBoardAssignment(
-            id=assignment.id, area_id=area.id, employee_id=roster.employee_id, **details[assignment.id],
+            id=assignment.id, rubric=assignment.rubric, run_group=assignment.run_group, occurrence=assignment.occurrence, area_id=area.id, employee_id=roster.employee_id, **details[assignment.id],
             employee_name=employee_name, shift_id=template,
             planned_start=assignment.planned_start, planned_end=assignment.planned_end,
             work_status=status, completed_required=len(completed), required=len(required),
@@ -150,7 +150,7 @@ async def board(db: AsyncSession, ctx: TenantContext, office_id: UUID, duty_date
             checklist_activity_id=activity.id if activity else None,
             checklist_items=assignment.checklist_snapshot,
             completed_item_codes=activity.payload.get("completed_item_codes", []) if activity else [],
-            submitted_note=activity.payload.get("note") if activity else None,
+            submitted_note=(activity.payload.get("damaged_qr") or activity.payload.get("note")) if activity else None,
             inspection_status=inspection_status(decision, status == "completed"),
             inspection_notes=decision.payload.get("notes") if decision else None,
             rework_item_codes=decision.payload.get("rework_item_codes", []) if decision else [],
@@ -230,6 +230,7 @@ async def _prepare_roster(
         existing = await db.scalar(select(CleaningAreaAssignment).where(
             CleaningAreaAssignment.roster_assignment_id == roster.id,
             CleaningAreaAssignment.cleaning_area_id == area.id,
+            CleaningAreaAssignment.occurrence == 0,
         ))
         if existing and not roster_only:
             if (not require_new and existing.status == "active" and existing.replaced_at is None
@@ -249,6 +250,8 @@ async def _prepare_roster(
         post = await db.scalar(select(RosterPost).where(RosterPost.office_id == office.id, RosterPost.code == code))
         if post.service_line != "cleaning" or post.status != "active":
             raise ConflictError("Pos Shift Kebersihan di lokasi ini perlu diperiksa.")
+        from app.site_clients.lifecycle import duty_allowed
+        await duty_allowed(db, office, "cleaning", payload.duty_date)
         roster = RosterAssignment(
             organization_id=office.organization_id, office_id=office.id, post_id=post.id,
             employee_id=employee.id, shift_id=shift.id, service_line="cleaning",
@@ -328,7 +331,7 @@ async def assign_from_shift(db, ctx, payload, request, *, require_new=False):
         standard_rollout_id=area.standard_rollout_id,
         workers_required=area.workers_required, inspection_required=area.inspection_required,
         supervisor_employee_id=ctx.employee_id if employee.manager_id == ctx.employee_id else None,
-    ).on_conflict_do_nothing(index_elements=["roster_assignment_id", "cleaning_area_id"]).returning(CleaningAreaAssignment))
+    ).on_conflict_do_nothing(index_elements=["roster_assignment_id", "cleaning_area_id", "occurrence"]).returning(CleaningAreaAssignment))
     if assignment is None:
         raise ConflictError("Penugasan baru saja dibuat. Perbarui tampilan.")
     if package:

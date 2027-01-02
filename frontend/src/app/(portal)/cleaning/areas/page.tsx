@@ -63,6 +63,7 @@ const MANAGE_ROLES = [
 ];
 
 import { StandardManagement } from "./standard-management";
+import { Inventory, AreaLabel } from "./inventory";
 import { AreaTemplates } from "./area-templates";
 import { WeekPatterns } from "./week-patterns";
 import { CleaningSiteFilter } from "./site-filter";
@@ -423,6 +424,7 @@ export default function CleaningAreasPage() {
               </Button>}
             </div>
           </div>
+          {officeId && canManage && <Inventory key={officeId} office={officeId} scope={session?.permissions.user_id} />}
           <Card className="border-slate-200 bg-white shadow-sm">
             <CardContent className="p-5">
               <div className="mb-4 flex flex-wrap items-center gap-3">
@@ -454,6 +456,7 @@ export default function CleaningAreasPage() {
                         <tr key={area.id} className={tableRow}>
                           <td className="py-3">
                             <button className="font-semibold text-blue-700 hover:underline" onClick={() => setDetail(area)}>{area.name}</button>
+                            {canManage && area.status==="active" && !area.is_floor && <AreaLabel id={area.id} enabled={"qr_enabled" in area && area.qr_enabled === true}/> }
                             {area.is_priority && <Badge variant="warning">Prioritas</Badge>}
                             {!officeId && <p className="text-xs text-muted-foreground">{officeName(area.office_id)}</p>}
                           </td>

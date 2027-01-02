@@ -1,0 +1,11 @@
+# Multiproses API pada deployment dua host
+
+Setiap host menjalankan satu container API yang dapat memiliki beberapa proses Uvicorn. Mode cluster primary memilih satu pemilik tugas berkala menggunakan flock nonblokir pada api-periodic.lock di direktori CLEANUP_STATE_PATH. Semua proses primary harus menggunakan volume ops_state lokal yang sama dan mendukung flock. Jangan hapus, ganti, atau rotasi berkas kunci saat proses aktif. Kegagalan membuka atau mengunci berkas selain karena persaingan menghentikan startup.
+
+Pemilik menjalankan penerbit status pemeliharaan, pembersihan standar, retensi APK, penempatan dan peninjauan status kerja, serta notifikasi perangkat jika aktif. SEPARATE_QUEUE_WORKERS=1 mempertahankan antrean kebijakan dan ekspor pada pekerja terpisah. Proses lain melayani HTTP dan memeriksa ketersediaan kunci tiap satu detik. Secondary tidak menjalankan tugas berkala tersebut. Saat berhenti normal, proses menunggu pembatalan tugas hingga selesai sebelum melepas kunci, kemudian menutup pool Redis dan PostgreSQL. Jika pemilik mati, sistem operasi melepas kunci dan proses yang bertahan dapat mengambil alih. Jika satu loop tugas keluar tanpa diminta, pemilik mencoba menjalankan loop itu kembali setelah dua detik.
+
+Kunci lokal tidak mengoordinasikan dua host primary. Isolasi host lama tetap wajib sebelum promosi. Pelepasan kunci tidak menjamin efek eksternal tepat satu kali saat terjadi kegagalan. Penanganan duplikasi di tiap pekerjaan dan penyedia layanan tetap diperlukan. Jika proses pemilik macet tanpa berhenti, kunci tetap dipegang dan status pemeliharaan di secondary dapat kedaluwarsa setelah sepuluh detik. Pantau proses dan penerimaan heartbeat di staging. Tetap jalankan satu proses API pada mode lama tanpa CLUSTER_NODE.
+
+## Verifikasi
+
+`python -m pytest --noconftest -q tests/test_periodic_jobs.py tests/test_cluster_application.py` lulus dengan 14 pengujian offline. Cakupan meliputi empat lifespan primary bersamaan, penghentian paksa proses pemilik sintetis, pengambilalihan, penyelesaian pembatalan sebelum kunci dilepas, startup dengan direktori hilang, dan penolakan tugas pada secondary. Ruff lulus untuk berkas yang diubah. Uji HTTP dengan lifespan off mengukur jalur permintaan secara terpisah. Belum ada uji beban dengan pekerjaan berkala lengkap di dua mesin produksi.

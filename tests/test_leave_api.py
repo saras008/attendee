@@ -264,3 +264,23 @@ def test_cross_year_quota_checks_each_year_and_releases_on_cancel(client, seed, 
     rejected = _create(client, headers, "2031-12-31", "2032-01-02")
     assert rejected.status_code == 422 and "2032" in rejected.text
     assert (remaining(2031), remaining(2032)) == (1, 1)
+
+
+def test_late_sick_receipt_without_auto_approval(client, seed, employee):
+    own = employee["headers"]
+    hr = secondary_headers(client, seed, email="receipt@example.com", roles=["hr_admin"])
+    foreign = secondary_headers(
+        client, seed, email="foreignreceipt@example.com", roles=["hr_admin"],
+        organization_id=seed["other"].id,
+    )
+    item = _create(client, own, "2031-04-20", "2031-04-20", "sick").json()
+    assert item["sick_received_at"] is None and not item["can_receive_sick_proof"]
+    path = "/api/v1/leave/requests/" + item["id"]
+    receipt = path + "/proof-received"
+    assert client.post(receipt, headers=own).status_code == 403
+    assert client.post(receipt, headers=foreign).status_code == 404
+    assert client.get(path, headers=hr).json()["can_receive_sick_proof"]
+    updated = client.post(receipt, headers=hr).json()
+    assert updated["sick_received_at"] and updated["status"] == "pending"
+    assert client.post(receipt, headers=hr).status_code == 403
+    assert client.get(path, headers=own).json()["sick_received_at"] == updated["sick_received_at"]

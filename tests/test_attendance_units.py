@@ -1,22 +1,27 @@
 import asyncio
-from datetime import date, datetime, time, timedelta, timezone
+from datetime import UTC, date, datetime, time, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import event, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.attendance.contracts import WorkWindow
+from app.attendance.schemas import AttendanceRecordResponse
 from app.attendance.services import attendance_engine
 from app.attendance.services.calculator import calculate, work_target_minutes
-from app.attendance.schemas import AttendanceRecordResponse
 from app.attendance.services.geofence import validate_geofence
-from app.core.exceptions import ConflictError
+from app.core.exceptions import ConflictError, ValidationError
 from app.models.entities import (
-    Employee, EmployeeOffice, EmployeeScheduleAssignment, Office, Organization,
-    WorkSchedule, WorkScheduleDay,
+    Employee,
+    EmployeeOffice,
+    EmployeeScheduleAssignment,
+    Office,
+    Organization,
+    WorkSchedule,
+    WorkScheduleDay,
 )
 from app.schedules.services.schedule_service import resolve_work_window
 from tests.conftest import engine
@@ -27,7 +32,7 @@ from tests.conftest import engine
     [(True, "Check-out has already been recorded"), (False, "No active check-in")],
 )
 def test_checkout_conflict_distinguishes_completed_workday(monkeypatch, already_checked_out, message):
-    now = datetime(2026, 12, 12, 8, 0, tzinfo=timezone.utc)
+    now = datetime(2026, 12, 12, 8, 0, tzinfo=UTC)
     employee = SimpleNamespace(id=uuid4())
     ctx = SimpleNamespace(organization_id=uuid4())
     db = SimpleNamespace(scalar=AsyncMock(return_value=employee.id), get=AsyncMock(return_value=SimpleNamespace(timezone="Asia/Jakarta")))
@@ -36,8 +41,11 @@ def test_checkout_conflict_distinguishes_completed_workday(monkeypatch, already_
         session_id=uuid4(), session_token="test-session-token",
     )
     monkeypatch.setattr(attendance_engine, "require_self_employee", AsyncMock(return_value=employee))
-    monkeypatch.setattr(attendance_engine, "get_event_by_idempotency", AsyncMock(return_value=None))
+    monkeypatch.setattr(attendance_engine, "get_submission_event", AsyncMock(return_value=None))
     monkeypatch.setattr(attendance_engine, "_consume_session", AsyncMock())
+    monkeypatch.setattr(attendance_engine, "_submission_site", AsyncMock(
+        return_value=(SimpleNamespace(timezone="Asia/Jakarta"), SimpleNamespace())
+    ))
     monkeypatch.setattr(attendance_engine, "get_open_record", AsyncMock(return_value=None))
     today = AsyncMock(return_value=SimpleNamespace(actual_check_out=now) if already_checked_out else None)
     monkeypatch.setattr(attendance_engine, "get_record_for_workday", today)
@@ -49,26 +57,37 @@ def test_checkout_conflict_distinguishes_completed_workday(monkeypatch, already_
 
 
 def _window(**overrides) -> WorkWindow:
-    values = dict(
-        organization_id=uuid4(), employee_id=uuid4(), workday=date(2026, 1, 5),
-        timezone="UTC", schedule_id=uuid4(), shift_id=None, kind="fixed",
-        is_working_day=True, non_work_reason=None,
-        scheduled_start=datetime(2026, 1, 5, 8, 0, tzinfo=timezone.utc),
-        scheduled_end=datetime(2026, 1, 5, 16, 0, tzinfo=timezone.utc),
-        core_start=None, core_end=None, window_start=None, window_end=None,
-        required_minutes=480, break_minutes=30, grace_minutes=10,
-    )
+    values = {
+        "organization_id": uuid4(),
+        "employee_id": uuid4(),
+        "workday": date(2026, 1, 5),
+        "timezone": "UTC",
+        "schedule_id": uuid4(),
+        "shift_id": None,
+        "kind": "fixed",
+        "is_working_day": True,
+        "non_work_reason": None,
+        "scheduled_start": datetime(2026, 1, 5, 8, 0, tzinfo=UTC),
+        "scheduled_end": datetime(2026, 1, 5, 16, 0, tzinfo=UTC),
+        "core_start": None,
+        "core_end": None,
+        "window_start": None,
+        "window_end": None,
+        "required_minutes": 480,
+        "break_minutes": 30,
+        "grace_minutes": 10,
+    }
     values.update(overrides)
     return WorkWindow(**values)
 
 
 def test_calculator_is_deterministic_and_uses_whole_minutes():
     window = _window()
-    check_in = datetime(2026, 1, 5, 8, 25, 40, tzinfo=timezone.utc)
-    check_out = datetime(2026, 1, 5, 16, 30, 50, tzinfo=timezone.utc)
+    check_in = datetime(2026, 1, 5, 8, 25, 40, tzinfo=UTC)
+    check_out = datetime(2026, 1, 5, 16, 30, 50, tzinfo=UTC)
     breaks = [
-        (datetime(2026, 1, 5, 12, 0, tzinfo=timezone.utc),
-         datetime(2026, 1, 5, 12, 45, 20, tzinfo=timezone.utc))
+        (datetime(2026, 1, 5, 12, 0, tzinfo=UTC),
+         datetime(2026, 1, 5, 12, 45, 20, tzinfo=UTC))
     ]
     policy = {"maximum_break_minutes": 60, "overtime_enabled": True, "overtime_minimum_minutes": 30}
 
@@ -95,8 +114,8 @@ def test_early_departure_and_work_shortfall_are_independent(
     target, start, end, grace, expected_early, expected_shortfall,
 ):
     window = _window(required_minutes=target, grace_minutes=grace)
-    check_in = datetime(2026, 1, 5, start, tzinfo=timezone.utc)
-    check_out = datetime(2026, 1, 5, end, tzinfo=timezone.utc)
+    check_in = datetime(2026, 1, 5, start, tzinfo=UTC)
+    check_out = datetime(2026, 1, 5, end, tzinfo=UTC)
     result = calculate(window, check_in=check_in, check_out=check_out)
     record = AttendanceRecordResponse.model_construct(
         actual_check_in=check_in, actual_check_out=check_out, attendance_status="present",
@@ -111,7 +130,7 @@ def test_early_departure_and_work_shortfall_are_independent(
 
 
 def test_work_target_for_overnight_shift_uses_scheduled_break():
-    start = datetime(2026, 1, 5, 22, tzinfo=timezone.utc)
+    start = datetime(2026, 1, 5, 22, tzinfo=UTC)
     end = start + timedelta(hours=9)
     window = _window(
         required_minutes=0, scheduled_start=start, scheduled_end=end,
@@ -133,16 +152,16 @@ def test_work_target_for_overnight_shift_uses_scheduled_break():
 def test_calculator_overtime_break_cap_and_flexible_window():
     window = _window(
         kind="flexible",
-        core_start=datetime(2026, 1, 5, 9, 0, tzinfo=timezone.utc),
-        core_end=datetime(2026, 1, 5, 17, 0, tzinfo=timezone.utc),
-        scheduled_end=datetime(2026, 1, 5, 17, 0, tzinfo=timezone.utc),
+        core_start=datetime(2026, 1, 5, 9, 0, tzinfo=UTC),
+        core_end=datetime(2026, 1, 5, 17, 0, tzinfo=UTC),
+        scheduled_end=datetime(2026, 1, 5, 17, 0, tzinfo=UTC),
     )
-    check_in = datetime(2026, 1, 5, 9, 0, tzinfo=timezone.utc)
-    check_out = datetime(2026, 1, 5, 19, 15, tzinfo=timezone.utc)
+    check_in = datetime(2026, 1, 5, 9, 0, tzinfo=UTC)
+    check_out = datetime(2026, 1, 5, 19, 15, tzinfo=UTC)
     result = calculate(
         window, check_in=check_in, check_out=check_out,
-        breaks=[(datetime(2026, 1, 5, 12, 0, tzinfo=timezone.utc),
-                 datetime(2026, 1, 5, 13, 0, tzinfo=timezone.utc))],
+        breaks=[(datetime(2026, 1, 5, 12, 0, tzinfo=UTC),
+                 datetime(2026, 1, 5, 13, 0, tzinfo=UTC))],
         policy={
             "maximum_break_minutes": 30, "overtime_enabled": True,
             "overtime_minimum_minutes": 15, "maximum_daily_work_minutes": 720,
@@ -163,7 +182,7 @@ def test_outside_geofence_always_requires_approval():
     status, approval, codes = _decide(
         calculate(
             _window(),
-            check_in=datetime(2026, 1, 5, 8, 0, tzinfo=timezone.utc),
+            check_in=datetime(2026, 1, 5, 8, 0, tzinfo=UTC),
             check_out=None,
         ),
         non_work_reason=None,
@@ -180,8 +199,8 @@ def test_calculator_non_work_day_does_not_create_late_or_overtime():
     window = _window(is_working_day=False, non_work_reason="rest_day")
     result = calculate(
         window,
-        check_in=datetime(2026, 1, 5, 10, 0, tzinfo=timezone.utc),
-        check_out=datetime(2026, 1, 5, 18, 0, tzinfo=timezone.utc),
+        check_in=datetime(2026, 1, 5, 10, 0, tzinfo=UTC),
+        check_out=datetime(2026, 1, 5, 18, 0, tzinfo=UTC),
         policy={"overtime_enabled": True},
     )
     assert result.late_minutes == 0
@@ -200,7 +219,7 @@ def test_schedule_resolver_fixed_overnight_and_flexible(seed):
             )
             db.add(employee)
             await db.flush()
-            today = datetime.now(timezone.utc).date()
+            today = datetime.now(UTC).date()
             fixed = WorkSchedule(
                 organization_id=org.id, name="Night Shift", code="NIGHT",
                 schedule_type="fixed", timezone="UTC", effective_from=today - timedelta(days=1),
@@ -220,15 +239,15 @@ def test_schedule_resolver_fixed_overnight_and_flexible(seed):
             await db.commit()
 
             fixed_window = await resolve_work_window(
-                db, employee, today, datetime.now(timezone.utc)
+                db, employee, today, datetime.now(UTC)
             )
             assert fixed_window.kind == "fixed"
             assert fixed_window.is_working_day is True
             assert fixed_window.scheduled_start == datetime.combine(
-                today, time(22, 0), tzinfo=timezone.utc
+                today, time(22, 0), tzinfo=UTC
             )
             assert fixed_window.scheduled_end == datetime.combine(
-                today + timedelta(days=1), time(6, 0), tzinfo=timezone.utc
+                today + timedelta(days=1), time(6, 0), tzinfo=UTC
             )
             assert fixed_window.grace_minutes == 5
             assert fixed_window.break_minutes == 30
@@ -253,14 +272,14 @@ def test_schedule_resolver_fixed_overnight_and_flexible(seed):
             await db.commit()
 
             flex_window = await resolve_work_window(
-                db, employee, today, datetime.now(timezone.utc)
+                db, employee, today, datetime.now(UTC)
             )
             assert flex_window.kind == "flexible"
             assert flex_window.core_start == datetime.combine(
-                today, time(9, 0), tzinfo=timezone.utc
+                today, time(9, 0), tzinfo=UTC
             )
             assert flex_window.scheduled_end == datetime.combine(
-                today, time(17, 0), tzinfo=timezone.utc
+                today, time(17, 0), tzinfo=UTC
             )
 
     asyncio.run(scenario())
@@ -289,7 +308,7 @@ def test_geofence_uses_postgis_distance_and_accuracy(seed):
             ))
             await db.commit()
 
-            now = datetime.now(timezone.utc)
+            now = datetime.now(UTC)
             policy = {
                 "geofence_radius_meters": 100,
                 "max_gps_accuracy_meters": 50,
@@ -335,18 +354,19 @@ def test_geofence_uses_postgis_distance_and_accuracy(seed):
             assert skew.status == "manual_review"
             assert skew.reason == "device_clock_inconsistency"
 
-            with pytest.raises(Exception):
+            with pytest.raises(ValidationError) as error:
                 await validate_geofence(
                     db, organization_id=seed["other"].id, office_id=office.id,
                     latitude=0.0, longitude=0.0, gps_accuracy_meters=10,
                     policy=policy, device_timestamp=now, server_timestamp=now,
                 )
+            assert error.value.code == "unauthorized_office"
 
     asyncio.run(scenario())
 
 
 def test_overnight_checkout_deadline_is_inclusive(monkeypatch):
-    end = datetime(2026, 12, 29, 23, tzinfo=timezone.utc)
+    end = datetime(2026, 12, 29, 23, tzinfo=UTC)
     active = SimpleNamespace(
         attendance_date=date(2026, 12, 29), scheduled_check_out=end,
         policy_snapshot={"allowed_late_checkout_minutes": 30}, roster_assignment_id=uuid4(),
@@ -368,3 +388,28 @@ def test_overnight_checkout_deadline_is_inclusive(monkeypatch):
     asyncio.run(check(after, active.attendance_date, SimpleNamespace(id=uuid4())))
     active.policy_snapshot = {"work_window": {"kind": "flexible", "window_end": end.isoformat()}}
     assert attendance_engine.checkout_deadline(active) == end
+
+
+def test_submission_site_single_scoped_read(seed, employee):
+    async def verify():
+        calls = []
+
+        def count(*args):
+            calls.append(1)
+
+        async with AsyncSession(engine) as db:
+            office_id = UUID(employee["office_id"])
+            org_id = seed["org"].id
+            connection = (await db.connection()).sync_connection
+            event.listen(connection, "before_cursor_execute", count)
+            try:
+                org, office = await attendance_engine._submission_site(db, org_id, office_id)
+                assert await db.get(Office, office_id) is office
+                assert await db.get(Organization, org_id) is org
+                assert len(calls) == 1
+                with pytest.raises(ConflictError):
+                    await attendance_engine._submission_site(db, seed["other"].id, office_id)
+            finally:
+                event.remove(connection, "before_cursor_execute", count)
+
+    asyncio.run(verify())

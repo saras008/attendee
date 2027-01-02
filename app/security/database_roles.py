@@ -104,6 +104,10 @@ TABLES = frozenset(
         "mobile_push",
         "mobile_revisions",
         "offices",
+        "operations_case_policies",
+        "operations_cases",
+        "operations_channels",
+        "operations_deliveries",
         "organizations",
         "patrol_route_assignments",
         "patrol_route_checkpoints",
@@ -130,6 +134,7 @@ TABLES = frozenset(
         "roster_handovers",
         "roster_posts",
         "security_profiles",
+        "shift_digests",
         "shift_exception_requests",
         "shift_responses",
         "shift_rotation_assignments",
@@ -153,14 +158,30 @@ TABLES = frozenset(
         "web_challenges",
         "work_schedule_days",
         "work_schedules",
+        "security_journal",
+        "service_complaints",
+        "cleaning_supplies",
+        "cleaning_supply_events",
+        "contract_renewals",
+        "portal_pic_requests",
+        "contract_terms",
+        "report_periods",
+        "site_evaluations",
+        "work_outputs",
     ]
 )
 APPEND = {"audit_logs", "attendance_audit_logs", "biometric_audit_logs"}
 # The existing worker pool includes media expiry, personnel reports, notifications,
 # driver placements and cleanup. No change of credentials, grants or MFA factors.
-WORKER_INSERT = {"audit_logs", "policy_notices", "driver_alerts"}
+WORKER_INSERT = {
+    "driver_files",
+    "security_journal", "command_notifications",
+    "audit_logs", "policy_notices", "driver_alerts", "operations_deliveries", "shift_digests",
+}
 WORKER_UPDATE = frozenset(
     [
+        "operations_cases",
+        "operations_deliveries",
         "policy_notices",
         "device_notices",
         "personal_bindings",
@@ -197,6 +218,8 @@ WORKER_DELETE = APPEND | {
 }
 WORKER_EXCLUDE = frozenset(
     [
+        "portal_pic_requests", "contract_terms", "report_periods",
+        "work_outputs", "site_evaluations", "cleaning_supplies", "cleaning_supply_events", "service_complaints",
         "critical_approvals",
         "web_challenges",
         "web_browsers",
@@ -352,10 +375,16 @@ async def replication_checks(db):
 
 def permissions(name):
     api = ["SELECT"]
-    if name != "roles":
+    if name not in {"roles", "shift_digests"}:
         api.append("INSERT")
-        if name not in APPEND:
-            api.extend(("UPDATE", "DELETE"))
+        if name not in APPEND | {"site_evaluations", "security_journal", "cleaning_supply_events"}:
+            api.append("UPDATE")
+            if name not in {
+                "operations_case_policies", "operations_cases", "operations_channels", "operations_deliveries",
+                "cleaning_supplies", "service_complaints", "work_outputs",
+                "contract_renewals", "portal_pic_requests", "contract_terms", "report_periods",
+            }:
+                api.append("DELETE")
     yield API, api
     if name not in WORKER_EXCLUDE:
         worker = ["SELECT"]

@@ -1,0 +1,60 @@
+[
+  {
+    "registered": 50,
+    "people": 50,
+    "unique_received": 50,
+    "retries": 50,
+    "success_ratio": 1.0,
+    "queue_p95_ms": 14126.3,
+    "api_p95_ms": 9610.8,
+    "sync_p95_ms": 14570.4,
+    "drain_with_retries_s": 14.978,
+    "redis_counters": 50,
+    "workers": [
+      {
+        "requests": 50,
+        "peak": 7,
+        "sql_calls": 1675,
+        "cpu_seconds": 2.401,
+        "rss_mib": 200.38
+      },
+      {
+        "requests": 50,
+        "peak": 5,
+        "sql_calls": 1675,
+        "cpu_seconds": 2.38,
+        "rss_mib": 220.28
+      }
+    ],
+    "production_equivalent": false
+  },
+  {
+    "registered": 1000,
+    "people": 300,
+    "unique_received": 300,
+    "retries": 300,
+    "success_ratio": 1.0,
+    "queue_p95_ms": 22166.3,
+    "api_p95_ms": 1236.5,
+    "sync_p95_ms": 22343.8,
+    "drain_with_retries_s": 22.935,
+    "redis_counters": 300,
+    "workers": [
+      {
+        "requests": 300,
+        "peak": 6,
+        "sql_calls": 10050,
+        "cpu_seconds": 11.144,
+        "rss_mib": 203.38
+      },
+      {
+        "requests": 300,
+        "peak": 6,
+        "sql_calls": 10050,
+        "cpu_seconds": 11.131,
+        "rss_mib": 219.31
+      }
+    ],
+    "production_equivalent": false
+  }
+]

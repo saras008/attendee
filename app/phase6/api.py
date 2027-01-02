@@ -90,14 +90,20 @@ async def dashboard_sos(
     site_filter = SosEvent.office_id.in_([office_id] if office_id else sites)
     if not office_id and ctx.organization_wide_reports:
         site_filter = site_filter | SosEvent.office_id.is_(None)
-    count, latest = (await db.execute(
-        select(func.count(SosEvent.id), func.max(SosEvent.server_received_at)).where(
+    count, latest, offices = (await db.execute(
+        select(
+            func.count(SosEvent.id), func.max(SosEvent.server_received_at),
+            func.array_agg(SosEvent.office_id.distinct()),
+        ).where(
             SosEvent.organization_id.in_([organization_id] if organization_id else [o["id"] for o in organizations]),
             site_filter, SosEvent.employee_id.in_(employees), SosEvent.status.not_in(SOS_TERMINAL),
         )
     )).one()
     response.headers["Cache-Control"] = "no-store"
-    return {"active": count, "latest_received_at": latest, "checked_at": datetime.now(timezone.utc)}
+    return {
+        "active": count, "latest_received_at": latest, "checked_at": datetime.now(timezone.utc),
+        "active_office_ids": [site for site in offices or [] if site is not None],
+    }
 
 
 @router.get("/admin/dashboard/summary", response_model=DashboardSummaryResponse, response_model_exclude_unset=True)

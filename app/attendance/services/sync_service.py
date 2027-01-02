@@ -2,27 +2,38 @@ import hashlib
 import json
 from datetime import datetime, timedelta
 from uuid import UUID
+from zoneinfo import ZoneInfo
 
-from sqlalchemy import select, update as sql_update
+from sqlalchemy import and_, select
+from sqlalchemy import update as sql_update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.attendance.repositories import add_exception, get_event_by_client_id, get_event_by_idempotency
-from app.attendance.schemas import CheckInRequest, EvidenceBase, SyncBatchRequest, SyncItem, SyncItemResult
-from app.attendance.services.attendance_engine import check_in, check_out
+from app.attendance.repositories import add_exception, get_submission_event
+from app.attendance.schemas import (
+    CheckInRequest,
+    EvidenceBase,
+    SyncBatchRequest,
+    SyncItem,
+    SyncItemResult,
+)
+from app.attendance.services.attendance_engine import _check_in_locked, _check_out_locked
 from app.attendance.services.audit import log_attendance_audit
-from app.attendance.services.policy import employee_policy
 from app.attendance.services.offline_grants import authorize
+from app.attendance.services.policy import employee_policy
+from app.backups.receipts import fingerprint
 from app.biometrics.services._common import hash_secret, require_self_employee, utcnow
 from app.biometrics.services.pipeline import FaceProcessingPipeline
 from app.core.config import get_settings
-from app.backups.receipts import fingerprint
 from app.core.exceptions import AppError, ConflictError
 from app.models.entities import (
-    AttendanceEvent, AttendanceSession, AttendanceSyncBatch, BiometricVerificationSession, Employee,
+    AttendanceEvent,
+    AttendanceSession,
+    AttendanceSyncBatch,
+    BiometricVerificationSession,
+    Employee,
     Organization,
 )
 from app.permissions.context import TenantContext
-from zoneinfo import ZoneInfo
 
 
 def _as_evidence(item: SyncItem) -> EvidenceBase:
@@ -84,6 +95,42 @@ def _result_for_event(event: AttendanceEvent | None, client_event_id: str) -> Sy
     )
 
 
+async def _batch_and_first_event(
+    db: AsyncSession, organization_id: UUID, employee_id: UUID, payload: SyncBatchRequest
+) -> tuple[AttendanceSyncBatch | None, AttendanceEvent | None]:
+    """Read both replay keys in one snapshot after locking the employee."""
+    first = payload.items[0]
+    same_client = AttendanceEvent.client_event_id == first.client_event_id
+    same_key = AttendanceEvent.idempotency_key == first.idempotency_key
+    row = (
+        await db.execute(
+            select(AttendanceSyncBatch, AttendanceEvent)
+            .select_from(Employee)
+            .where(Employee.id == employee_id, Employee.organization_id == organization_id)
+            .outerjoin(
+                AttendanceSyncBatch,
+                and_(
+                    AttendanceSyncBatch.organization_id == Employee.organization_id,
+                    AttendanceSyncBatch.employee_id == Employee.id,
+                    AttendanceSyncBatch.batch_id == payload.batch_id,
+                ),
+            )
+            .outerjoin(
+                AttendanceEvent,
+                and_(
+                    AttendanceSyncBatch.id.is_(None),
+                    AttendanceEvent.organization_id == Employee.organization_id,
+                    AttendanceEvent.employee_id == Employee.id,
+                    same_client | same_key,
+                ),
+            )
+            .order_by(same_client.desc().nulls_last())
+            .limit(1)
+        )
+    ).one_or_none()
+    return (row[0], row[1]) if row else (None, None)
+
+
 async def sync_batch(
     db: AsyncSession,
     ctx: TenantContext,
@@ -94,16 +141,9 @@ async def sync_batch(
     now: datetime | None = None,
 ) -> AttendanceSyncBatch:
     settings = get_settings()
-    employee = await require_self_employee(db, ctx)
+    employee = await require_self_employee(db, ctx, for_update=True)
     server_now = now or utcnow()
-    await db.scalar(select(Employee.id).where(Employee.id == employee.id).with_for_update())
-    existing = await db.scalar(
-        select(AttendanceSyncBatch).where(
-            AttendanceSyncBatch.organization_id == ctx.organization_id,
-            AttendanceSyncBatch.employee_id == employee.id,
-            AttendanceSyncBatch.batch_id == payload.batch_id,
-        )
-    )
+    existing, first_event = await _batch_and_first_event(db, ctx.organization_id, employee.id, payload)
     # The employee lock serializes simultaneous worker and foreground submissions.
     digest = hashlib.sha256(json.dumps(
         [str(binding_id), payload.model_dump(mode="json")],
@@ -129,15 +169,12 @@ async def sync_batch(
         processing_status="processing",
         item_count=len(payload.items),
     )
-    db.add(batch)
-    await db.flush()
     results: list[SyncItemResult] = []
-    organization = await db.get(Organization, ctx.organization_id)
     max_skew = timedelta(seconds=settings.attendance_max_clock_skew_seconds)
     offline_window = timedelta(minutes=min(1440, settings.attendance_offline_window_minutes))
 
-    for item in payload.items[: settings.attendance_max_sync_items]:
-        grant, denial = await authorize(db, ctx, employee, binding_id, item, server_now)
+    for index, item in enumerate(payload.items[: settings.attendance_max_sync_items]):
+        grant, denial, session = await authorize(db, ctx, employee, binding_id, item, server_now)
         if employee.service_line == "driver" and not grant and not denial:
             denial = "offline_grant_required"
         if denial:
@@ -147,9 +184,12 @@ async def sync_batch(
             results.append(SyncItemResult(client_event_id=item.client_event_id, status="rejected",
                                           rejection_reason=denial))
             continue
-        prior = await get_event_by_client_id(db, ctx.organization_id, employee.id, item.client_event_id)
-        if prior is None:
-            prior = await get_event_by_idempotency(db, ctx.organization_id, employee.id, item.idempotency_key)
+        # Use the prefetched event only after authorization. Subsequent items
+        # must also see events created by earlier savepoints in this batch.
+        prior = first_event if index == 0 else await get_submission_event(
+            db, ctx.organization_id, employee.id, item.client_event_id, item.idempotency_key,
+            client_first=True,
+        )
         if prior is not None:
             saved = (prior.metadata_json or {}).get("_submission_digest")
             if (prior.device_timestamp == item.device_timestamp and prior.event_type == item.event_type
@@ -174,7 +214,10 @@ async def sync_batch(
         if grant:
             grant.consumed_at = server_now
         rejection: str | None = None
-        session = await db.get(AttendanceSession, item.session_id)
+        # Signed submissions already loaded the scoped session with their grant.
+        # The engine still consumes it via a conditional UPDATE inside the savepoint.
+        if grant is None:
+            session = await db.get(AttendanceSession, item.session_id)
         if session is None or session.organization_id != ctx.organization_id or session.employee_id != employee.id:
             rejection = "invalid_attendance_session"
         else:
@@ -193,6 +236,7 @@ async def sync_batch(
                 elif server_now - item.device_timestamp > timedelta(minutes=rules["offline_window_minutes"]):
                     rejection = "stale_offline_event"
             else:
+                organization = await db.get(Organization, ctx.organization_id)
                 policy = await employee_policy(
                     db, employee=employee, office_id=session.office_id,
                     on_date=item.device_timestamp.astimezone(ZoneInfo(organization.timezone)).date(),
@@ -218,14 +262,14 @@ async def sync_batch(
 
         try:
             async with db.begin_nested():
-                result = await (check_in if item.event_type == "check_in" else check_out)(
-                    db, ctx, _as_evidence(item), pipeline,
-                    now=server_now, source="offline", sync_status="pending_review", grant=grant,
+                # The outer employee lock survives each savepoint. The scoped
+                # lookup above already ruled out both client and idempotency keys.
+                submit = _check_in_locked if item.event_type == "check_in" else _check_out_locked
+                result = await submit(
+                    db, ctx, _as_evidence(item), pipeline, employee=employee,
+                    server_now=server_now, source="offline", sync_status="pending_review", grant=grant,
                 )
-                if result.duplicate:
-                    status = "duplicate"
-                    reason = "duplicate_event"
-                elif result.attendance_status == "rejected":
+                if result.attendance_status == "rejected":
                     status = "rejected"
                     reason = ("outside_geofence_rejected" if "outside_geofence_rejected" in result.exceptions
                               else ", ".join(result.exceptions) or "verification_failed")
@@ -245,7 +289,7 @@ async def sync_batch(
                             result.record.check_in_status = "pending_review"
                         if result.event and result.event.event_type == "check_out":
                             result.record.check_out_status = "pending_review"
-                if result.event is not None and not result.duplicate:
+                if result.event is not None:
                     result.event.sync_status = status
                     result.event.rejection_reason = reason[:100] if reason else None
                     result.event.sync_batch_id = payload.batch_id
@@ -274,6 +318,9 @@ async def sync_batch(
     batch.processing_status = "completed" if rejected == 0 else (
         "partial" if rejected < len(results) else "failed"
     )
+    # The employee lock covers the batch lookup through commit. Persist the
+    # final response once, outside the individual item savepoints.
+    db.add(batch)
     await log_attendance_audit(
         db, organization_id=ctx.organization_id, action="attendance.sync_completed",
         decision="success" if batch.processing_status == "completed" else "review",

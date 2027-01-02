@@ -48,3 +48,9 @@ Kontrak sebelum implementasi · Tambah laporan jumlah dan waktu antrean absensi 
 [Hasil, cara mengulang dan batas penerimaan](../verification-21.md).
 
 Tambahan Q58 sebelum integrasi akhir · POST queue-report dapat menyertakan last_attempt_age_seconds dan error_category untuk percobaan terakhir di antara absensi yang masih menunggu. Kategori dibatasi ke timeout, storage, receipt dan other. Jangan kirim pesan kesalahan asli. Laporan lama tanpa dua bidang tetap diterima. Distribusikan API lebih dahulu. Waktu dihitung server dari usia yang dilaporkan, panel menandainya sebagai laporan perangkat.
+
+Gelombang 8 sebelum implementasi · GET incidents memakai pemeriksaan lingkup kantor yang sama dengan panel perangkat, termasuk kantor tanpa peringatan. pilot_available false ketika sumber melewati tenggat 30 detik untuk sinyal kritis atau lima menit untuk sumber lainnya. Pertahankan peringatan lokasi sah saat data parsial. Tidak ada perubahan akses, status HTTP atau perintah retry.
+
+Gelombang 11 · Kontrak sebelum perubahan. Tetap gunakan format kelompok insiden. Tambahkan satu kelompok Absensi lintas lokasi bila ambang teknis >5% dari minimal 20 transaksi terpenuhi pada organisasi dan belum tertangkap oleh kelompok kantor. Validasi seluruh lokasi sebelum menampilkan sinyal organisasi. Tanpa notifikasi keluar atau perubahan hak akses.
+
+[Prosedur ekspor dan bukti pengujian gelombang 11](../coding-wave11.md).

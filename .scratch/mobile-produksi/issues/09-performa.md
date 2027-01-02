@@ -48,3 +48,5 @@ Belum diverifikasi. Catat revisi, lingkungan, hasil aktual dibanding target, tau
 Kontrak sebelum perubahan · Pakai kanal Android proof_storage/freeBytes. Tampilkan tingkat ruang sebelum foto dan di Bukti Saya, estimasi byte JPEG yang belum dikonfirmasi dari metadata arsip pemilik. Cache pratinjau di RAM dapat dibersihkan tanpa akses berkas. Batalkan GPS saat pratinjau tidak aktif. Pertahankan rasio sisi saat kompresi adaptif, batas dan kualitas ADR 0025, tanpa mengubah bukti wajah asli. Tanpa endpoint baru.
 
 [Hasil tes dan cara mengukur perangkat](../verification-09.md).
+
+Gelombang 8 · [Alat profil perjalanan](../p1-wave8.md) memisahkan beban GPS aktif dari pengujian ringan delapan jam. Pengukuran fisik tetap terbuka.

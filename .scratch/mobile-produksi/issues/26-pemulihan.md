@@ -45,3 +45,5 @@ Ikuti [prosedur perubahan](../implementation-plan.md) bila skema atau kontrak be
 Kesepakatan pengujian — gunakan kontainer lokal terpisah sebagai bukti sementara. Pengujian lintas host tetap terbuka. Jangan mengalihkan database aktif. Ukur interval gangguan hingga API dan integritas lolos dengan jam monoton. Tidak ada perubahan skema atau kontrak API.
 
 31 Desember 2026 — simulasi lokal memenuhi kedua target. Ulangi per bulan dan sesudah perubahan besar sesuai [runbook](../../../docs/BACKUP_RESTORE_RUNBOOK.md).
+
+Gelombang 9 · Uji selisih akun, hasil transaksi dan hash foto pada salinan lokal dengan jumlah baris yang sama. Periksa pencabutan sesi lama serta tahan pembacaan bukti ketika replika pemulihan tertinggal. [Hasil dan batas](../recovery-wave9.md).

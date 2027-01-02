@@ -44,3 +44,7 @@ Ikuti [prosedur perubahan](../implementation-plan.md) bila skema atau kontrak be
 ## Comments
 
 Kontrak Q19 sebelum implementasi — Challenge menambah play_integrity_requested (default false), Signature menerima play_integrity_token opsional pada login, register dan activate. Klien lama tetap diterima. Server hanya mengamati hasil terikat tantangan tanpa mengubah izin, status kesalahan, skema basis data atau keputusan APK yang sudah ada. Tidak ada token observasi di arsip atau log.
+
+Gelombang 10 · [Pengujian isolasi sesi dan rotasi](../security-wave10.md). Logout menutup penerus token pada keluarga yang sama. Akses dan refresh sesi yang memerlukan MFA memeriksa peran dan waktu verifikasi. Pemeriksaan fisik tetap terbuka.
+
+[Gelombang 18](../db-wave18.md) · Kelayakan akun dan sesi terdaftar diperiksa bersama. Pemeriksaan ulang setelah penguncian tetap aktif.

@@ -1,6 +1,6 @@
 # Kesiapan produksi · 1 Januari 2027 WIB
 
-**Keputusan sementara — tahan rilis.** Empat jalur paralel mengerjakan enam gelombang. Hanya 71 memenuhi seluruh pemeriksaan lokal. Lulus lokal tidak memberi izin aktivasi. Data sintetis dan pengujian lokal tidak menggantikan validasi di staging atau keputusan pemilik.
+**Keputusan sementara — tahan rilis.** Empat jalur paralel mengerjakan tiga belas gelombang. Hanya 71 memenuhi seluruh pemeriksaan lokal. Lulus lokal tidak memberi izin aktivasi. Data sintetis dan pengujian lokal tidak menggantikan validasi di staging atau keputusan pemilik.
 
 | Jalur | Gelombang 1 | Gelombang 2 | Bukti |
 |---|---|---|---|
@@ -34,7 +34,31 @@ Konfigurasi sintetis dan latihan terisolasi lulus. Pemeriksaan produksi aktual d
 
 ## Gelombang 7 · Kinerja
 
-[105 dan 106](w7-105-106.md) memenuhi target uji campuran lokal 20 siklus. Kapasitas staging dua host belum dibuktikan.
+[105 dan 106](w7-105-106.md) memenuhi target uji campuran lokal 20 siklus. [1.000 permintaan serentak](w7-1000-http.md) gagal target p95. Kapasitas staging dua host belum dibuktikan.
+
+## Gelombang 8 · Kapasitas
+
+[Empat jalur optimasi](w8-capacity.md) · [Pool](w8-pool.md) · [Multiproses](w8-multi.md) · [SQL](w8-postgresql.md). Dua putaran dengan 1.000 permintaan berhasil tanpa galat HTTP. Target latensi belum tercapai.
+
+## Gelombang 9 · P95 satu detik
+
+[Pengujian 100–1.000 serentak](w9-capacity.md) · [SQL](w9-sql.md) · [Pool](w9-pool.md) · [PgBouncer](w9-pgbouncer.md). Rilis ditahan sampai target per rute terbukti pada kedua host.
+
+## Gelombang 10 · Antrean, CPU, PostgreSQL dan Redis
+
+[Hasil uji ulang](w10-capacity.md) · [API](w10-api.md) · [PostgreSQL](w10-sql.md) · [Redis](w10-redis.md). Profil compact memenuhi p95 per rute hingga 500 serentak di dua putaran lokal. Target 1.000 masih ditahan.
+
+## Gelombang 11 · Load balancer API lokal
+
+[Simulasi HTTPS](w11-capacity.md) · [SQL](w11-sql.md) · [Agregasi dashboard](w11-dashboard.md) · [Redis](w11-redis.md). P95 satu detik pada 1.000 permintaan serentak belum terbukti. Rilis tetap ditahan.
+
+## Gelombang 12 · PostgreSQL native dan HAProxy
+
+[Hasil lokal](w12-capacity.md) · [Preflight](w12-postgresql.md) · [TLS](w12-haproxy.md) · [Promosi](w12-failover.md). Target belum tercapai. Staging dua host belum diukur.
+
+## Gelombang 13
+
+[Profil dua host 32 vCPU, 128 GB, NVMe 1 TB](w13-capacity.md) siap untuk validasi kapasitas di staging. Keputusan rilis tetap ditahan.
 
 ## Urutan berikutnya
 

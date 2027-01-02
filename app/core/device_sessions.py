@@ -1,8 +1,9 @@
 from datetime import UTC, datetime, timedelta
+from functools import cache
 from uuid import UUID
 
 from fastapi import Request
-from sqlalchemy import func, select
+from sqlalchemy import bindparam, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
@@ -15,6 +16,7 @@ from app.models.entities import (
     PersonalBinding,
     RefreshToken,
     Role,
+    SecurityProfile,
     User,
     UserRole,
 )
@@ -38,8 +40,14 @@ def eligible_users():
     return select(User).where(~due, User.is_active.is_(True), User.deleted_at.is_(None), ~ineligible)
 
 
-def valid_web_grant(user: User):
-    return (UserRole.organization_id == user.organization_id) | (
+@cache
+def access_user_query():
+    """Share only the SQL structure. Eligibility and due exits are checked on every request."""
+    return eligible_users().where(User.id == bindparam("auth_user_id"))
+
+
+def valid_web_grant(organization_id):
+    return (UserRole.organization_id == organization_id) | (
         (Role.name == "super_admin") & UserRole.organization_id.is_(None)
     )
 
@@ -48,19 +56,73 @@ async def allows_multiple_browsers(db: AsyncSession, user: User) -> bool:
     return bool(await db.scalar(
         select(Role.id).join(UserRole, UserRole.role_id == Role.id).where(
             UserRole.user_id == user.id, Role.name.in_(MULTI_BROWSER_ROLES),
-            valid_web_grant(user),
+            valid_web_grant(user.organization_id),
         ).limit(1)
     ))
 
 
 def linked_employee(user: User):
+    return _linked_employee(user.id, user.organization_id)
+
+
+def _linked_employee(user_id, organization_id):
     return (
-        Employee.organization_id == user.organization_id,
-        Employee.user_id == user.id,
+        Employee.organization_id == organization_id,
+        Employee.user_id == user_id,
         Employee.deleted_at.is_(None),
         Employee.status == "active",
         Employee.employment_status != "terminated",
     )
+
+
+def _mobile_family(user_id, organization_id):
+    return (
+        select(RefreshToken.id)
+        .join(PersonalBinding, PersonalBinding.id == RefreshToken.binding_id)
+        .join(Employee, Employee.id == PersonalBinding.employee_id)
+        .where(
+            RefreshToken.user_id == user_id,
+            RefreshToken.audience == "mobile",
+            RefreshToken.family_id == bindparam("auth_family_id"),
+            RefreshToken.binding_id == bindparam("auth_binding_id"),
+            RefreshToken.revoked_at.is_(None),
+            RefreshToken.expires_at > bindparam("auth_checked_at"),
+            PersonalBinding.organization_id == organization_id,
+            PersonalBinding.user_id == user_id,
+            PersonalBinding.state == "active",
+            *_linked_employee(user_id, organization_id),
+        )
+    )
+
+
+@cache
+def _mobile_access_query():
+    # Keep the first check in one snapshot. Sensitive writes still take the
+    # user lock and issue a fresh family check after acquiring it.
+    family = _mobile_family(User.id, User.organization_id).correlate(User)
+    return access_user_query().where(User.binding_migrated_at.is_not(None), family.exists())
+
+
+@cache
+def _mobile_recheck_query():
+    return _mobile_family(bindparam("auth_user_id"), bindparam("auth_org_id"))
+
+
+def _mobile_params(user_id: UUID, family_id: UUID, binding_id: UUID):
+    return {
+        "auth_user_id": user_id,
+        "auth_family_id": family_id,
+        "auth_binding_id": binding_id,
+        "auth_checked_at": datetime.now(UTC),
+    }
+
+
+async def mobile_access_user(
+    db: AsyncSession, user_id: UUID, family_id: UUID | None, binding_id: UUID | None,
+) -> User | None:
+    if not family_id or not binding_id:
+        return None
+    return await db.scalar(_mobile_access_query(), _mobile_params(user_id, family_id, binding_id))
 
 
 async def migration_start(db: AsyncSession, user: User, *, enrolling: bool = False) -> datetime | None:
@@ -122,54 +184,75 @@ async def valid_session(db: AsyncSession, user: User, audience: str | None,
     if audience is None:
         return (user.binding_migrated_at is None and family_id is None and binding_id is None
                 and not await requires_web_mfa(db, user))
-    if (audience == "mobile" and user.binding_migrated_at is None) or not family_id or audience not in {"web", "mobile"}:
+    if not family_id or audience not in {"web", "mobile"}:
         return False
+    if audience == "mobile":
+        if user.binding_migrated_at is None or not binding_id:
+            return False
+        params = _mobile_params(user.id, family_id, binding_id)
+        params["auth_org_id"] = user.organization_id
+        return await db.scalar(_mobile_recheck_query(), params) is not None
     query = select(RefreshToken.id).where(
         RefreshToken.user_id == user.id, RefreshToken.family_id == family_id,
         RefreshToken.audience == audience, RefreshToken.binding_id == binding_id,
         RefreshToken.revoked_at.is_(None), RefreshToken.expires_at > datetime.now(UTC),
     )
-    if audience == "web":
-        roles = await web_roles(db, user)
-        enabled = get_settings().web_mfa_enabled
-        if enabled and not roles:
-            return False
-        if enabled or await requires_web_mfa(db, user) or (
-            user.binding_migrated_at is None and not roles.intersection(MULTI_BROWSER_ROLES)
-        ):
-            methods = ("webauthn",) if "super_admin" in roles else ("webauthn", "totp")
-            query = query.where(RefreshToken.mfa_method.in_(methods), RefreshToken.browser_id.is_not(None))
-        monitor = await db.scalar(query.with_only_columns(RefreshToken.monitor_only).where(
-            web_activity_valid(datetime.now(UTC))
-        ))
-        if monitor is None:
-            return False
-        if request is not None:
-            request.state.monitor_only = monitor
-        return True
-    if audience == "mobile":
-        query = query.join(PersonalBinding, PersonalBinding.id == RefreshToken.binding_id).join(
-            Employee, Employee.id == PersonalBinding.employee_id
-        ).where(PersonalBinding.organization_id == user.organization_id,
-                PersonalBinding.user_id == user.id, PersonalBinding.state == "active",
-                *linked_employee(user))
-    return await db.scalar(query) is not None
+    roles = await web_roles(db, user)
+    enabled = get_settings().web_mfa_enabled
+    protected = enabled or await requires_web_mfa(db, user)
+    if protected and not roles:
+        return False
+    now = datetime.now(UTC)
+    if protected or (
+        user.binding_migrated_at is None and not roles.intersection(MULTI_BROWSER_ROLES)
+    ):
+        methods = ("webauthn",) if "super_admin" in roles else ("webauthn", "totp")
+        query = query.where(
+            RefreshToken.mfa_method.in_(methods),
+            RefreshToken.browser_id.is_not(None),
+            # Monitor mode explicitly clears step-up until a fresh proof
+            # brings the session back to normal administration.
+            (RefreshToken.mfa_at <= now)
+            | (RefreshToken.monitor_only & RefreshToken.mfa_at.is_(None)),
+        )
+    monitor = await db.scalar(query.with_only_columns(RefreshToken.monitor_only).where(
+        web_activity_valid(now)
+    ))
+    if monitor is None:
+        return False
+    if request is not None:
+        request.state.monitor_only = monitor
+    return True
 
 
 WEB_ROLES = (*MULTI_BROWSER_ROLES, "supervisor", "auditor", "korlap", "client_viewer")
 
 
+@cache
+def _web_roles_query():
+    return select(Role.name).join(UserRole, UserRole.role_id == Role.id).where(
+        UserRole.user_id == bindparam("auth_user_id"), Role.name.in_(WEB_ROLES),
+        valid_web_grant(bindparam("auth_org_id")),
+    )
+
+
+@cache
+def _registration_query():
+    return select(SecurityProfile.registered_at).where(
+        SecurityProfile.organization_id == bindparam("auth_org_id"),
+        SecurityProfile.user_id == bindparam("auth_user_id"),
+    )
+
+
+def _identity(user: User):
+    return {"auth_user_id": user.id, "auth_org_id": user.organization_id}
+
+
 async def web_roles(db, user):
-    return set(await db.scalars(select(Role.name).join(UserRole, UserRole.role_id == Role.id).where(
-        UserRole.user_id == user.id, Role.name.in_(WEB_ROLES),
-        valid_web_grant(user),
-    )))
+    return set(await db.scalars(_web_roles_query(), _identity(user)))
 
 
 async def requires_web_mfa(db, user):
-    from app.models.entities import SecurityProfile
     if get_settings().web_mfa_enabled and await web_roles(db, user):
         return True
-    return bool(await db.scalar(select(SecurityProfile.registered_at).where(
-        SecurityProfile.organization_id == user.organization_id, SecurityProfile.user_id == user.id,
-    )))
+    return bool(await db.scalar(_registration_query(), _identity(user)))

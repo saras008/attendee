@@ -1,0 +1,33 @@
+{
+  "environment": "local_synthetic",
+  "shared_host": true,
+  "production_equivalent": false,
+  "result": "hold",
+  "sync_target_ms": 60000,
+  "observations": {
+    "registered": 1000,
+    "burst_pool": null,
+    "retry_schedule": "inline",
+    "preparation_s": 289.934,
+    "fixture_access_minutes": 1440,
+    "people": 300,
+    "success_ratio": 1.0,
+    "not_started": 0,
+    "drain_with_retries_s": 74.826,
+    "process_cpu_s": 23.53,
+    "process_peak_rss_mib": 295.55,
+    "isolated_face_threads": true,
+    "unique_received": 300,
+    "retries": 300,
+    "concurrency": 8,
+    "queue_p95_ms": 70699.5,
+    "api_p95_ms": 2231.9,
+    "sync_p95_ms": 72265.6,
+    "accepted_p95_ms": 72265.6,
+    "sync_max_ms": 74647.9,
+    "inference_jobs": 600,
+    "inference_peak_outstanding": 2,
+    "inference_limit": 4,
+    "inference_p95_ms": 3.8
+  }
+}

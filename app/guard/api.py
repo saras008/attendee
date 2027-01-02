@@ -89,11 +89,11 @@ async def _route_checkpoint_response(db: AsyncSession, row) -> PatrolRouteCheckp
             post_id=checkpoint.post_id,
             name=getattr(row, "name", checkpoint.name),
             code=getattr(row, "code", checkpoint.code),
-            verification_method=checkpoint.verification_method, indoor_reference=checkpoint.indoor_reference,
-            field_draft=checkpoint.field_draft, requires_scan_photo=checkpoint.requires_scan_photo,
-            latitude=checkpoint.latitude,
-            longitude=checkpoint.longitude,
-            geofence_radius_meters=checkpoint.geofence_radius_meters,
+            verification_method=getattr(row, "rules", {}).get("verification_method", checkpoint.verification_method), indoor_reference=getattr(row, "rules", {}).get("indoor_reference", checkpoint.indoor_reference),
+            field_draft=checkpoint.field_draft, requires_scan_photo=getattr(row, "rules", {}).get("requires_scan_photo", checkpoint.requires_scan_photo),
+            latitude=getattr(row, "rules", {}).get("latitude", checkpoint.latitude),
+            longitude=getattr(row, "rules", {}).get("longitude", checkpoint.longitude),
+            geofence_radius_meters=getattr(row, "rules", {}).get("geofence_radius_meters", checkpoint.geofence_radius_meters),
             status=checkpoint.status,
             created_at=checkpoint.created_at,
         ),
@@ -214,7 +214,7 @@ async def _visitor_list_response(db: AsyncSession, ctx: TenantContext, rows):
     can_record = await service.visitor_can_record(db, ctx)
     return [
         VisitorLogResponse.model_validate(row).model_copy(
-            update={"phone": row.phone if can_record else None},
+            update={"phone": row.phone if can_record else None, "vehicle": row.vehicle if can_record else None, "badge": row.badge if can_record else None},
         )
         for row in rows
     ]

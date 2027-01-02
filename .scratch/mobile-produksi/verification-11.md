@@ -23,3 +23,7 @@ dart analyze lib/main.dart lib/core/error/crash_diagnostics.dart test/core/error
 2. Setelah disetujui, isolasi proyek dan SDK di build staging. Kunci versi dependensi dan pastikan tidak ada inisialisasi SDK di produksi. Pasang callback FirebaseCrashlytics.instance.recordError melalui startEmployeeApp. Verifikasi penonaktifan saat aplikasi baru, diperbarui, dimulai ulang dan luring. Periksa paket, versi, nomor build dan artefak simbol per build.
 3. Uji sesi sintetis normal, exception Flutter tertangani, error platform tak tertangani dan crash native terpisah. Periksa laporan aktual per versi, modul, isi stack, data otomatis, simbol, klasifikasi fatal dan hitungan sesi. Pastikan tidak ada duplikasi. Bandingkan sesi tanpa crash dengan seluruh sesi terukur serta laporkan cakupan sesuai [32](verification-32.md). Sampel lokal ini tidak masuk indikator pilot.
 4. Jika ada data terlarang, tahan rilis, hentikan pengiriman di SDK termasuk laporan tertunda, periksa ulang setelah restart, kembalikan build tanpa SDK dan minta pemilik privasi menindaklanjuti penghapusan. Jangan lampirkan muatan mentah ke tiket.
+
+## Gelombang 12
+
+[Adapter staging dan verifikasi simbol ELF](crash-wave12.md) memperbarui prosedur di atas. Gunakan parameter reporter dengan adapter StagingReporter pada startEmployeeApp. Callback recordError tidak lagi diterima langsung di startup. Tinjauan privasi, SDK dan pengujian vendor masih terbuka.

@@ -4,23 +4,26 @@ import asyncio
 import base64
 import hashlib
 import json
-import math
 import os
 import resource
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
+from pathlib import Path
 from time import monotonic, process_time
 from uuid import UUID, uuid4
 
 import pytest
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec
+from sqlalchemy import event as sql_event
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.biometrics.workers.inference import get_inference_executor
+from app.core import database
 from app.core.config import get_settings
+from app.core.pool_limits import api_limits
 from app.models.entities import (
     AttendanceEvent,
     AttendanceEvidenceArtifact,
@@ -31,7 +34,7 @@ from app.models.entities import (
     User,
     UserRole,
 )
-from scripts.scale_mobile import schedule
+from scripts.scale_mobile import p95_seconds, schedule
 from tests.biometric_fixtures import frames_for
 from tests.conftest import ADMIN_PASSWORD, EMPLOYEE_FIXTURE_EMAIL, _enroll_active_template, engine
 from tests.test_device_proofs import LOGIN, installation, sign
@@ -183,13 +186,68 @@ async def reconcile(expected, org, directory):
 
 
 def p95(values):
-    return round(sorted(values)[math.ceil(len(values) * 0.95) - 1] * 1000, 1)
+    return round(p95_seconds(values) * 1000, 1)
+
+
+@pytest.fixture
+def request_pool(client, monkeypatch):
+    pooled = os.getenv("CAPACITY_POOL") == "1"
+    pool = database.engine if pooled else engine
+    active = 0
+    if pooled:
+        # Keep setup/reconciliation on the separate NullPool fixture engine.
+        # Only the TestClient portal loop may use the API pool.
+        limits, _ = api_limits({}, cluster=True)
+        assert api_limits(os.environ, cluster=False)[0] == limits
+        assert pool.url == engine.url
+        assert pool.pool.size() == limits["pool_size"] == CONCURRENCY
+        assert database._limits == limits
+        compose = Path("docker-compose.cluster.yml").read_text()
+        for key in ("DB_POOL_SIZE", "DB_MAX_OVERFLOW", "DB_POOL_TIMEOUT_SECONDS"):
+            assert f"{key}: ${{{key}:-{os.environ[key]}}}" in compose
+        monkeypatch.setitem(client.app.dependency_overrides, database.get_db, database.get_db)
+    counters = {"connections": 0, "checkouts": 0, "peak": 0, "sql_calls": 0}
+
+    @sql_event.listens_for(pool.sync_engine, "connect")
+    def connected(*_):
+        counters["connections"] += 1
+
+    @sql_event.listens_for(pool.sync_engine, "checkout")
+    def checkout(*_):
+        nonlocal active
+        active += 1
+        counters["checkouts"] += 1
+        counters["peak"] = max(counters["peak"], active)
+
+    @sql_event.listens_for(pool.sync_engine, "checkin")
+    def checkin(*_):
+        nonlocal active
+        active -= 1
+
+    @sql_event.listens_for(pool.sync_engine, "before_cursor_execute")
+    def query(*_):
+        counters["sql_calls"] += 1
+
+    try:
+        yield counters
+        assert active == 0
+        if pooled:
+            assert pool.pool.checkedout() == 0
+            assert 0 < counters["peak"] <= limits["pool_size"]
+    finally:
+        for name, callback in (
+            ("connect", connected), ("checkout", checkout), ("checkin", checkin),
+            ("before_cursor_execute", query)
+        ):
+            sql_event.remove(pool.sync_engine, name, callback)
+        if pooled:
+            client.portal.call(pool.dispose)
 
 
 @pytest.mark.skipif(
     os.getenv("PILOT_CAPACITY") != "1", reason="Run scripts/test-isolated.sh --pilot-capacity"
 )
-def test_pilot_capacity(seed, client, enrolled_employee, tmp_path, monkeypatch):
+def test_pilot_capacity(seed, client, enrolled_employee, tmp_path, monkeypatch, request_pool):
     settings = get_settings()
     for flag in (
         "device_proofs_enabled",
@@ -226,6 +284,8 @@ def test_pilot_capacity(seed, client, enrolled_employee, tmp_path, monkeypatch):
 
     monkeypatch.setattr(executor, "run", monitor)
     print(f"Releasing {COUNT} signed events", flush=True)
+    request_pool.update(sql_calls=0, peak=0, checkouts=0, connections=0)
+    load_start = os.getloadavg()[0]
     cpu_start = process_time()
     released = monotonic()
 
@@ -273,6 +333,9 @@ def test_pilot_capacity(seed, client, enrolled_employee, tmp_path, monkeypatch):
         results = schedule(pool, backlog, send, first_pass=first_pass)
     drained = monotonic() - released
     cpu = process_time() - cpu_start
+    # Reconciliation uses the fixture engine. Freeze counts before it runs.
+    burst = request_pool.copy()
+    load_end = os.getloadavg()[0]
     rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
     expected = {row[0]: row[1] for row in results}
     asyncio.run(reconcile(expected, seed["org"].id, tmp_path))
@@ -281,6 +344,9 @@ def test_pilot_capacity(seed, client, enrolled_employee, tmp_path, monkeypatch):
         json.dumps(
             {
                 "registered": REGISTERED,
+                "burst_pool": burst if os.getenv("CAPACITY_POOL") == "1" else None,
+                "database_activity": burst,
+                "host_load_1m": [load_start, load_end],
                 "retry_schedule": "after_first_pass" if first_pass else "inline",
                 "preparation_s": round(released - preparing, 3),
                 "fixture_access_minutes": settings.access_token_expire_minutes,
@@ -309,4 +375,4 @@ def test_pilot_capacity(seed, client, enrolled_employee, tmp_path, monkeypatch):
         )
     )
     assert len(expected) == COUNT, "Saturation: queue exceeded ten minutes"
-    assert sorted(row[4] for row in results)[math.ceil(0.95 * COUNT) - 1] <= 60 and drained <= 600
+    assert p95_seconds(row[4] for row in results) <= 60 and drained <= 600

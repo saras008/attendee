@@ -248,7 +248,9 @@ export function PersonalViews({
                 ) : (
                   [
                     "Wajib",
-                    "Hadir",
+                    "Penugasan hadir",
+                    "Hari hadir",
+                    "Kerja (menit)",
                     "Terlambat",
                     "Pulang awal",
                     "Izin / sakit / cuti",
@@ -325,6 +327,8 @@ export function PersonalViews({
                         <>
                           <td>{p.expected ?? "—"}</td>
                           <td>{p.present}</td>
+                          <td>{p.worked_days ?? "—"}</td>
+                          <td>{p.work_minutes ?? "—"}</td>
                           <td>
                             {p.late}
                             {p.repeated ? " · Berulang" : ""}

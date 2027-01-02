@@ -1,5 +1,7 @@
 """Offline evidence review. No deployment, authority or collection from devices."""
 
+import hashlib
+import json
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Literal
 from uuid import UUID
@@ -43,6 +45,7 @@ class Permit(Record):
     candidate: Candidate
     owner: Annotated[str, Field(pattern=r"^[a-zA-Z0-9_-]{1,64}$")]
     max_participants: PositiveInt
+    approved_at: AwareDatetime | None = None
     approval_ref: Ref | None
     blockers: list[str]
 
@@ -84,7 +87,41 @@ def assess(batch, organization, build, issues, key):
     return report
 
 
+class _EvidenceHistory:
+    """Track reuse across windows, while allowing retries inside one window."""
+
+    def __init__(self):
+        self.transactions = set()
+        self.actions = set()
+        self.receipts = set()
+        self.record_scopes = {}
+
+    def duplicate(self, batch: Export) -> bool:
+        txs = {s.transaction for c in batch.cohorts for s in c.submissions}
+        keys = {(r.assignment, r.action) for c in batch.cohorts for r in c.receipts}
+        ids = {r.receipt for c in batch.cohorts for r in c.receipts}
+        # A night shift can legitimately reuse the check-in record on checkout.
+        # Reusing a record in another assignment or site is never legitimate.
+        mismatch = False
+        for group in batch.cohorts:
+            for receipt in group.receipts:
+                scope_key = (receipt.assignment, group.site)
+                if self.record_scopes.setdefault(receipt.server_record, scope_key) != scope_key:
+                    mismatch = True
+        duplicate = bool(
+            self.transactions & txs or self.actions & keys or self.receipts & ids or mismatch
+        )
+        self.transactions.update(txs)
+        self.actions.update(keys)
+        self.receipts.update(ids)
+        return duplicate
+
+
 def pilot(data: Pilot, organization: UUID):
+    return _pilot(data, organization, _EvidenceHistory())
+
+
+def _pilot(data: Pilot, organization: UUID, history: _EvidenceHistory):
     permit = data.permit
     issues = []
     sites = set(permit.sites)
@@ -92,6 +129,8 @@ def pilot(data: Pilot, organization: UUID):
         permit.decision != "approved"
         or not permit.scope_sha256
         or not permit.approval_ref
+        or permit.approved_at is None
+        or permit.approved_at > datetime.now(UTC)
         or permit.blockers
         or permit.organization != organization
         or not 1 <= len(sites) == len(permit.sites) <= 2
@@ -101,12 +140,12 @@ def pilot(data: Pilot, organization: UUID):
     reports = []
     observed = set()
     previous = None
-    transactions = set()
-    actions = set()
-    receipts = set()
     for n, day in enumerate(data.days, 1):
         key = f"day_{n}"
         batch = day.metrics
+        if batch.start < permit.approved_at:
+            issues.append(f"{key}:before_approval")
+            break
         scope = {c.site for c in batch.cohorts}
         if day.candidate != permit.candidate or not scope <= sites:
             issues.append(f"{key}:scope")
@@ -128,14 +167,8 @@ def pilot(data: Pilot, organization: UUID):
         report = assess(batch, organization, permit.build, issues, key)
         if report is None:
             break
-        txs = {s.transaction for c in batch.cohorts for s in c.submissions}
-        keys = {(r.assignment, r.action) for c in batch.cohorts for r in c.receipts}
-        ids = {r.receipt for c in batch.cohorts for r in c.receipts}
-        if transactions & txs or actions & keys or receipts & ids:
+        if history.duplicate(batch):
             issues.append(f"{key}:cross_day_duplicate")
-        transactions.update(txs)
-        actions.update(keys)
-        receipts.update(ids)
         reports.append(
             {
                 "day": n,
@@ -172,6 +205,7 @@ class Approval(Record):
     candidate: Release
     at: AwareDatetime
     approved: bool
+    scope_sha256: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")] | None = None
 
 
 class Capacity(Record):
@@ -213,7 +247,8 @@ class Expansion(Record):
 
 
 def expansion(data: Expansion, organization: UUID):
-    base = pilot(data.pilot, organization)
+    history = _EvidenceHistory()
+    base = _pilot(data.pilot, organization, history)
     issues = base["blockers"].copy()
     if issues:
         return {"decision": "hold", "blockers": issues}
@@ -237,18 +272,25 @@ def expansion(data: Expansion, organization: UUID):
             stage.metrics, organization, data.pilot.permit.build, issues, f"stage_{stage.percent}"
         )
         if report:
+            if history.duplicate(stage.metrics):
+                issues.append(f"stage_{stage.percent}:cross_stage_duplicate")
             reports.append({"percent": stage.percent, "audit": stage.audit, "metrics": report})
             current = report["overall"]["crash_free"]["percent"]
             if current is None or current < 100 * rate - 1e-10:
                 issues.append(f"stage_{stage.percent}:crash_increase")
             if current is not None:
                 rate = current / 100
+    material = data.model_dump(mode="json", exclude={"approvals"})
+    digest = hashlib.sha256(
+        json.dumps(material, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
+    ).hexdigest()
     votes = data.approvals
     if (
         votes.keys() != ROLES
         or len({v.evidence for v in votes.values()}) != 7
         or any(
             not v.approved
+            or v.scope_sha256 != digest
             or v.candidate != data.candidate
             or v.at > datetime.now(UTC)
             or v.at < previous
@@ -278,6 +320,7 @@ def expansion(data: Expansion, organization: UUID):
     ):
         issues.append("capacity_38")
     return {
+        "scope_sha256": None if set(issues) - {"approvals"} else digest,
         "decision": "hold" if issues else "review_only",
         "blockers": issues,
         "candidate": data.candidate,

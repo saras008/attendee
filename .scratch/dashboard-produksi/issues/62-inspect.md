@@ -1,6 +1,6 @@
 # 62 · Tutup siklus inspeksi
 
-Status: needs-triage
+Status: ready-for-agent
 
 Prioritas: P1 · Fase 6 · Lingkup modul terkait
 
@@ -22,10 +22,10 @@ Versi checklist mengikuti penugasan. Aktivitas Cleaning tidak mengubah absensi. 
 
 ## Verifikasi
 
-- [ ] Reproduksi kondisi awal menggunakan contoh sintetis. Jika sudah terpenuhi, lampirkan regresi tanpa mengulang implementasi.
-- [ ] Nilai tinggi dengan satu item kritis gagal tetap memicu pekerjaan ulang dan bukti lama tersimpan.
-- [ ] Uji paket dua anggota, pengiriman ulang luring dan hari berganti.
-- [ ] Penuhi [definisi selesai](../acceptance-criteria.md) dan perbarui [pelacak](../implementation-progress.md).
+- [x] Reproduksi kondisi awal menggunakan contoh sintetis. Jika sudah terpenuhi, lampirkan regresi tanpa mengulang implementasi.
+- [x] Nilai tinggi dengan satu item kritis gagal tetap memicu pekerjaan ulang dan bukti lama tersimpan.
+- [x] Uji paket dua anggota, pengiriman ulang luring dan hari berganti.
+- [x] Penuhi [definisi selesai](../acceptance-criteria.md) dan perbarui [pelacak](../implementation-progress.md).
 
 ## Risiko dan pemulihan
 
@@ -37,6 +37,6 @@ Jika hasil menyimpang dari syarat di atas, tahan aktivasi. Hentikan penerapan po
 
 ## Bukti penyelesaian
 
-Belum dilampirkan. Isi versi, lingkungan, langkah dan hasil aktual, tautan bukti tersamarkan, risiko tersisa dan peninjau.
+[Hasil lokal, keterbatasan dan pemulihan](../fase-6/cleaning-61-64.md)
 
 ## Comments

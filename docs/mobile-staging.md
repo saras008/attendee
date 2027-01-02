@@ -15,7 +15,7 @@ Firebase tidak aktif pada snapshot ini. Untuk tiket 11 dan 22, sediakan tiga pro
 Jalankan dari root repo pada Docker lokal. Hanya perintah init pertama yang membuat kredensial sintetis privat di luar repo. Jika berkas sudah ada, lewati init. Kredensial dibuat dengan izin 0600 di ${XDG_CONFIG_HOME:-$HOME/.config}/smart-attendance/staging.env. Jangan bagikan berkas itu. Jangan gunakan perintah config tanpa --quiet pada stack aktif.
 
 ```bash
-python3 scripts/check-mobile-staging.py
+.venv/bin/python scripts/check-mobile-staging.py --startup
 scripts/staging.sh init
 scripts/staging.sh check
 scripts/staging.sh up
@@ -24,7 +24,7 @@ scripts/staging.sh status
 curl -fsS http://127.0.0.1:18080/health/ready
 ```
 
-Periksa model Compose dengan nilai sintetis sebelum memulai. Verifikasi runtime memeriksa binding database dan cache, penyimpanan foto lokal, ketiadaan variabel layanan eksternal dan kesiapan API. Perintah up menjalankan migrasi dan bootstrap khusus database staging. Jaringan private bersifat internal. Hanya proxy yang memiliki jalur ingress, dengan port terikat pada loopback. Tumpukan ini tidak menyediakan dataset karyawan pilot. Gunakan akun uji yang dibuat di staging. Jangan membuat penanda fixture di database ini.
+Periksa model Compose dengan nilai sintetis sebelum memulai. Verifikasi runtime memeriksa binding database dan cache, penyimpanan foto lokal, ketiadaan variabel layanan eksternal dan kesiapan API. Perintah up menjalankan migrasi dan bootstrap khusus database staging. Jaringan private bersifat internal. Hanya proxy yang memiliki jalur ingress, dengan port terikat pada loopback. Akun awal untuk database baru adalah `admin@mobile-staging.example.org`. Alamat admin lama dengan akhiran `.test` ditolak skema login. Bootstrap tidak menulis ulang akun yang sudah ada. Gunakan prosedur pemulihan yang sah atau proyek sintetis terpisah tanpa menghapus data lama. Akun ini tidak menggantikan akun karyawan untuk login Android. Tumpukan ini tidak menyediakan dataset karyawan pilot. Gunakan akun uji yang dibuat di staging. Jangan membuat penanda fixture di database ini.
 
 ## HP uji
 

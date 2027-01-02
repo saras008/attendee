@@ -1,5 +1,25 @@
 # Progres dan bukti
 
+[Audit gelombang 18](audit-wave18.md) · [Sinkronisasi](sync-wave18.md) · [Database](db-wave18.md) · [Kapasitas](perf-wave18.md) · [Diagnostik QA](crash-wave18.md). Dua profil standar 1.000 akun gagal P95, dua profil pool lulus lokal. Coding 36/38, tes langsung 34/38, persetujuan 0/12. Rilis ditahan.
+
+Gelombang 17 · [Kualifikasi 1.000 akun](perf-wave17.md) · [Perbaikan 34 temuan lint](lint-wave17.md) · [Regresi backend dan mobile](regression-wave17.md) · [Paket deployment dan UAT mandiri](handoff-wave17.md).
+
+Batas P95 60 detik terlampaui dengan hasil 72,3848 detik. Uji HTTP tingkat berikut dan perluasan ditahan. Klasifikasi tiket tetap mengacu pada audit 15. Hasil simulasi dan formulir kosong tidak dihitung sebagai persetujuan.
+
+Gelombang 16 · [Kontrol HTTP 50 akun](perf-wave16.md) · [Crashlytics QA](crash-wave16.md) · [Pemulihan antrean](fault-wave16.md) · [Deployment dan 2FA](deploy-wave16.md).
+
+Audit terarah tanggal 2 Januari 2027 WIB. Klasifikasi gelombang 15 dipertahankan. Tiket 11 masih memerlukan integrasi native yang disetujui. Tiket 38 masih memerlukan kualifikasi beban besar. Rilis tetap ditahan. Sidik berkas gelombang 15 merujuk keadaan lama sebelum perubahan ini.
+
+[Audit gelombang 15](audit-wave15.md) · Coding 36/38 (94,7%), tes langsung kumulatif 34/38 (89,5%), syarat produksi disahkan 0/12. Coding parsial pada 11 dan 38. Otomasi pendukung pada 04, 34, 35 dan 38. [Hasil lokal dan batas](regression-wave15.md).
+
+[Audit gelombang 14](audit-wave14.md) · 39 tiket ditinjau. Coding 35/38 (92,1%), tes langsung 31/38 (81,6%), syarat produksi disahkan 0/12. Tiket 28 hanya inventaris. [Eksekusi dan batas](regression-wave14.md).
+
+[Audit gelombang 13](audit-wave13.md) · 65/78 poin teknis (83,3%). [Paket UAT mandiri](uat-wave13.md). Persetujuan pilot dan perluasan masih tertahan.
+
+[Audit gelombang 12](audit-wave12.md) · 65/78 poin teknis (83,3%). [Regresi](regression-wave12.md). Belum ada izin pilot atau perluasan.
+
+[Audit gelombang 11](audit-wave11.md) · 65/78 poin teknis (83,3%). [Pemisahan pekerjaan dan bukti](coding-wave11.md). Belum ada izin pilot atau perluasan.
+
 Paket keputusan Q1–81 sudah disusun. [Audit statis 28](baseline.md) selesai. Tiket 25 lolos verifikasi lokal. [Tiket 08](verification-08.md) lulus pengujian otomatis dan menunggu verifikasi perangkat. Uji perangkat fisik, persetujuan dan rilis masih menunggu. Lihat [inventaris teknis](baseline-inventory.md). Periksa [peta dependensi](dependency-map.md) sebelum memilih pekerjaan selanjutnya.
 
 Status triage tersimpan di setiap tiket. Tabel ini melacak pelaksanaan secara terpisah. Gunakan Belum dimulai, Berjalan, Tertahan atau Terverifikasi.
@@ -17,7 +37,7 @@ Status triage tersimpan di setiap tiket. Tabel ini melacak pelaksanaan secara te
 | [09 Uji GPS, baterai, foto dan ruang penyimpanan](issues/09-performa.md) | P1 | Berjalan | [Bukti 09](verification-09.md) · Profil RAM, baterai, jaringan dan foto pada perangkat |
 | [10 Kendalikan versi dan peluncuran bertahap](issues/10-pembaruan.md) | P1 | Berjalan | [Bukti 10](verification-10.md) · Atestasi staging, pembaruan dan pemulihan perangkat |
 | [11 Periksa privasi dan integrasikan Crashlytics](issues/11-diagnostik.md) | P0 | Berjalan | [Bukti 11](verification-11.md) · Tinjauan privasi, SDK dan crash staging |
-| [12 Pantau kesehatan aplikasi per organisasi](issues/12-monitoring.md) | P1 | Berjalan | [Bukti 12](verification-12.md) · Pencocokan sumber staging, Crashlytics dan antrean lokal |
+| [12 Pantau kesehatan aplikasi per organisasi](issues/12-monitoring.md) | P1 | Berjalan | [Bukti 12](verification-12.md) · [Panel agregat teruji](p1-wave8.md), verifikasi sumber nyata terbuka |
 | [13 Sediakan pelaporan masalah oleh petugas](issues/13-bantuan.md) | P1 | Berjalan | [33 tes Flutter, 6 tes API dan build staging](verification-13.md). Penutupan menunggu tiket 23. |
 | [14 Sederhanakan absensi, bukti dan kalender](issues/14-absensi-pribadi.md) | P1 | Berjalan | [Bukti 14](verification-14.md) · Bukti dua shift, sinkronisasi dan koreksi pada staging |
 | [15 Sesuaikan aktivitas dengan penugasan](issues/15-aktivitas.md) | P1 | Berjalan | [Bukti 15](verification-15.md) · Pergantian lingkup dan UAT peran |
@@ -43,7 +63,7 @@ Status triage tersimpan di setiap tiket. Tabel ini melacak pelaksanaan secara te
 | [35 Putuskan perluasan produksi bertahap](issues/35-perluasan.md) | P1 | Tertahan | [Bukti 35](verification-35.md) · Menunggu hasil 04 dan kapasitas 38 |
 | [36 Verifikasi tugas inti lima peran](issues/36-peran.md) | P0 | Berjalan | [Bukti 36](verification-36.md) · UAT lima peran pada staging |
 | [37 Latih rilis dan rollback lintas versi](issues/37-rollback.md) | P0 | Berjalan | [Bukti 37](verification-37.md) · Build didukung dan API rollback aman |
-| [38 Ukur kapasitas perluasan dan isolasi worker](issues/38-skala.md) | P1 | Tertahan | [Bukti 38](verification-38.md) · P95 standar terbaru 127,39 detik melampaui 60 detik pada 1.000 akun dan 300 transaksi |
+| [38 Ukur kapasitas perluasan dan isolasi worker](issues/38-skala.md) | P1 | Tertahan | [Bukti 38](verification-38.md) · P95 standar 76,16–77,38 detik, pool API 16,79–18,25 detik pada 1.000 akun dan 300 transaksi |
 | [39 Sempurnakan tema dan evaluasi iOS](issues/39-penyempurnaan.md) | P2 | Berjalan | [Bukti 39](verification-39.md) · Tema adaptif diuji otomatis, UAT malam dan keputusan iOS terbuka |
 
 ## Catatan awal sebelum audit 28
@@ -150,3 +170,29 @@ Pada 31 Desember 2026, `flutter test --no-pub --concurrency=2 --reporter expande
 - [Regresi](regression-wave7.md) · 304 tes web, 65 tes Python tanpa DB dan 293 tes Flutter lulus. Tujuh tes alat Android termasuk dalam 65 tes tersebut.
 - [Paket Android](android-wave7.md) dan [27 skenario fisik](android-wave7-field.csv) · APK/AAB sintetis hanya untuk verifikasi kemasan. Kandidat resmi, pengujian perangkat dan keputusan manusia masih terbuka. Tahan pilot dan distribusi.
 - Backend awal 724 lulus, 4 gagal, 3 dilewati. Empat kegagalan lulus pada uji ulang terarah 9/9. Redis dan WebAuthn lulus terpisah. [Beban 50 akun](verification-24.md) gagal lalu lulus saat diulang di host bersama. Seluruh suite belum diulang pada revisi akhir.
+
+## Gelombang kedelapan · 1 Januari 2027 WIB
+
+[Audit 39 tiket](audit-wave8.md) · 64/78 poin implementasi (82,1%). Tiket 12 dan 39 masing-masing bertambah satu poin. Status formal tetap 2 terverifikasi, 33 berjalan, 4 tertahan. Sebanyak 0/12 kelompok persyaratan produksi telah disahkan.
+
+- [P0](p0-wave8.md) · penghubung sintetis jurnal, diagnostik serta penanganan masuk dan pulang lintas tanggal.
+- [P1 dan P2](p1-wave8.md) · tema, kamera, GPS, panel kesehatan dan pemeriksaan transaksi lintas tahap.
+- [Regresi staging](integration-wave8.md) · 301 Flutter, 310 web, 75 tanpa DB, 20 keamanan dan 28 integrasi lulus. Cakupan bertumpang tindih. Bootstrap baru menolak kredensial yang tidak bisa diterima saat login. Akun yang sudah ada tidak diubah.
+- [Sinkronisasi](verification-38.md) · 36 tes terarah lulus. P95 pool 27,31 detik, standar 72,27 detik. Tahan kenaikan tingkat dan rilis.
+
+## Gelombang kesembilan · 1 Januari 2027 WIB
+
+[Audit 39 tiket](audit-wave9.md) · 64/78 poin implementasi (82,1%), 0/12 kelompok produksi disahkan. Dua tiket terverifikasi, 33 berjalan dan 4 tertahan. Penguatan bukti lokal tidak memenuhi persyaratan lapangan yang masih terbuka.
+
+- [Kapasitas](verification-38.md) · Pool API 24,52 detik, standar 85,94 detik. Tahan perluasan dan rilis.
+- [Keamanan](security-wave9.md) · Diagnostik dan evaluasi biometrik per kelompok diuji tanpa mengaktifkan pengumpulan produksi.
+- [Pemulihan](recovery-wave9.md) · Salinan lokal kedua dan rollback API lulus, pengujian lintas host masih terbuka.
+- [Kesiapan rilis](release-wave9.md) · 306 tes Flutter, 13 tes API peran dan 83 tes unit lulus. Paket simulasi tidak menjadi bukti UAT. Kandidat resmi tetap diperlukan.
+
+## Gelombang kesepuluh · 1 Januari 2027 WIB
+
+[Audit](audit-wave10.md) · 64/78 poin (82,1%). Belum ada tambahan syarat lapangan yang disahkan. Tahan pilot dan distribusi.
+- [Performa](verification-38.md) · Dua urutan pengujian, empat pengukuran. Profil standar tetap gagal. Regresi sinkronisasi 49/49 lulus.
+- [Sesi](security-wave10.md) · 32/32 tes lulus setelah koreksi mode monitor. Logout setelah rotasi, validitas MFA dan isolasi organisasi diperiksa.
+- [Pemulihan layanan](resilience-wave10.md) · 11 tes gangguan serta 24 tes penyimpanan lulus, tanpa penghentian layanan aktif.
+- [Kontrak dan paket simulasi](features-wave10.md) · 16 modul, 90 deklarasi dan 141 pasangan metode serta rute. 307 tes Flutter, 11 tes kontrak dan kit, serta 86 tes tanpa DB lulus. Cakupan saling tumpang tindih. Gunakan hasil terbaru untuk memeriksa kemasan, bukan sebagai persetujuan UAT.

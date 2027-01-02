@@ -69,6 +69,10 @@ async def client_scope(db, ctx, *, settlement=False):
 
 
 async def main_users(db, org_id, client_id, office_id):
+    from app.core.release_features import portal_company_enabled
+
+    if not portal_company_enabled(UUID(str(client_id))):
+        return set()
     from app.models.entities import Organization
     org = await db.get(Organization, org_id)
     day = str(utcnow().astimezone(ZoneInfo(org.timezone)).date())

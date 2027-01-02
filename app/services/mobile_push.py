@@ -47,12 +47,15 @@ def token_digest(token):
     return hashlib.sha256(token.encode()).hexdigest()
 
 
-async def deliver(client, project, bearer, token, event_id):
+async def deliver(client, project, bearer, token, event_id, *, operations=False):
     message = {
         "token": token,
         "notification": {
             "title": "Pemberitahuan",
-            "body": "Buka aplikasi untuk melihat pembaruan.",
+            "body": (
+                "Buka dashboard untuk meninjau pembaruan operasional."
+                if operations else "Buka aplikasi untuk melihat pembaruan."
+            ),
         },
         "data": {"event_id": str(event_id)},
         "android": {

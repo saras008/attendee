@@ -22,9 +22,9 @@ Ikuti ADR 0023 dan docs/driver-rollout.md. Satu klien aktif, tanpa pool cadangan
 
 ## Verifikasi
 
-- [ ] Reproduksi kondisi awal menggunakan contoh sintetis. Jika sudah terpenuhi, lampirkan regresi tanpa mengulang implementasi.
-- [ ] Organisasi kontrol tidak berubah dan pengalihan ditahan jika ada transaksi lama atau pemeriksaan gagal.
-- [ ] Uji organisasi kontrol dan transaksi lama yang belum selesai.
+- [x] Reproduksi kondisi awal menggunakan contoh sintetis. Jika sudah terpenuhi, lampirkan regresi tanpa mengulang implementasi.
+- [x] Organisasi kontrol tidak berubah dan pengalihan ditahan jika ada transaksi lama atau pemeriksaan gagal.
+- [x] Uji organisasi kontrol dan transaksi lama yang belum selesai.
 - [ ] Penuhi [definisi selesai](../acceptance-criteria.md) dan perbarui [pelacak](../implementation-progress.md).
 
 ## Risiko dan pemulihan
@@ -37,10 +37,14 @@ Jika hasil menyimpang dari syarat di atas, tahan aktivasi. Hentikan perluasan. J
 
 ## Bukti penyelesaian
 
-Belum dilampirkan. Isi versi, lingkungan, langkah dan hasil aktual, tautan bukti tersamarkan, risiko tersisa dan peninjau.
+[Bukti sintetis, batas dan pemulihan](../fase-6/driver-pengaduan.md)
 
 ## Comments
 
 2026-12-31 · [Audit 01](../audit-01/pengujian.md) · Periksa simulasi step-up pada ekspor PDF dan ulangi dengan klien terpetakan.
 
 2026-12-31 · [Uji ulang 01](../audit-01/verifikasi.md) · Verifikasi ekspor berhasil dan ditolak sudah diuji. Klien khusus Driver masih menerima 403 di overview laporan umum. Periksa navigasi ke portal Driver.
+
+[Verifikasi Fase 7](../fase-7/verifikasi-74.md) · Regresi P0 parsial, menunggu 66 dan penerimaan lintas modul.
+
+[Evaluasi terbaru](../fase-7/evaluasi-6-7.md) · P0 lokal parsial, menunggu 66 dan penerimaan lapangan.

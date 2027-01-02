@@ -40,8 +40,20 @@ Gunakan [protokol UAT](uat-33.md) untuk mencatat percobaan pada satu kandidat. U
 
 ## Gelombang keenam
 
-- [ ] 39 · Ubah tema sistem saat aplikasi terbuka di jadwal, absensi, aktivitas dan profil. Periksa teks 200%, kontras tinggi dan warna organisasi saat shift malam. Cek transisi ke beranda layanan dan kamera yang tetap terang.
+- [ ] 39 · Ubah tema sistem saat aplikasi terbuka di jadwal, absensi, aktivitas dan profil. Periksa teks 200%, kontras tinggi dan warna organisasi saat shift malam. Setelah perubahan gelombang 8, periksa agar beranda layanan dan kamera mengikuti tema tanpa kilatan atau teks hilang.
 - [ ] Catat build, model, versi sistem, hasil dan kendala tanpa data pribadi. Lampirkan hasil UAT pada build yang sama untuk [34](verification-34.md). Mulai observasi lapangan [04](verification-04.md) hanya setelah izin pilot disetujui.
+
+## Gelombang kedelapan
+
+- [ ] Periksa lima beranda dengan warna organisasi, ukuran teks 200% dan mode malam. Ulangi pergantian tema ketika kamera terbuka tanpa mengirim foto nyata.
+- [ ] Ukur satu perjalanan GPS sintetis terkontrol dengan durasi dan kondisi pembanding yang sama. Pastikan indikator tampak selama perjalanan, pelacakan berhenti setelah selesai dan profil delapan jam terpisah. Lihat [panduan pengukuran](p1-wave8.md).
+- [ ] Bandingkan satu kasus masuk dan pulang lintas tengah malam pada penugasan sama dengan dua transaksi berbeda. Cocokkan ID pada perangkat dan server tanpa menyalin bukti pribadi ke laporan.
+
+## Pemulihan dan diagnostik
+
+- [ ] T06 · Pada staging dengan akun sintetis, putuskan jaringan setelah server menerima transaksi. Buka ulang aplikasi dan pulihkan koneksi. Verifikasi satu catatan di server dan bukti lokal tetap ada sampai tanda terima yang sesuai. Bila gagal, jangan bersihkan data aplikasi. Catat waktu dan kode bukti.
+- [ ] 32 · Hanya pada target instrumentasi staging yang disetujui dan telah dijadwalkan. Uji reboot, mode hemat baterai dan koneksi kembali. Cocokkan tanda terima jurnal di panel, bukan hanya status pekerjaan Android. Catat jendela yang terlewat. Pulihkan pengaturan perangkat setelah uji.
+- [ ] 11 · Jangan mengaktifkan Crashlytics tanpa persetujuan privasi dan target QA khusus. Bila belum tersedia, tandai tertahan. Jangan mengirim log, pengenal perangkat atau data karyawan lewat lembar ini.
 
 ## Matriks lapangan
 

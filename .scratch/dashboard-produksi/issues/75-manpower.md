@@ -1,6 +1,6 @@
 # 75 · Ukur hasil Manpower terverifikasi
 
-Status: needs-triage
+Status: ready-for-agent
 
 Prioritas: P1 · Fase 6 · Lingkup modul terkait
 
@@ -23,8 +23,8 @@ Bandingkan hanya unit dan kondisi kerja sepadan. Batasi perubahan pada alur ini 
 ## Verifikasi
 
 - [ ] Reproduksi kondisi awal menggunakan contoh sintetis. Jika sudah terpenuhi, lampirkan regresi tanpa mengulang implementasi.
-- [ ] 950 dilaporkan dengan 10 ditolak dari target 1000 menghasilkan 94 persen setelah sisanya diterima.
-- [ ] Uji target nol, hasil ditolak dan koreksi tim.
+- [x] 950 dilaporkan dengan 10 ditolak dari target 1000 menghasilkan 94 persen setelah sisanya diterima.
+- [x] Uji target nol, hasil ditolak dan koreksi tim.
 - [ ] Penuhi [definisi selesai](../acceptance-criteria.md) dan perbarui [pelacak](../implementation-progress.md).
 
 ## Risiko dan pemulihan
@@ -37,6 +37,6 @@ Jika hasil menyimpang dari syarat di atas, tahan aktivasi. Sembunyikan indikator
 
 ## Bukti penyelesaian
 
-Belum dilampirkan. Isi versi, lingkungan, langkah dan hasil aktual, tautan bukti tersamarkan, risiko tersisa dan peninjau.
+[Bukti lokal dan pemulihan](../fase-6/layanan-kinerja.md)
 
 ## Comments

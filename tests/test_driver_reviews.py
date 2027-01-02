@@ -154,5 +154,49 @@ def test_placement_precedes_direct_manager(client, seed, fleet):
             grant.office_id = UUID(worker["office_id"])
             await db.commit()
     asyncio.run(setup())
+    assert client.get(MON, headers=assigned).json()["drivers"] == []
+    assert client.get(MON, headers=boss).json()["drivers"][0]["id"] == worker["employee_id"]
+
+    async def assign_service():
+        from app.models.entities import Employee
+
+        async with AsyncSession(engine) as db:
+            supervisor = await db.scalar(select(Employee).where(Employee.email == "assigned@example.com"))
+            supervisor.service_line = "driver"
+            await db.commit()
+
+    asyncio.run(assign_service())
     assert not client.get(MON, headers=boss).json()["drivers"]
     assert client.get(MON, headers=assigned).json()["drivers"][0]["id"] == worker["employee_id"]
+
+
+def test_driver_correction_respects_payroll_revision(client, seed, fleet):
+    from app.models.period_closing import ReportPeriod
+
+    worker, _, ids, proof, record = fleet
+    headers = worker["headers"]
+    started = client.post(
+        TRIPS, headers=headers, json={**proof, "route": ROUTE, "vehicle_id": ids[0], "km": 100}
+    )
+    path = TRIPS + "/" + started.json()["id"]
+    assert client.post(
+        path + "/finish", headers=headers, json={**proof, "action": "complete", "km": 190}
+    ).status_code == 200
+
+    async def lock():
+        async with AsyncSession(engine) as db:
+            row = await db.get(AttendanceRecord, UUID(record))
+            day = row.attendance_date
+            db.add(ReportPeriod(
+                organization_id=row.organization_id, kind="payroll", start=day, end=day,
+                deadline=day, state="revision_requested", revision=1, history=[], snapshot={},
+            ))
+            await db.commit()
+
+    asyncio.run(lock())
+    response = client.post(
+        path + "/corrections", headers=headers,
+        json={"reason": "Koreksi", "end_km": 120, "photo": proof["photo"]},
+    )
+    assert response.status_code == 409 and "payroll" in response.text
+    assert client.get(path + "/corrections", headers=headers).json() == []

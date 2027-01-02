@@ -6,6 +6,7 @@ from pathlib import Path
 from uuid import UUID
 
 from app.services.pilot_rollout import Expansion, Pilot, expansion, pilot
+from scripts.release_review import unique
 
 
 def main():
@@ -22,8 +23,12 @@ def main():
     if not args.file or not args.organization:
         parser.error("Supply --organization and a reviewed JSON file")
     try:
-        result = check(model.model_validate_json(args.file.read_bytes()), args.organization)
-    except (ValueError, PermissionError, OSError, OverflowError):
+        raw = args.file.read_bytes()
+        # Reject conflicting evidence even in a nested day or approval. Keep
+        # Pydantic JSON validation for strict UUID and timestamp fields.
+        json.loads(raw, object_pairs_hook=unique)
+        result = check(model.model_validate_json(raw), args.organization)
+    except (ValueError, PermissionError, OSError, OverflowError, RecursionError):
         result = {"decision": "hold", "blockers": ["missing_or_invalid_evidence"]}
     print(json.dumps(result, default=str, indent=2))
     return int(result["decision"] == "hold")

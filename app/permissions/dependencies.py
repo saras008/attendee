@@ -1,5 +1,7 @@
+from functools import cache
+
 from fastapi import Depends
-from sqlalchemy import select
+from sqlalchemy import and_, bindparam, null, select
 
 from app.core.database import get_db
 from app.core.dependencies import get_current_user
@@ -9,34 +11,66 @@ from app.permissions.context import HR_ADMIN, OFFICE_ADMIN, SUPER_ADMIN, RoleGra
 from sqlalchemy.ext.asyncio import AsyncSession
 
 
+@cache
+def _tenant_scope_query():
+    # One fresh snapshot, with additive rows instead of grants × placements.
+    # Keep foreign grants separate and retain employees without any placements.
+    grant_rows = (
+        select(Role.name, UserRole.organization_id, UserRole.office_id, null())
+        .join(UserRole, UserRole.role_id == Role.id)
+        .where(UserRole.user_id == bindparam("scope_user_id"))
+    )
+    placements = (
+        select(null(), Employee.organization_id, EmployeeOffice.office_id, Employee.id)
+        .select_from(Employee)
+        .outerjoin(EmployeeOffice, and_(
+            EmployeeOffice.employee_id == Employee.id,
+            EmployeeOffice.organization_id == Employee.organization_id,
+        ))
+        .where(
+            Employee.user_id == bindparam("scope_user_id"),
+            Employee.organization_id == bindparam("scope_org_id"),
+            Employee.deleted_at.is_(None),
+        )
+    )
+    return grant_rows.union_all(placements)
+
+
 async def get_tenant_context(
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> TenantContext:
-    grants_result = await db.execute(
-        select(Role.name, UserRole.organization_id, UserRole.office_id)
-        .join(UserRole, UserRole.role_id == Role.id)
-        .where(UserRole.user_id == user.id)
+    grants = []
+    employee_id = None
+    office_ids = set()
+    rows = await db.execute(
+        _tenant_scope_query(), {"scope_user_id": user.id, "scope_org_id": user.organization_id}
     )
-    grants = [RoleGrantInfo(name=row[0], organization_id=row[1], office_id=row[2])
-              for row in grants_result.all()]
+    for name, organization, office, employee in rows:
+        if employee is None:
+            grants.append(RoleGrantInfo(name=name, organization_id=organization, office_id=office))
+        else:
+            employee_id = employee
+            if office is not None:
+                office_ids.add(office)
     other_grants = tuple(g for g in grants if g.name != SUPER_ADMIN and g.organization_id
                          and g.organization_id != user.organization_id)
     grants = [g for g in grants if g.name == SUPER_ADMIN or g.organization_id == user.organization_id]
     roles = {grant.name for grant in grants}
 
-    employee = await db.scalar(
-        select(Employee).where(Employee.user_id == user.id, Employee.deleted_at.is_(None))
-    )
-    employee_id = employee.id if employee else None
-    office_ids: set = set()
-    if employee_id:
-        office_ids = set(
-            (await db.scalars(
-                select(EmployeeOffice.office_id).where(EmployeeOffice.employee_id == employee_id)
-            )).all()
-        )
+    pic_contract_id = None
+    if "client_viewer" in roles:
+        from app.client_portal.pic import permitted_ids
+        from app.core.exceptions import ForbiddenError
+
+        allowed = await permitted_ids(db, user.id)
+        if allowed is not None:
+            if len(allowed) != 1 or roles != {"client_viewer"} or employee_id or other_grants:
+                raise ForbiddenError("Masa akses atau profil PIC tidak berlaku")
+            pic_contract_id = next(iter(allowed))
+
     return TenantContext(
+        pic_contract_id=pic_contract_id,
         user=user,
         roles=roles,
         grants=grants,

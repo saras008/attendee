@@ -28,16 +28,11 @@ def _validate_period(date_from: date, date_to: date) -> None:
         raise ValidationError("Billing period cannot exceed 93 days")
 
 
-def _assert_billing_scope(ctx: TenantContext, organization_id: UUID, office_id: UUID | None, *, read_only: bool = False) -> None:
+def _assert_billing_scope(ctx: TenantContext, organization_id: UUID, office_id: UUID | None) -> None:
     ctx.assert_org_access(organization_id)
+    # Billing runs contain provider data. They have no publication or client entitlement.
     if CLIENT_VIEWER in ctx.roles and not ctx.is_super_admin:
-        if not read_only:
-            ctx.assert_read_only()
-            raise ForbiddenError("Read-only client access cannot manage billing")
-        allowed = {g.office_id for g in ctx.grants if g.name == CLIENT_VIEWER and g.office_id} or set(ctx.employee_office_ids)
-        if not allowed or (office_id and office_id not in allowed):
-            raise ForbiddenError("Office scope required")
-        return
+        raise ForbiddenError("Tagihan internal tidak tersedia di portal klien.")
     if not (ctx.is_super_admin or ctx.roles & BILLING_ROLES):
         raise ForbiddenError("Billing access required")
     if office_id and not ctx.can_access_office(organization_id, office_id):
@@ -64,7 +59,7 @@ async def _compute_rows(
     service_line: str | None,
 ) -> tuple[dict, list[dict], dict]:
     _validate_period(period_start, period_end)
-    _assert_billing_scope(ctx, organization_id, office_id, read_only=False)
+    _assert_billing_scope(ctx, organization_id, office_id)
 
     office_stmt = select(Office).where(Office.organization_id == organization_id, Office.deleted_at.is_(None))
     if office_id:
@@ -252,18 +247,7 @@ async def create_run(db: AsyncSession, ctx: TenantContext, payload, *, request=N
 
 
 async def list_runs(db: AsyncSession, ctx: TenantContext, *, page: int, page_size: int, office_id: UUID | None = None) -> tuple[list[BillingRun], int]:
-    if CLIENT_VIEWER in ctx.roles and not ctx.is_super_admin:
-        allowed = {g.office_id for g in ctx.grants if g.name == CLIENT_VIEWER and g.office_id} or set(ctx.employee_office_ids)
-        if not allowed:
-            raise ForbiddenError("Office scope required")
-        stmt = select(BillingRun).where(BillingRun.organization_id == ctx.organization_id, BillingRun.office_id.in_(allowed), BillingRun.status == "approved").order_by(BillingRun.created_at.desc())
-        if office_id:
-            if office_id not in allowed:
-                raise ForbiddenError("Office scope required")
-            stmt = stmt.where(BillingRun.office_id == office_id)
-        return await paginate(db, stmt, page, page_size)
-    if not (ctx.is_super_admin or ctx.roles & BILLING_ROLES):
-        raise ForbiddenError("Billing access required")
+    _assert_billing_scope(ctx, ctx.organization_id, office_id)
     stmt = select(BillingRun).where(BillingRun.organization_id == ctx.organization_id).order_by(BillingRun.created_at.desc())
     if office_id:
         if not ctx.can_access_office(ctx.organization_id, office_id):
@@ -273,13 +257,12 @@ async def list_runs(db: AsyncSession, ctx: TenantContext, *, page: int, page_siz
 
 
 async def get_run(db: AsyncSession, ctx: TenantContext, run_id: UUID) -> BillingRun:
+    if CLIENT_VIEWER in ctx.roles and not ctx.is_super_admin:
+        raise ForbiddenError("Tagihan internal tidak tersedia di portal klien.")
     run = await db.get(BillingRun, run_id)
     if run is None or not ctx.can_access_organization(run.organization_id):
         raise NotFoundError("Billing run not found")
-    read_only = CLIENT_VIEWER in ctx.roles and not ctx.is_super_admin
-    _assert_billing_scope(ctx, run.organization_id, run.office_id, read_only=read_only)
-    if read_only and run.status != "approved":
-        raise NotFoundError("Billing run not found")
+    _assert_billing_scope(ctx, run.organization_id, run.office_id)
     return run
 
 
@@ -306,6 +289,8 @@ async def decide_run(db: AsyncSession, ctx: TenantContext, run_id: UUID, *, appr
         offices = list(await db.scalars(sites.order_by(Office.id).with_for_update()))
         if not offices or any(not ctx.can_access_office(run.organization_id, office.id) for office in offices):
             raise ForbiddenError("Lokasi penagihan tidak tersedia")
+        from app.phase6.periods import require_billing_open
+        await require_billing_open(db, run)
         for office in offices:
             issues = await differences(db, office, run.period_start, run.period_end)
             blocked = sorted({i["message"] for i in issues if "billing" in i["targets"]})
@@ -336,10 +321,6 @@ async def decide_run(db: AsyncSession, ctx: TenantContext, run_id: UUID, *, appr
 
 async def export_run_csv(db: AsyncSession, ctx: TenantContext, run_id: UUID, *, request=None) -> tuple[BillingRun, str]:
     run = await get_run(db, ctx, run_id)
-    if CLIENT_VIEWER in ctx.roles and not ctx.is_super_admin and run.status != "approved":
-        raise ForbiddenError("Billing export access required")
-    if not (ctx.is_super_admin or ctx.roles & BILLING_ROLES or CLIENT_VIEWER in ctx.roles):
-        raise ForbiddenError("Billing export access required")
     buf = StringIO()
     writer = csv.writer(buf)
     writer.writerow(["period_start", "period_end", "office", "service_line", "scheduled", "present", "bko", "alpha", "sick", "izin", "regular_hours", "overtime_hours", "sla_pct", "status"])

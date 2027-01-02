@@ -50,3 +50,7 @@ Belum diverifikasi. Catat revisi, lingkungan, hasil aktual dibanding target, tau
 Kontrak sebelum implementasi · Alat lokal membaca izin 34 dan ekspor agregat 32 per hari, memeriksa organisasi, lokasi, build, tahapan peserta, catatan shift dan bukti rekonsiliasi. Tidak mengaktifkan pilot dan tidak mengumpulkan data lapangan. Tahan bila izin, data atau bukti tidak lengkap.
 
 Alat evaluasi dan uji lokal tersedia di [verifikasi 04](../verification-04.md). Bukti operasional dan keputusan manusia tetap terbuka.
+
+Gelombang 8 · [Pengujian pergantian hari dan rekaman shift malam](../p0-wave8.md) lulus lokal. Observasi lapangan tetap terbuka.
+
+[Gelombang 15](../regression-wave15.md) · Jendela sebelum izin ditolak. Bukti 14 hari lapangan tetap diperlukan.

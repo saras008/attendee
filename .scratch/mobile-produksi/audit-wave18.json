@@ -1,0 +1,25 @@
+{
+  "technical_scores": [
+    "36/38 (94,7%)",
+    "34/38 (89,5%)"
+  ],
+  "approved_groups_pilot_and_expansion": [
+    0,
+    0
+  ],
+  "standard_1000_observed_pass": [
+    false,
+    false
+  ],
+  "local_comparison": [
+    "hold",
+    "hold"
+  ],
+  "benchmark_source_unchanged": true,
+  "checkout_clean": false,
+  "mobile_matches_gitlink": true,
+  "handoff_archives_match": true,
+  "register_only": "hold",
+  "register_only_blocker_count": 51,
+  "authorizes_release": false
+}

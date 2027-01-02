@@ -2,6 +2,12 @@
 # Disposable synthetic pair on an internal network. No host ports, project or .env.
 set -eu
 umask 077
+case "${1:-}" in
+    '') CLUSTER_CAPACITY_PROFILE=standard; DASHBOARD_CACHE_TTL_SECONDS=0; expected=402653184 ;;
+    --32cpu128gb) CLUSTER_CAPACITY_PROFILE=32cpu128gb; DASHBOARD_CACHE_TTL_SECONDS=2; expected=6442450944 ;;
+    *) exit 2 ;;
+esac
+export CLUSTER_CAPACITY_PROFILE DASHBOARD_CACHE_TTL_SECONDS
 cd "$(dirname "$0")/.."
 tmp=$(mktemp -d)
 name="redis-drill-$(openssl rand -hex 6)"
@@ -26,7 +32,7 @@ for node in primary secondary; do
     docker run -d --read-only --tmpfs /run/redis-tls:mode=0700 --network "$name" \
         --name "$container" -e CLUSTER_NODE="$node" -e PRIMARY_BIND_IP="${primary:-10.22.33.44}" \
         -e REPLICA_BIND_IP=10.22.33.45 -e REDIS_PASSWORD -e REDIS_REPL_PASSWORD \
-        -e DB_TLS_CA_B64 -e DB_TLS_CERT_B64 -e DB_TLS_KEY_B64 \
+        -e CLUSTER_CAPACITY_PROFILE -e DASHBOARD_CACHE_TTL_SECONDS -e DB_TLS_CA_B64 -e DB_TLS_CERT_B64 -e DB_TLS_KEY_B64 \
         -v "$PWD/docker/cluster-redis.sh:/opt/cluster-redis.sh:ro" --entrypoint sh \
         redis:7.4-alpine /opt/cluster-redis.sh start >/dev/null
     i=0
@@ -42,6 +48,20 @@ client() {
     shift
     docker exec "$name-$target" sh -c 'REDISCLI_AUTH=$REDIS_PASSWORD redis-cli --tls --cacert /run/redis-tls/ca --raw "$@"' sh "$@"
 }
+capacity() {
+    docker exec "$name-$1" sh -c 'REDISCLI_AUTH=$REDIS_REPL_PASSWORD redis-cli --user sync --tls --cacert /run/redis-tls/ca --raw INFO memory' |
+        tr -d '\r' | grep -qx "maxmemory:$expected"
+}
+capacity primary
+capacity secondary
+client primary SET dashboard:daily:v2:invalid forbidden | grep -q NOPERM
+client primary DEL dashboard:daily:v1:sample | grep -q NOPERM
+if [ "$DASHBOARD_CACHE_TTL_SECONDS" -gt 0 ]; then
+    client primary SET dashboard:daily:v1:sample aggregate NX PX 5000 | grep -qx OK
+    client primary GET dashboard:daily:v1:sample | grep -qx aggregate
+else
+    client primary SET dashboard:daily:v1:sample forbidden | grep -q NOPERM
+fi
 client primary SET attendance:maintenance:primary replicated | grep -qx OK
 client primary SET arbitrary blocked | grep -q NOPERM
 client primary HSET feature_flags test true | grep -qx 1
@@ -85,7 +105,7 @@ promote() {
     docker run "$@" --read-only --tmpfs /run/redis-tls:mode=0700 --network "$name" \
         --volumes-from "$name-secondary" -e CLUSTER_NODE=primary -e PRIMARY_BIND_IP=10.22.33.45 \
         -e REPLICA_BIND_IP=10.22.33.44 -e REDIS_PASSWORD -e REDIS_REPL_PASSWORD \
-        -e DB_TLS_CA_B64 -e DB_TLS_CERT_B64 -e DB_TLS_KEY_B64 --entrypoint sh \
+        -e CLUSTER_CAPACITY_PROFILE -e DASHBOARD_CACHE_TTL_SECONDS -e DB_TLS_CA_B64 -e DB_TLS_CERT_B64 -e DB_TLS_KEY_B64 --entrypoint sh \
         redis:7.4-alpine /opt/cluster-redis.sh start
 }
 if promote --rm > "$tmp/rejected" 2>&1; then exit 1; fi
@@ -112,6 +132,7 @@ until docker exec "$name-promoted" sh /opt/cluster-redis.sh health 2>/dev/null; 
     [ "$i" -lt 10 ] || exit 1
     sleep 1
 done
+capacity promoted
 client promoted GET attendance:maintenance:primary | grep -qx replicated
 client promoted SET attendance:maintenance:primary promoted | grep -qx OK
 # Rebuild on a fresh anonymous volume. Retain the old primary offline until cleanup.
@@ -119,7 +140,7 @@ new_primary=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress
 docker run -d --read-only --tmpfs /run/redis-tls:mode=0700 --network "$name" \
     --name "$name-rebuilt" -e CLUSTER_NODE=secondary -e PRIMARY_BIND_IP="$new_primary" \
     -e REPLICA_BIND_IP=10.22.33.44 -e REDIS_PASSWORD -e REDIS_REPL_PASSWORD \
-    -e DB_TLS_CA_B64 -e DB_TLS_CERT_B64 -e DB_TLS_KEY_B64 \
+    -e CLUSTER_CAPACITY_PROFILE -e DASHBOARD_CACHE_TTL_SECONDS -e DB_TLS_CA_B64 -e DB_TLS_CERT_B64 -e DB_TLS_KEY_B64 \
     -v "$PWD/docker/cluster-redis.sh:/opt/cluster-redis.sh:ro" --entrypoint sh \
     redis:7.4-alpine /opt/cluster-redis.sh start >/dev/null
 i=0
@@ -128,6 +149,7 @@ until docker exec "$name-rebuilt" sh /opt/cluster-redis.sh health 2>/dev/null; d
     [ "$i" -lt 20 ] || exit 1
     sleep 1
 done
+capacity rebuilt
 client rebuilt HGETALL feature_flags | grep -qx true
 client rebuilt GET attendance:maintenance:primary | grep -qx promoted
 client rebuilt SET attendance:maintenance:primary blocked | grep -q READONLY

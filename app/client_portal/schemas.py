@@ -93,6 +93,12 @@ class ClientPortalSummary(BaseModel):
 
 
 class ClientPortalServiceMetrics(BaseModel):
+    need: int = 0
+    filled: int = 0
+    shortfall: int = 0
+    replacement_bko: int = 0
+    estimated: bool = False
+    verified_outputs: int = 0
     coverage_pct: float | None = None
     service_line: ServiceLine
     scheduled_count: int = 0

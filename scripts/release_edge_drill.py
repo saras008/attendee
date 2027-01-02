@@ -1,4 +1,4 @@
-"""Run the deployed Caddy rules and rate limiter on ephemeral loopback ports only."""
+"""Run the deployed Nginx rules and rate limiter on ephemeral loopback ports only."""
 
 import asyncio
 import http.client
@@ -38,7 +38,7 @@ def check(condition, msg):
 
 
 def read_local_login(connection):
-    # The generated CA can become visible before Caddy accepts local traffic.
+    # The generated CA can become visible before Nginx accepts local traffic.
     # Only retry startup disconnects. Never ignore certificate or response errors.
     deadline = time.monotonic() + 10
     while True:
@@ -53,34 +53,25 @@ def read_local_login(connection):
 
 
 def edge():
-    rules = Path("docker/caddy/Caddyfile").read_text()
     with tempfile.TemporaryDirectory() as tmp:
-        fixture = Path(tmp, "Caddyfile")
-        fixture.write_text(rules.replace("reverse_proxy web:3000", 'respond "synthetic" 200'))
+        folder = Path(tmp)
+        subprocess.run([
+            "openssl", "req", "-x509", "-nodes", "-newkey", "rsa:2048",
+            "-subj", "/CN=localhost", "-addext", "subjectAltName=DNS:localhost",
+            "-days", "1", "-keyout", str(folder / "privkey.pem"),
+            "-out", str(folder / "fullchain.pem"),
+        ], check=True, stderr=subprocess.PIPE)
+        cert = (folder / "fullchain.pem").read_text()
+        for name in ("hosts.envsh", "common.inc", "start.sh", "production.template"):
+            rules = Path("docker/nginx", name).read_text()
+            (folder / name).write_text(rules.replace("proxy_pass http://$web;", 'return 200 "synthetic";'))
         with temporary(
-            "-p",
-            "127.0.0.1::443",
-            "-p",
-            "127.0.0.1::80",
-            "-e",
-            "APP_URL=https://localhost",
-            "-v",
-            f"{fixture}:/etc/caddy/Caddyfile:ro",
-            "caddy:2.9-alpine",
+            "-p", "127.0.0.1::443", "-p", "127.0.0.1::80",
+            "-e", "APP_URL=https://localhost",
+            "-v", f"{folder}:/etc/attendance:ro",
+            "-v", f"{folder}:/etc/letsencrypt/live/localhost:ro",
+            "nginx:1.30-alpine", "sh", "/etc/attendance/start.sh",
         ) as cid:
-            for _ in range(50):
-                cert = docker(
-                    "exec",
-                    cid,
-                    "sh",
-                    "-c",
-                    "test -s /data/caddy/certificates/local/localhost/localhost.crt && "
-                    "cat /data/caddy/pki/authorities/local/root.crt 2>/dev/null || true",
-                )
-                if cert:
-                    break
-                time.sleep(0.2)
-            check(cert, "Local certificate or CA missing")
             plain = http.client.HTTPConnection("127.0.0.1", port(cid, 80), timeout=5)
             redirect = read_local_login(plain)
             check(
@@ -106,7 +97,7 @@ def edge():
             }.items():
                 check(value in response.getheader(key, ""), key)
             tls.close()
-            print("Local Caddy: redirect, trusted localhost certificate and five headers passed")
+            print("Local Nginx: redirect, trusted localhost certificate and five headers passed")
 
 
 async def rate():

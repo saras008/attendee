@@ -3,7 +3,9 @@ import logging
 import os
 import time
 import uuid
-from contextlib import asynccontextmanager, suppress
+from contextlib import asynccontextmanager
+from functools import partial
+from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
@@ -17,6 +19,7 @@ from app.core.config import get_settings
 from app.core.exceptions import AppError
 from app.core.logging_config import configure_logging, request_id_ctx
 from app.core.metrics import metrics
+from app.core.periodic_jobs import periodic_jobs
 from app.core.rate_limit import close_rate_limit_pool
 from app.core.versioning import API_VERSION, API_VERSION_HEADER, DEPRECATED_ROUTES
 from app.jobs.apply_cleaning_standards import run_periodically
@@ -36,61 +39,39 @@ if production and settings.app_process not in {"api", "dashboard_staging"}:
 @asynccontextmanager
 async def lifespan(application: FastAPI):
     from app.attendance.services import policy_notices
-    from app.core.database import get_db
+    from app.core.database import close_pools, get_db
     from app.services import employment_review, placement_service
-    if settings.cluster_node == "secondary":
-        try:
-            yield
-        finally:
-            await close_rate_limit_pool()
-        return
-    publisher = (asyncio.create_task(cluster_maintenance.publish(settings))
-                 if settings.cluster_node == "primary" else None)
-    task = asyncio.create_task(run_periodically())
-    retention = None if get_db in application.dependency_overrides else asyncio.create_task(apk_security.purge())
-    notices = (asyncio.create_task(device_notices.run())
-               if settings.device_notifications_enabled and get_db not in application.dependency_overrides else None)
-    placements = None if get_db in application.dependency_overrides else asyncio.create_task(placement_service.run_periodically())
-    employment = None if get_db in application.dependency_overrides else asyncio.create_task(employment_review.run_periodically())
-    dedicated = os.getenv("SEPARATE_QUEUE_WORKERS") == "1"
-    policies = None if dedicated or get_db in application.dependency_overrides else asyncio.create_task(policy_notices.run_periodically())
-    exports = None if dedicated or get_db in application.dependency_overrides else asyncio.create_task(report_files.run_periodically())
+
     try:
-        yield
+        if settings.cluster_node == "secondary":
+            yield
+            return
+
+        jobs = {"cleaning": run_periodically}
+        lock_path = None
+        if settings.cluster_node == "primary":
+            lock_path = Path(settings.cleanup_state_path).with_name("api-periodic.lock")
+            jobs["maintenance"] = partial(cluster_maintenance.publish, settings)
+        if get_db not in application.dependency_overrides:
+            jobs.update(
+                retention=apk_security.purge,
+                placements=placement_service.run_periodically,
+                employment=employment_review.run_periodically,
+            )
+            if settings.device_notifications_enabled:
+                jobs["device_notices"] = device_notices.run
+            if os.getenv("SEPARATE_QUEUE_WORKERS") != "1":
+                jobs.update(
+                    policies=policy_notices.run_periodically,
+                    exports=report_files.run_periodically,
+                )
+        async with periodic_jobs(jobs, lock_path):
+            yield
     finally:
-        if publisher:
-            publisher.cancel()
-            with suppress(asyncio.CancelledError):
-                await publisher
-        if employment:
-            employment.cancel()
-            with suppress(asyncio.CancelledError):
-                await employment
-        if placements:
-            placements.cancel()
-            with suppress(asyncio.CancelledError):
-                await placements
-        if policies:
-            policies.cancel()
-            with suppress(asyncio.CancelledError):
-                await policies
-        if retention:
-            retention.cancel()
-            with suppress(asyncio.CancelledError):
-                await retention
-        if notices:
-            notices.cancel()
-            with suppress(asyncio.CancelledError):
-                await notices
-        if exports:
-            exports.cancel()
-        task.cancel()
-        with suppress(asyncio.CancelledError):
-            if exports:
-                await exports
-        with suppress(asyncio.CancelledError):
-            await task
-        await close_rate_limit_pool()
+        try:
+            await close_rate_limit_pool()
+        finally:
+            await close_pools()
 
 
 app = FastAPI(

@@ -1,18 +1,27 @@
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from uuid import UUID
-
-from pydantic import TypeAdapter
-from sqlalchemy import select, update as sql_update
-from sqlalchemy.ext.asyncio import AsyncSession
 from zoneinfo import ZoneInfo
 
+from pydantic import TypeAdapter
+from sqlalchemy import select
+from sqlalchemy import update as sql_update
+from sqlalchemy.ext.asyncio import AsyncSession
+
 from app.attendance.contracts import (
-    BiometricEvidenceResult, CalculationResult, GeofenceResult, PolicySnapshot, WorkWindow,
+    BiometricEvidenceResult,
+    CalculationResult,
+    GeofenceResult,
+    PolicySnapshot,
+    WorkWindow,
 )
 from app.attendance.repositories import (
-    add_exception, get_event_by_client_id, get_event_by_idempotency, get_open_record,
-    get_record_for_workday, require_accessible_office, resolve_check_in_assignment,
+    add_exception,
+    get_open_record,
+    get_record_for_workday,
+    get_submission_event,
+    require_accessible_office,
+    resolve_check_in_assignment,
 )
 from app.attendance.schemas import BiometricEvidence, EvidenceBase
 from app.attendance.services.audit import log_attendance_audit
@@ -20,24 +29,32 @@ from app.attendance.services.calculator import calculate, work_target_minutes
 from app.attendance.services.calendar import non_work_reason
 from app.attendance.services.geofence import validate_geofence
 from app.attendance.services.policy import decision_policy, policy_references
-from app.core.config import get_settings
+from app.backups.receipts import fingerprint
 from app.biometrics.schemas.verification import VerificationCaptureRequest
 from app.biometrics.services import biometric_verification
 from app.biometrics.services._common import hash_secret, require_self_employee, utcnow
 from app.biometrics.services.pipeline import FaceProcessingPipeline
-from app.backups.receipts import fingerprint
+from app.core.config import get_settings
 from app.core.exceptions import AppError, ConflictError, ForbiddenError, ValidationError
 from app.driver.policy import entry_service
 from app.driver.workday import driver_window, require_closed_break
 from app.models.entities import (
-    AttendanceEvent, AttendanceRecord, AttendanceSession, Employee, OfflineGrant, Office, Organization, RosterAssignment, Shift,
+    AttendanceEvent,
+    AttendanceRecord,
+    AttendanceSession,
+    Employee,
+    Office,
+    OfflineGrant,
+    Organization,
+    RosterAssignment,
+    Shift,
 )
 from app.permissions.context import TenantContext
+from app.roster.service import ensure_handover_for_checkout, sync_roster_attendance
 from app.schedules.services.schedule_service import resolve_work_window
 from app.services.attendance_evidence_service import create_attendance_evidence
 from app.services.media_object_keys import site_date
 from app.services.sync_media_service import as_base64_jpeg, load_direct_upload
-from app.roster.service import ensure_handover_for_checkout, sync_roster_attendance
 
 
 @dataclass
@@ -51,6 +68,20 @@ class SubmissionResult:
     calculation: CalculationResult
     exceptions: list[str]
     duplicate: bool = False
+
+
+async def _submission_site(
+    db: AsyncSession, organization_id: UUID, office_id: UUID,
+) -> tuple[Organization, Office]:
+    """Keep both objects in the identity map for policy and evidence checks."""
+    row = (await db.execute(
+        select(Organization, Office)
+        .join(Office, Office.organization_id == Organization.id)
+        .where(Organization.id == organization_id, Office.id == office_id)
+    )).one_or_none()
+    if row is None:
+        raise ConflictError("Attendance site is unavailable")
+    return row[0], row[1]
 
 
 async def _consume_session(
@@ -488,9 +519,10 @@ async def _prepare_context(
                   or grant.workday != workday or grant.policy != snapshot.as_dict()):
         raise ConflictError("Offline assignment or policy changed")
     rules = snapshot.values
-    if session.policy_snapshot or rules.get("policy_versions") or rules.get("driver_location"):
-        if session.policy_snapshot != snapshot.as_dict():
-            raise ConflictError("Kebijakan atau penugasan berubah. Buat sesi baru.")
+    if (
+        session.policy_snapshot or rules.get("policy_versions") or rules.get("driver_location")
+    ) and session.policy_snapshot != snapshot.as_dict():
+        raise ConflictError("Kebijakan atau penugasan berubah. Buat sesi baru.")
     if duty and (duty.organization_id, duty.office_id, duty.employee_id) != (
         ctx.organization_id, office.id, employee.id
     ):
@@ -522,18 +554,11 @@ async def check_in(
     sync_status: str | None = None,
 ) -> SubmissionResult:
     server_now = now or utcnow()
-    attempted_at = payload.device_timestamp if source == "offline" else server_now
-    employee = await require_self_employee(db, ctx)
-    await db.scalar(select(Employee.id).where(
-        Employee.id == employee.id, Employee.organization_id == ctx.organization_id
-    ).with_for_update())
-    duplicate = await get_event_by_idempotency(
-        db, ctx.organization_id, employee.id, payload.idempotency_key
+    employee = await require_self_employee(db, ctx, for_update=True)
+    duplicate = await get_submission_event(
+        db, ctx.organization_id, employee.id, payload.client_event_id, payload.idempotency_key,
+        client_first=False,
     )
-    if duplicate is None and payload.client_event_id:
-        duplicate = await get_event_by_client_id(
-            db, ctx.organization_id, employee.id, payload.client_event_id
-        )
     if duplicate is not None:
         saved = (duplicate.metadata_json or {}).get("_submission_digest")
         if duplicate.event_type != "check_in" or (saved and saved != fingerprint("check_in", payload)):
@@ -553,12 +578,29 @@ async def check_in(
             duplicate=True,
         )
 
+    return await _check_in_locked(
+        db, ctx, payload, pipeline, employee=employee, server_now=server_now,
+        source=source, grant=grant, sync_status=sync_status,
+    )
+
+
+async def _check_in_locked(
+    db: AsyncSession,
+    ctx: TenantContext,
+    payload: EvidenceBase,
+    pipeline: FaceProcessingPipeline | None,
+    *,
+    employee: Employee,
+    server_now: datetime,
+    source: str,
+    grant: OfflineGrant | None,
+    sync_status: str | None,
+) -> SubmissionResult:
+    """Caller locked the employee and ruled out both event keys in this transaction."""
+    attempted_at = payload.device_timestamp if source == "offline" else server_now
     session = await _consume_session(db, ctx, payload.session_id, payload.session_token, "check_in", server_now,
                                      attempted_at if grant else None)
-    organization = await db.get(Organization, ctx.organization_id)
-    if organization is None:
-        raise ConflictError("Organization not found")
-    office = await db.get(Office, session.office_id)
+    _organization, office = await _submission_site(db, ctx.organization_id, session.office_id)
     workday = attempted_at.astimezone(ZoneInfo(office.timezone)).date()
     _, duty = await resolve_check_in_assignment(
         db, ctx, employee.id, workday, attempted_at, session.office_id, for_update=True
@@ -695,7 +737,7 @@ async def check_in(
         db,
         organization_id=ctx.organization_id,
         employee=employee,
-        office=await db.get(Office, session.office_id),
+        office=office,
         attendance_record_id=record.id,
         attendance_event_id=event.id,
         event_type="check_in",
@@ -780,18 +822,11 @@ async def check_out(
     sync_status: str | None = None,
 ) -> SubmissionResult:
     server_now = now or utcnow()
-    attempted_at = payload.device_timestamp if source == "offline" else server_now
-    employee = await require_self_employee(db, ctx)
-    await db.scalar(select(Employee.id).where(
-        Employee.id == employee.id, Employee.organization_id == ctx.organization_id
-    ).with_for_update())
-    duplicate = await get_event_by_idempotency(
-        db, ctx.organization_id, employee.id, payload.idempotency_key
+    employee = await require_self_employee(db, ctx, for_update=True)
+    duplicate = await get_submission_event(
+        db, ctx.organization_id, employee.id, payload.client_event_id, payload.idempotency_key,
+        client_first=False,
     )
-    if duplicate is None and payload.client_event_id:
-        duplicate = await get_event_by_client_id(
-            db, ctx.organization_id, employee.id, payload.client_event_id
-        )
     if duplicate is not None:
         saved = (duplicate.metadata_json or {}).get("_submission_digest")
         if duplicate.event_type != "check_out" or (saved and saved != fingerprint("check_out", payload)):
@@ -810,11 +845,29 @@ async def check_out(
             exceptions=[duplicate.rejection_reason] if duplicate.rejection_reason else [], duplicate=True,
         )
 
+    return await _check_out_locked(
+        db, ctx, payload, pipeline, employee=employee, server_now=server_now,
+        source=source, grant=grant, sync_status=sync_status,
+    )
+
+
+async def _check_out_locked(
+    db: AsyncSession,
+    ctx: TenantContext,
+    payload: EvidenceBase,
+    pipeline: FaceProcessingPipeline | None,
+    *,
+    employee: Employee,
+    server_now: datetime,
+    source: str,
+    grant: OfflineGrant | None,
+    sync_status: str | None,
+) -> SubmissionResult:
+    """Caller locked the employee and ruled out both event keys in this transaction."""
+    attempted_at = payload.device_timestamp if source == "offline" else server_now
     session = await _consume_session(db, ctx, payload.session_id, payload.session_token, "check_out", server_now,
                                      attempted_at if grant else None)
-    organization = await db.get(Organization, ctx.organization_id)
-    if organization is None:
-        raise ConflictError("Organization not found")
+    organization, office = await _submission_site(db, ctx.organization_id, session.office_id)
     local_today = attempted_at.astimezone(ZoneInfo(organization.timezone)).date()
     record = await get_open_record(db, ctx.organization_id, employee.id, on_date=local_today, for_update=True)
     if record is None:
@@ -838,7 +891,6 @@ async def check_out(
     employee, window, snapshot, reason = await _prepare_context(
         db, ctx, session, workday, attempted_at, duty, record=record, grant=grant
     )
-    office = await db.get(Office, session.office_id)
     override_reason = getattr(payload, "handover_override_reason", None)
     time_codes = _time_gate(window, session.event_type, attempted_at, snapshot.values, payload.time_exception_reason)
     geo, bio, gate_codes, _ = await _gates(
@@ -916,7 +968,7 @@ async def check_out(
         db,
         organization_id=ctx.organization_id,
         employee=employee,
-        office=await db.get(Office, session.office_id),
+        office=office,
         attendance_record_id=record.id,
         attendance_event_id=event.id,
         event_type="check_out",

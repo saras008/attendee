@@ -1,12 +1,14 @@
 from datetime import date, timedelta
+from functools import cache
 from uuid import UUID
 
-from sqlalchemy import case, func, or_, select
+from sqlalchemy import String, and_, bindparam, cast, case, func, or_, select, true
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
+from sqlalchemy.orm import joinedload, selectinload
 
 from app.core.exceptions import ConflictError, ForbiddenError, NotFoundError
 from app.models.entities import (
+    AttendanceApproval,
     AttendanceEvent,
     AttendanceException,
     AttendanceRecord,
@@ -16,6 +18,7 @@ from app.models.entities import (
     Employee,
     EmployeeOffice,
     Office,
+    Organization,
     RosterAssignment,
     Shift,
 )
@@ -136,15 +139,25 @@ async def get_event_by_idempotency(
     )
 
 
-async def get_event_by_client_id(
-    db: AsyncSession, organization_id: UUID, employee_id: UUID, client_event_id: str
+async def get_submission_event(
+    db: AsyncSession, organization_id: UUID, employee_id: UUID,
+    client_event_id: str | None, idempotency_key: str, *, client_first: bool,
 ) -> AttendanceEvent | None:
+    """Keep the historical precedence of each caller with one scoped query."""
+    if not client_event_id:
+        return await get_event_by_idempotency(db, organization_id, employee_id, idempotency_key)
+    same_client = AttendanceEvent.client_event_id == client_event_id
+    same_key = AttendanceEvent.idempotency_key == idempotency_key
+    preferred = same_client if client_first else same_key
     return await db.scalar(
-        select(AttendanceEvent).where(
+        select(AttendanceEvent)
+        .where(
             AttendanceEvent.organization_id == organization_id,
             AttendanceEvent.employee_id == employee_id,
-            AttendanceEvent.client_event_id == client_event_id,
+            same_client | same_key,
         )
+        .order_by(preferred.desc().nulls_last())
+        .limit(1)
     )
 
 
@@ -335,7 +348,11 @@ async def list_records(
     if office_id and not own_only:
         if not office or office.deleted_at or office.organization_id != target_org or not ctx.can_access_office(target_org, office_id):
             raise ForbiddenError("Office is outside your scope")
-    stmt = select(AttendanceRecord).options(selectinload(AttendanceRecord.employee))
+    employee_loader = (
+        joinedload(AttendanceRecord.employee).load_only(Employee.full_name, Employee.employee_number)
+        if own_only else selectinload(AttendanceRecord.employee)
+    )
+    stmt = select(AttendanceRecord).options(employee_loader)
     if all_organizations and not (own_only or office_id or organization_id or employee_id):
         if not ctx.is_super_admin:
             stmt = stmt.where(AttendanceRecord.organization_id.in_(ctx.organization_ids))
@@ -495,7 +512,177 @@ async def list_records(
     }[sort_by]
     order = column.asc() if sort_order == "asc" else column.desc()
     stmt = stmt.order_by(order.nulls_last(), AttendanceRecord.received_at.desc(), AttendanceRecord.id.desc())
+    if own_only:
+        # Personal history has one employee. Load only the two names used by the
+        # response and keep the count independent of the page, including empty pages.
+        total = stmt.with_only_columns(func.count(), maintain_column_froms=True).order_by(None).correlate(None)
+        rows = (await db.execute(
+            stmt.add_columns(total.scalar_subquery()).limit(page_size).offset((page - 1) * page_size)
+        )).all()
+        if rows:
+            return [record for record, _ in rows], rows[0][1]
+        return [], int(await db.scalar(total)) if page > 1 else 0
     return await paginate(db, stmt, page, page_size)
+
+
+def review_match(row=AttendanceRecord):
+    """Direct exceptions and open device signals for the same employee, office and duty."""
+    case = AttendanceException
+    duty = func.coalesce(cast(row.roster_assignment_id, String), cast(row.attendance_date, String))
+    observed = and_(
+        case.attendance_record_id.is_(None),
+        case.code == "mock_location_signal",
+        case.status == "open",
+        case.details["office_id"].as_string() == cast(row.office_id, String),
+        case.details["duty"].as_string() == duty,
+    )
+    return and_(
+        case.organization_id == row.organization_id,
+        case.employee_id == row.employee_id,
+        or_(case.attendance_record_id == row.id, observed),
+    )
+
+
+def _record_detail_query(source):
+    """Reuse the SQL structure only. Authorized IDs are bound on each execution."""
+    record = source if source is AttendanceRecord else source.c
+    columns = (
+        (record.id, record.organization_id, record.employee_id, record.office_id, record.shift_id)
+        if source is AttendanceRecord else tuple(source.c)
+    )
+    codes = (
+        select(func.array_agg(AttendanceException.code))
+        .where(review_match(record))
+        .correlate(source)
+        .scalar_subquery()
+        .label("review_codes")
+    )
+    event, approval = AttendanceEvent, AttendanceApproval
+    # Independent index lookups avoid multiplying attempts by approval history.
+    attempt = (
+        select(
+            event.event_type, event.event_timestamp, event.geofence_result,
+            event.gps_accuracy_meters, event.metadata_json.label("metadata_json"),
+        )
+        .where(
+            event.attendance_record_id == record.id,
+            event.organization_id == record.organization_id,
+            event.employee_id == record.employee_id,
+            event.geofence_status.in_(("outside", "poor_accuracy", "manual_review")),
+        )
+        .order_by(event.event_timestamp.desc(), event.created_at.desc(), event.id.desc())
+        .limit(1)
+        .correlate(source)
+        .lateral()
+    )
+    decision = (
+        select(approval.decision, approval.comments, approval.created_at)
+        .where(
+            approval.attendance_record_id == record.id,
+            approval.organization_id == record.organization_id,
+        )
+        .order_by(approval.created_at.desc(), approval.id.desc())
+        .limit(1)
+        .correlate(source)
+        .lateral()
+    )
+    query = (
+        select(
+            *columns, Office.name.label("office_name"), Office.timezone,
+            Organization.name.label("organization_name"), Shift.name.label("shift_name"),
+            attempt, decision, codes,
+        )
+        .select_from(source)
+        .outerjoin(Office, and_(Office.id == record.office_id, Office.organization_id == record.organization_id))
+        .outerjoin(Organization, Organization.id == Office.organization_id)
+        .outerjoin(Shift, and_(Shift.id == record.shift_id, Shift.organization_id == record.organization_id))
+        .outerjoin(attempt, true())
+        .outerjoin(decision, true())
+    )
+    return query
+
+
+@cache
+def _detail_by_ids():
+    return _record_detail_query(AttendanceRecord).where(
+        AttendanceRecord.id.in_(bindparam("record_ids", expanding=True))
+    )
+
+
+@cache
+def _personal_history_query(has_start: bool, has_end: bool):
+    """Page the narrow employee projection once before attaching evidence."""
+    record = AttendanceRecord
+    scope = [
+        record.organization_id == bindparam("history_org"),
+        record.employee_id == bindparam("history_employee"),
+    ]
+    if has_start:
+        scope.append(record.attendance_date >= bindparam("history_start"))
+    if has_end:
+        scope.append(record.attendance_date <= bindparam("history_end"))
+    # Only columns used for display, deadlines and review_version. In particular,
+    # raw coordinates, idempotency keys and driver payloads never leave PostgreSQL.
+    fields = (
+        record.id, record.organization_id, record.employee_id, record.office_id, record.shift_id,
+        record.roster_assignment_id, record.assignment_review_required, record.service_line_at_entry,
+        record.attendance_type, record.status, record.occurred_at, record.received_at,
+        record.attendance_date, record.scheduled_check_in, record.scheduled_check_out,
+        record.actual_check_in, record.actual_check_out, record.check_in_status,
+        record.check_out_status, record.attendance_status, record.late_minutes,
+        record.early_departure_minutes, record.actual_work_minutes, record.target_work_minutes,
+        record.applied_break_minutes, record.applied_grace_minutes, record.overtime_minutes,
+        record.approval_status, record.policy_snapshot, record.verification_metadata,
+    )
+    page = (
+        select(*fields, func.count().over().label("history_total"))
+        .where(*scope)
+        .order_by(record.attendance_date.desc().nulls_last(), record.received_at.desc(), record.id.desc())
+        .limit(bindparam("history_limit")).offset(bindparam("history_offset")).subquery()
+    )
+    count = select(func.count()).select_from(record).where(*scope)
+    row = page.c
+    query = (
+        _record_detail_query(page)
+        .outerjoin(Employee, and_(Employee.id == row.employee_id, Employee.organization_id == row.organization_id))
+        .add_columns(
+            Employee.full_name.label("employee_name"), Employee.employee_number,
+        )
+        .order_by(row.attendance_date.desc().nulls_last(), row.received_at.desc(), row.id.desc())
+    )
+    return query, count
+
+
+async def personal_history(
+    db: AsyncSession, ctx: TenantContext, *, page: int, page_size: int,
+    date_from: date | None = None, date_to: date | None = None,
+):
+    ctx.assert_org_access(ctx.organization_id)
+    if ctx.employee_id is None:
+        raise ForbiddenError("Employee account required")
+    query, count = _personal_history_query(date_from is not None, date_to is not None)
+    params = dict(
+        history_org=ctx.organization_id, history_employee=ctx.employee_id,
+        history_start=date_from, history_end=date_to,
+        history_limit=page_size, history_offset=(page - 1) * page_size,
+    )
+    rows = (await db.execute(query, params)).all()
+    if not rows:
+        return [], (int(await db.scalar(count, params)) if page > 1 else 0), {}
+    return rows, rows[0].history_total, {row.id: row for row in rows}
+
+
+async def record_details(db: AsyncSession, records: list[AttendanceRecord]):
+    """One row per authorized record, even without a geofence event or decision."""
+    if not records:
+        return {}
+    # Do not attach newly reassigned details to an earlier authorized snapshot.
+    scope = {r.id: (r.organization_id, r.employee_id, r.office_id, r.shift_id) for r in records}
+    rows = await db.execute(_detail_by_ids(), {"record_ids": list(scope)})
+    return {
+        row.id: row for row in rows
+        if (row.organization_id, row.employee_id, row.office_id, row.shift_id) == scope[row.id]
+    }
 
 
 async def record_summary(

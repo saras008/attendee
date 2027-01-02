@@ -201,9 +201,13 @@ def _measure(groups, end):
                 duplicates.add(tx)
             elif prior != r:
                 problems.add("inconsistent_receipt")
+            # Checkout updates the same attendance record as check-in.
+            # A record cannot be reused by a different assignment.
+            scope = (r.assignment, c.site)
+            if records.setdefault(r.server_record, scope) != scope:
+                duplicates.add(tx)
             for seen, key in (
                 (assignments, (r.assignment, r.action)),
-                (records, r.server_record),
                 (receipt_ids, r.receipt),
             ):
                 if seen.setdefault(key, tx) != tx:

@@ -56,3 +56,7 @@ Q47 menetapkan satu pusat status seluruh antrean dengan tindakan pemulihan.
 Kontrak sebelum implementasi — pertahankan endpoint, status HTTP, verifikasi server dan enkripsi v1. Kirim ulang batch absensi dengan ID stabil dan isi yang sama. Metadata percobaan lokal bersifat opsional. Pisahkan kegagalan permanen, gangguan sementara dan sesi yang berakhir. Tiket 30 belum terverifikasi sehingga hasil sinkronisasi ini tidak membuktikan pemulihan server dari backup.
 
 Pengetatan sebelum perubahan API — POST /attendance/sync/batches dengan ID batch baru yang sudah dipakai tetapi muatan atau ikatan berbeda akan mendapat 409. Pengulangan identik menerima hasil asli. Simpan ringkasan SHA-256 internal pada JSON item_results yang ada, tanpa menambah kolom, mengekspos ringkasan atau mengubah respons sukses. Untuk catatan lama tanpa ringkasan cocokkan daftar ID jika tersedia dan pertahankan pembaca lama.
+
+[Gelombang 16 · Pemulihan antrean](../fault-wave16.md).
+
+[Gelombang 18](../sync-wave18.md) · Pembacaan batch dan kejadian pertama disatukan setelah penguncian karyawan.

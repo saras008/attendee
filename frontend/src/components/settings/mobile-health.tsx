@@ -9,7 +9,9 @@ const errorLabels = { timeout: "Batas waktu", storage: "Penyimpanan foto", recei
 type Queue = { last_attempt_at?: string | null; error_category?: keyof typeof errorLabels | null; ticket: string; state: "observed" | "empty" | "attempted" | "requested"; retry_id?: string; contact: string; oldest_at: string | null; pending: number };
 type Sources = {
   incidents: { pilot_available: boolean; groups: { site: string | null; service: string | null; alerts: { title: string; severity: number }[]; queues: Queue[] }[] };
-  devices: { active: number; versions: Record<string, number>; crash_free_percent: number | null };
+  devices: { active: number; versions: Record<string, number>; crash_free_percent: number | null;
+    diagnostics?: { start: string; end: string; reported_at: string; measured: number; sessions: number } | null;
+  };
   attendance: {
     total: number; accepted: number; unclassified: number; success_percent: number | null;
     sites: Array<{ site: string | null; review: number; rejected: number }>;
@@ -85,7 +87,7 @@ export function MobileHealth({ actor, scopes }: { actor: string; scopes: Record<
         {organizations.map(key => <option key={key} value={key}>{scopes[key]}</option>)}
       </select>
     </label>
-    <p>Statistik 24 jam terakhir, diperbarui tiap 5 menit. Sinkronisasi diperiksa tiap 30 detik saat halaman aktif.</p>
+    <p>Statistik 24 jam terakhir diperbarui tiap 5 menit. Sesi pilot mengikuti periode laporan. Sinkronisasi diperiksa tiap 30 detik saat halaman aktif.</p>
     <Source {...context} name="incidents" title="Insiden dan antrean perangkat">
       {data => <>
         <p>Permintaan dijalankan saat aplikasi aktif dan terhubung. Laporan perangkat tidak membuktikan penerimaan server.</p>
@@ -106,6 +108,11 @@ export function MobileHealth({ actor, scopes }: { actor: string; scopes: Record<
           <ul>{Object.entries(data.versions).map(([version, count]) =>
             <li key={version}>{version === "unknown" ? "Versi tidak dikenal" : version} · {count} perangkat</li>)}</ul>
           <p>Sesi bebas crash · {percentage(data.crash_free_percent)}</p>
+          {data.diagnostics && <div>
+            <p>Cakupan pilot · {data.diagnostics.measured} dari {data.diagnostics.sessions} sesi terukur</p>
+            <p>Periode · {time(data.diagnostics.start)} – {time(data.diagnostics.end)}</p>
+            <p>Kontak diagnostik terlama · {time(data.diagnostics.reported_at)}</p>
+          </div>}
         </>}
       </Source>
       <Source {...context} name="attendance" title="Keberhasilan absensi">

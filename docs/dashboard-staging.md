@@ -16,7 +16,10 @@ Sebelum DDL pertama, fixture mensyaratkan APP_ENV test, URL asyncpg loopback tan
 Gunakan [Compose dashboard](../docker-compose.dashboard-staging.yml) secara mandiri. Jangan gabungkan dengan Compose utama, mobile, pemulihan atau produksi. Mesin operator memerlukan Docker Compose v2.24 atau lebih baru. Jalankan pemeriksaan tanpa memulai service.
 
 ```bash
-python3 scripts/check-staging.py
+# Validasi Compose dan skema login, tanpa menjalankan layanan
+.venv/bin/python scripts/check-staging.py --startup
+# Tes awal dengan PostGIS sementara dan Chromium Playwright lokal
+scripts/mobile-regression.sh passkey
 ```
 
 Pemeriksaan menghasilkan kredensial acak sementara dan memeriksa hasil render tanpa mencetak rahasia. Gunakan akun OS tersendiri di host uji. Untuk penyiapan pertama, buat satu berkas di luar repositori. Generator menolak menimpa berkas lama. Simpan berkas selama volume tersebut dipakai.
@@ -44,6 +47,18 @@ Pastikan nama proyek khusus ini belum digunakan oleh deployment lain. API menjal
 Slot `stage_receipts` harus streaming sebelum API siap. Hanya gunakan volume baru.
 Jangan sambungkan volume replika dari proyek lain. Profil ini menguji replay
 pada satu host. Produksi tetap memerlukan host terpisah. API dan dependensi tidak memublikasikan port. Web hanya menerima koneksi di 127.0.0.1 port 3390 dan menghubungi stage-api melalui /api/v1. Siapkan DNS lokal dan reverse proxy TLS tepercaya untuk https://staging.attendance.test ke port itu dengan Host asli serta X-Forwarded-Proto https. Pertahankan cookie Secure dan MFA. Ikuti prosedur pendaftaran passkey admin pada host khusus. Jangan memakai kredensial nyata, akun pelanggan atau notifikasi eksternal.
+
+## Aktivasi akun awal
+
+Dashboard menggunakan asal HTTPS `https://staging.attendance.test` untuk build, runtime, CORS dan passkey. Akun sintetis awal untuk database baru adalah `admin@dashboard-staging.example.org`. Alamat berakhiran `.test` ditolak skema email login meskipun valid sebagai nama host staging. Bootstrap memeriksa kredensial dengan skema login sebelum membuat pengguna. Bootstrap tidak mengubah akun lama. Jika akun lama tidak valid, gunakan prosedur pemulihan yang sah atau lingkungan sintetis baru dengan volume terpisah dan kosong. Jangan menghapus volume lama.
+
+Untuk staging yang sudah aktif dengan HTTPS tepercaya, ikuti [prosedur verifikasi operator](device-binding.md#phase-4-implementation) memakai akun uji dan kanal independen terverifikasi. Gunakan fungsi Compose di atas dalam terminal privat.
+
+```bash
+dashboard_stage_compose exec stage-api python -m scripts.provision_security --interactive --primary-origin
+```
+
+Jangan salin kode ke log. Setelah pendaftaran passkey, simpan kode pemulihan, masuk, keluar lalu masuk lagi. Tes otomatis `passkey` hanya memakai autentikator virtual, data sintetis dan halaman yang dicegat lokal. Tes ini memeriksa bootstrap dan API FastAPI dengan fixture PostGIS kosong, tanpa menilai DNS, TLS atau reverse proxy sebenarnya.
 
 ## Latihan kegagalan
 

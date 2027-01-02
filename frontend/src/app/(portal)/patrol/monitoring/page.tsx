@@ -106,6 +106,7 @@ export default function PatrolMonitoringPage() {
   return <div className="space-y-5">
     <PageHeader compact title="Monitoring Patroli" description="Pantau putaran, tangani pengecualian, dan telusuri hasil scan."
       actions={canAct && <>
+        {office && <a href={`/patrol/security?office_id=${encodeURIComponent(office)}`} className="text-sm font-semibold text-primary underline">Pos dan buku mutasi</a>}
         {(busy || refreshed > 0) && <p aria-live="polite" className="flex items-center gap-1.5 rounded-full bg-slate-100 px-2.5 py-1 text-xs text-slate-600">
           <Clock3 aria-hidden="true" className="size-3.5 text-emerald-700" />
           {busy ? "Memperbarui…" : `Terakhir diperbarui ${siteTime(new Date(refreshed).toISOString(), DEFAULT_TIMEZONE)} ${zoneLabel(DEFAULT_TIMEZONE)}`}

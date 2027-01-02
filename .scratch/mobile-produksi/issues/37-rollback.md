@@ -43,3 +43,5 @@ Belum diverifikasi. Catat revisi, lingkungan, hasil aktual dibanding target, tau
 Kontrak latihan lokal · Jalankan migrasi maju di PostGIS sementara terverifikasi. Gunakan API kandidat dan snapshot Git 0bab090 secara bergantian pada skema yang sama. Kirim dan ulangi SOS sintetis. Periksa identitas transaksi, respons duplikat dan pembacaan antrean versi terdahulu. Tidak ada downgrade skema, perubahan endpoint, publikasi atau akses ponsel. Kecocokan satu rute belum membuktikan keamanan rollback produksi.
 
 [Hasil latihan dan batas kompatibilitas](../verification-37.md).
+
+Gelombang 9 · Persistensikan satu SOS yang belum pernah terkirim sebelum setiap pergantian API, uji pengiriman pertamanya sesudah pergantian, lalu ulangi transaksi. Tolak kehilangan atau perubahan antrean. [Hasil dan batas](../recovery-wave9.md).

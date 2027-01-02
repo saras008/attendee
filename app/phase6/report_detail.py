@@ -84,6 +84,7 @@ async def personal_views(db, stmt, assignments, start, end, filtered, *, ctx):
     people = {}
     entries = []
     late_dates = defaultdict(list)
+    present_dates = defaultdict(set)
 
     def add(emp, office, day, begins, ends, shift, state, row):
         identity = identities[emp]
@@ -96,7 +97,8 @@ async def personal_views(db, stmt, assignments, start, end, filtered, *, ctx):
         person = people.setdefault(key, {
             "id": key, "number": identity.employee_number, "name": identity.full_name,
             "organization": identity.organization, "division": identity.division, "position": identity.position,
-            "service": identity.service_line, "cells": {}, "present": 0, "late": 0, "early": 0,
+            "worked_days": 0, "work_minutes": 0,
+            "service": (row.service_line_at_entry if row else None) or identity.service_line, "cells": {}, "present": 0, "late": 0, "early": 0,
             "absent": 0, "leave": 0, "late_minutes": 0, "expected": 0, "matched": 0,
         })
         status = row.attendance_status if row else state
@@ -108,6 +110,10 @@ async def personal_views(db, stmt, assignments, start, end, filtered, *, ctx):
         person["leave"] += int(code in ("C", "I", "S"))
         person["present"] += int(code in ("H", "T"))
         person["late"] += int(code == "T")
+        if code in ("H", "T"):
+            present_dates[key].add(day)
+            if not row.overlap:
+                person["work_minutes"] += row.actual_work_minutes or 0
         if code == "T":
             late_dates[key].append(day)
         if row:
@@ -168,6 +174,7 @@ async def personal_views(db, stmt, assignments, start, end, filtered, *, ctx):
         add(r.employee_id, r.office_id, r.attendance_date, r.scheduled_check_in,
             r.scheduled_check_out, r.shift_id, None, r)
     for person in people.values():
+        person["worked_days"] = len(present_dates[person["id"]])
         dates = sorted(late_dates[person["id"]])
         person["repeated"] = any((b - a).days < 30 for a, b in zip(dates, dates[2:]))
         person["rate"] = (round(100 * person["matched"] / person["expected"], 1)

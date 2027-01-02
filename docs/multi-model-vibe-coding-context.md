@@ -39,7 +39,7 @@ and the optional reason in the existing audit log.
 The API runs migrations and bootstrap before starting Uvicorn. Web waits for
 API health. R2 and other external S3-compatible stores are configured through
 the active storage profile or the `ATTENDANCE_EVIDENCE_*` environment variables.
-`docker-compose.prod.yml` layers TLS termination (Caddy), internal-only data
+`docker-compose.prod.yml` layers TLS termination (Nginx), internal-only data
 ports, forced production config/Secure cookies, read-only app containers, and
 resource limits on top of the base stack; `docs/PRODUCTION_DEPLOYMENT.md` is
 the step-by-step manual first-deployment runbook.
@@ -267,7 +267,7 @@ foundation, not a second employee, shift, or attendance system:
   per published shift, overdue work, HR review, and findings repeated in seven days.
   The Cleaning report is a service-specific aggregation, not a claim that the
   existing Reporting core has already been generalized.
-- Camera QR decoding is still a stubbed placeholder. Before/After area-photo
+- Area QR scanning uses mobile_scanner and server-side validation. Physical device testing remains open. Before/After area-photo
   capture, presigned upload, and offline Cleaning activity synchronization are
   implemented on the mobile client using encrypted device-local queues. Queue
   items, image bytes, coordinates, and decrypt-failure backups expire after a

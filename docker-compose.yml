@@ -309,6 +309,9 @@ services:
 
   notifications-worker:
     <<: *queue-worker
+    environment:
+      <<: *queue-environment
+      OPERATIONS_PUSH_ENABLED: ${OPERATIONS_PUSH_ENABLED:-0}
     command: ["python", "-m", "app.jobs.priority_worker", "notifications"]
     healthcheck:
       test: ["CMD", "python", "-m", "app.jobs.priority_worker", "notifications", "--health"]

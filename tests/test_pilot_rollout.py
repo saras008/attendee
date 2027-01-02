@@ -63,6 +63,7 @@ def fixture():
         "build": 10,
         "owner": "synthetic",
         "max_participants": 50,
+        "approved_at": "2026-01-01T00:00:00Z",
         "approval_ref": "EV-1200",
         "blockers": [],
     }
@@ -70,7 +71,7 @@ def fixture():
 
 
 def request():
-    return {
+    data = {
         "pilot": fixture(),
         "candidate": RELEASE,
         "artifact_link": "EV-1300",
@@ -109,6 +110,15 @@ def request():
         "stages": [],
     }
 
+    return sign(data)
+
+
+def sign(data):
+    digest = run({**data, "approvals": {}})["scope_sha256"]
+    for vote in data["approvals"].values():
+        vote["scope_sha256"] = digest
+    return data
+
 
 def run(data):
     if "pilot" in data:
@@ -117,6 +127,27 @@ def run(data):
 
 
 class Tests(unittest.TestCase):
+    def test_night_checkout_and_cross_day_duplicates(self):
+        data = fixture()
+        day = data["days"][5]["metrics"]
+        first = day["cohorts"][0]
+        submitted = (datetime.fromisoformat(day["end"]) - timedelta(hours=3)).isoformat()
+        first["submissions"][0].update(submitted=submitted, eligible_sync=submitted)
+        arrival = first["receipts"][0]
+        arrival["accepted"] = submitted
+        departure = data["days"][6]["metrics"]["cohorts"][0]["receipts"][0]
+        departure.update(
+            action="out",
+            assignment=arrival["assignment"],
+            server_record=arrival["server_record"],
+            restored_record=arrival["server_record"],
+        )
+        self.assertEqual(run(data)["decision"], "review_only")
+        departure["action"] = "in"
+        self.assertIn("day_7:cross_day_duplicate", run(data)["blockers"])
+        departure.update(action="out", assignment=str(UUID(int=8000)))
+        self.assertIn("day_7:cross_day_duplicate", run(data)["blockers"])
+
     def test_fourteen_days(self):
         data = fixture()
         self.assertEqual(run(data)["decision"], "review_only")
@@ -172,6 +203,14 @@ class Tests(unittest.TestCase):
         del data["prerequisites"]["27"]
         self.assertEqual(set(run(data)["blockers"]), {"approvals", "missing_p1"})
 
+    def test_changed_scope_requires_new_approvals(self):
+        data = request()
+        data["rollback_drill"] = "EV-9999"
+        self.assertEqual(run(data)["blockers"], ["approvals"])
+        self.assertEqual(run(sign(data))["decision"], "review_only")
+        data["target_accounts"] = 51
+        self.assertIsNone(run(data)["scope_sha256"])
+
     def test_stage_and_crash(self):
         data = request()
         data["requested_percent"] = 20
@@ -186,9 +225,39 @@ class Tests(unittest.TestCase):
                 "metrics": window(14),
             }
         ]
-        self.assertEqual(run(data)["decision"], "review_only")
+        self.assertIn("approvals", run(data)["blockers"])
+        self.assertEqual(run(sign(data))["decision"], "review_only")
         data["stages"][0]["metrics"]["cohorts"][0]["crashed_sessions"] = 1
         self.assertIn("stage_5:crash_increase", run(data)["blockers"])
+
+    def test_reuse_across_pilot_and_rollout_windows(self):
+        data = request()
+        data["requested_percent"] = 50
+        for n, percent in enumerate([5, 20]):
+            data["stages"].append(
+                {
+                    "percent": percent,
+                    "authentication_ok": True,
+                    "attendance_ok": True,
+                    "queue_reconciled": True,
+                    "audit": f"EV-{n + 7000}",
+                    "metrics": window(n + 14),
+                }
+            )
+        first = data["stages"][0]["metrics"]["cohorts"][0]["receipts"][0]
+        last = data["stages"][1]["metrics"]["cohorts"][0]["receipts"][0]
+        for source in [data["pilot"]["days"][-1]["metrics"]["cohorts"][0]["receipts"][0], first]:
+            saved = last.copy()
+            last["receipt"] = source["receipt"]
+            self.assertIn("stage_20:cross_stage_duplicate", run(data)["blockers"])
+            last.update(saved)
+            last.update(
+                server_record=source["server_record"], restored_record=source["restored_record"]
+            )
+            self.assertIn("stage_20:cross_stage_duplicate", run(data)["blockers"])
+            last.update(assignment=source["assignment"], action="out")
+            self.assertEqual(run(sign(data))["decision"], "review_only")
+            last.update(saved)
 
     def test_scope_and_dates(self):
         data = fixture()
@@ -219,4 +288,4 @@ class Tests(unittest.TestCase):
         stage.update(authentication_ok=False, queue_reconciled=False)
         self.assertIn("stage_50:incident", run(data)["blockers"])
         stage.update(authentication_ok=True, queue_reconciled=True, audit="EV-9001")
-        self.assertEqual(run(data)["decision"], "review_only")
+        self.assertEqual(run(sign(data))["decision"], "review_only")

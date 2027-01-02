@@ -1,6 +1,6 @@
 # 76 · Hitung nilai performa lokasi
 
-Status: needs-triage
+Status: ready-for-agent
 
 Prioritas: P2 · Fase 6 · Lingkup modul terkait
 
@@ -23,8 +23,8 @@ Gunakan definisi pemenuhan ADR 0002 dan pembaruan terpisah ADR 0029. Batasi peru
 ## Verifikasi
 
 - [ ] Reproduksi kondisi awal menggunakan contoh sintetis. Jika sudah terpenuhi, lampirkan regresi tanpa mengulang implementasi.
-- [ ] Bobot tidak berjumlah 100 ditolak dan indikator hilang tidak dianggap kinerja nol.
-- [ ] Uji satu sumber gagal dan pergantian filter saat permintaan belum selesai.
+- [x] Bobot tidak berjumlah 100 ditolak dan indikator hilang tidak dianggap kinerja nol.
+- [x] Uji satu sumber gagal dan pergantian filter saat permintaan belum selesai.
 - [ ] Penuhi [definisi selesai](../acceptance-criteria.md) dan perbarui [pelacak](../implementation-progress.md).
 
 ## Risiko dan pemulihan
@@ -37,6 +37,6 @@ Jika hasil menyimpang dari syarat di atas, tahan aktivasi. Nonaktifkan tampilan 
 
 ## Bukti penyelesaian
 
-Belum dilampirkan. Isi versi, lingkungan, langkah dan hasil aktual, tautan bukti tersamarkan, risiko tersisa dan peninjau.
+[Bukti lokal dan pemulihan](../fase-6/layanan-kinerja.md)
 
 ## Comments

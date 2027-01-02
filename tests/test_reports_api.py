@@ -492,7 +492,12 @@ def test_report_multiple_duties_and_bko(client, seed, enrolled_employee, monkeyp
     details = client.get("/api/v1/reports/attendance?include_detail=true", headers=admin).json()["detail"]
     assert {e["assignment_id"] for e in details["entries"] if e["person"] == emp} == {
         first.json()["id"], second.json()["id"]}
-    assert next(p for p in details["people"] if p["id"] == emp)["matched"] == 2
+    person = next(p for p in details["people"] if p["id"] == emp)
+    assert person["matched"] == person["present"] == 2
+    assert person["worked_days"] == 1
+    assert person["work_minutes"] == sum(
+        e["actual"] or 0 for e in details["entries"] if e["person"] == emp
+    )
     # The third duty can begin tomorrow, including across a month or year boundary.
     relief_date = end.astimezone(JAKARTA).date()
     base["duty_date"] = str(relief_date)

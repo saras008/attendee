@@ -49,7 +49,7 @@ export interface PermissionsPayload {
   is_super_admin: boolean;
   is_auditor: boolean;
   can_read_all: boolean;
-  permissions: Record<PermissionKey, boolean> & { "reports.photo_export"?: boolean };
+  permissions: Record<PermissionKey, boolean> & { "dashboard.security"?: boolean; "dashboard.cleaning"?: boolean; "reports.photo_export"?: boolean };
   reports_modes?: ReportMode[];
   reports_monitoring_source?: "summary" | "client_portal" | null;
 }
@@ -893,7 +893,7 @@ export interface PatrolRouteSkip {
   route_assignment_id: string;
   checkpoint_id: string;
   checkpoint_name: string;
-  reason: "not_scanned" | "access_blocked" | "safety" | "other";
+  reason: "not_scanned" | "access_blocked" | "safety" | "other" | "technical";
   note: string | null;
   created_at: string;
 }
@@ -1077,6 +1077,7 @@ export interface PersonalReport {
     id: string; number: string; name: string; organization: string; division: string | null;
     position: string | null; service: string; cells: Record<string, number[]>;
     present: number; late: number; early: number; absent: number; leave: number;
+    worked_days?: number; work_minutes?: number;
     expected: number | null; repeated: boolean; rate: number | null;
   }>;
   late_people: number;

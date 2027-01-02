@@ -53,6 +53,20 @@ class PilotTests(unittest.TestCase):
         self.receipts[0]["action"] = "out"
         self.assertEqual(self.report()["duplicates"], 0)
 
+    def test_checkout_updates_same_attendance_record(self):
+        first, second = self.receipts[:2]
+        second.update(
+            action="out",
+            assignment=first["assignment"],
+            server_record=first["server_record"],
+            restored_record=first["server_record"],
+        )
+        self.assertEqual(self.report()["duplicates"], 0)
+        second["assignment"] = self.receipts[2]["assignment"]
+        self.assertEqual(self.report()["duplicates"], 1)
+        second["action"] = "in"
+        self.assertGreaterEqual(self.report()["duplicates"], 1)
+
     def test_technical(self):
         for n in range(2, 7):
             self.receipts.pop()

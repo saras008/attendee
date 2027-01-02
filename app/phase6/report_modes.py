@@ -31,7 +31,7 @@ EDITION_STEPS = {
 
 def can_read_rekap(ctx: TenantContext) -> bool:
     if ctx.is_client_viewer:
-        return True
+        return ctx.pic_contract_id is None
     return bool(ctx.roles & REPORTS_READ_ROLES or (
         ctx.roles & {BUJP_ADMIN, KORLAP, SQUAD_LEADER} and (ctx.office_ids or ctx.employee_office_ids)
     ))

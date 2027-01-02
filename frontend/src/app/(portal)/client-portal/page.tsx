@@ -14,6 +14,8 @@ import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import { type ReactNode, useCallback, useEffect, useMemo, useState } from "react";
 
+import { AggregatePortal } from "./aggregate";
+import { Settlement } from "./settlement";
 import { PageHeader } from "@/components/shared/page-header";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -198,6 +200,10 @@ export default function ClientPortalPage() {
   if (can("driver.portal_only")) redirect("/driver/portal");
   if (!session || !can("client_portal.read") || session.permissions.release_features?.client_portal !== true) notFound();
   const { user_id, organization_id, release_features } = session.permissions;
+  if (session.permissions.roles.includes("client_viewer")) {
+    const scope = JSON.stringify([user_id, organization_id, session.permissions.office_ids, release_features]);
+    return <><Settlement scope={scope} /><AggregatePortal key={scope} scope={scope} driver={can("driver.reports")} /></>;
+  }
   return <ActivePortal key={JSON.stringify([user_id, organization_id, release_features])} />;
 }
 

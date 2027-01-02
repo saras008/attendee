@@ -66,7 +66,7 @@ services:
       WEB_MFA_ENABLED: "true"
       DEVICE_WEB_BFF_KEY: ${STAGE_BFF_KEY:?Generate staging credentials}
       SECRET_KEY: ${STAGE_SECRET_KEY:?Generate staging credentials}
-      BOOTSTRAP_ADMIN_EMAIL: admin@staging.attendance.test
+      BOOTSTRAP_ADMIN_EMAIL: admin@dashboard-staging.example.org
       BOOTSTRAP_ADMIN_PASSWORD: ${STAGE_ADMIN_PASSWORD:?Generate staging credentials}
       DATABASE_URL: postgresql+asyncpg://stage:${STAGE_DB_PASSWORD}@stage-db:5432/attendance_staging
       REDIS_URL: redis://:${STAGE_REDIS_PASSWORD}@stage-cache:6379/0
@@ -92,6 +92,7 @@ services:
         NEXT_PUBLIC_APP_URL: https://staging.attendance.test
         NEXT_PUBLIC_PREVIEW_PAGES_ENABLED: "false"
     environment:
+      APP_URL: https://staging.attendance.test
       BACKEND_ORIGIN: http://stage-api:8000
       BACKEND_BASE_PATH: /api/v1
       NEXT_PUBLIC_APP_URL: https://staging.attendance.test

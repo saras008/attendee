@@ -28,6 +28,7 @@ from app.models.entities import (
     RosterAssignment, RosterPost, Shift, ShiftRotation, ShiftRotationAssignment, ShiftRotationItem,
     SosEvent, PersonalBinding, User, UserDevice, UserRole, WorkSchedule,
 )
+from app.phase6.service_access import actor_line
 from app.permissions.context import (
     AUDITOR, BIOMETRIC_AUDIT_ROLES, BIOMETRIC_DETAIL_ROLES, BIOMETRIC_READ_ROLES,
     BUJP_ADMIN, CLIENT_VIEWER, EMPLOYEE, EMPLOYEE_METRICS_ROLES, EMPLOYEE_READ_ROLES,
@@ -174,15 +175,19 @@ async def permissions_payload(db: AsyncSession, ctx: TenantContext) -> dict[str,
         "patrol.read": bool(roles & {SUPER_ADMIN, HR_ADMIN, OFFICE_ADMIN, SUPERVISOR, SQUAD_LEADER, BUJP_ADMIN, KORLAP, AUDITOR, EMPLOYEE}),
         "sos.write": bool(roles & {SUPER_ADMIN, HR_ADMIN, OFFICE_ADMIN, SUPERVISOR, SQUAD_LEADER, BUJP_ADMIN, KORLAP, EMPLOYEE}),
     }
+    if ctx.can_read_dashboard:
+        from app.phase6.service_access import active_pairs
+        pairs = await active_pairs(db, ctx)
+        active = {line for _, line in pairs}
+        permissions["dashboard.security"] = "security" in active
+        permissions["dashboard.cleaning"] = "cleaning" in active
+        permissions["patrol.read"] &= "security" in active
     effective_office_ids = sorted(ctx.report_office_ids)
     organization = await db.get(Organization, ctx.organization_id)
     permissions["driver.reports"], permissions["driver.portal_only"] = await driver_report_access(db, ctx, organization)
     permissions["driver.outsourcing"] = bool(organization and organization.driver_enabled and organization.driver_outsourcing)
-    permissions["driver.monitor"] = bool(
-        organization and organization.driver_enabled and organization.status == "active" and not organization.deleted_at
-        and not ctx.is_client_viewer and not ctx.is_auditor and any(
-            g.organization_id == ctx.organization_id and (g.name == SUPERVISOR or g.name == HR_ADMIN and not g.office_id)
-            for g in ctx.grants))
+    from app.driver.scope import monitor_enabled
+    permissions["driver.monitor"] = await monitor_enabled(db, ctx, organization)
     driver_admin = ctx.is_super_admin
     if not driver_admin and HR_ADMIN in roles:
         hr_orgs = [grant.organization_id for grant in ctx.all_grants if grant.name == HR_ADMIN and grant.office_id is None]
@@ -947,6 +952,9 @@ async def _dashboard_client_service_overview(
             else literal(False)
         )
 
+    line = await actor_line(db, ctx)
+    if line:
+        conditions.append(ClientServiceContract.service_line == line)
     contract_join = (
         ClientServiceContract.__table__
         .join(
@@ -1208,6 +1216,9 @@ async def dashboard_payload(
         selected_org_ids = [office.organization_id]
 
     employee_scope = scoped_employee_ids(ctx)
+    dashboard_line = await actor_line(db, ctx)
+    if dashboard_line:
+        employee_scope = employee_scope.where(Employee.service_line == dashboard_line)
     if selected_org_ids is not None:
         employee_scope = select(Employee.id).where(
             Employee.id.in_(employee_scope), Employee.organization_id.in_(selected_org_ids)
@@ -2044,26 +2055,13 @@ async def report_payload(
             "generated_at": datetime.now(timezone.utc), "aggregate_only": True,
         }
 
-    expected_employee_stmt = select(Employee.id).where(
-        Employee.id.in_(report_employee_ids(ctx)),
-        Employee.status == "active",
-        Employee.employment_status == "active",
-    )
+    # Authorize the actor today, then scope each duty by its historical site.
+    # Filtering by the employee's current primary site erases transfers and exits.
+    expected_employee_stmt = report_employee_ids(ctx)
     if selected_people is not None:
         expected_employee_stmt = expected_employee_stmt.where(Employee.id.in_(selected_people))
     if organization_id:
-        expected_employee_stmt = expected_employee_stmt.where(
-            Employee.organization_id == organization_id
-        )
-    if office_id:
-        expected_employee_stmt = expected_employee_stmt.where(
-            Employee.id.in_(
-                select(EmployeeOffice.employee_id).where(
-                    EmployeeOffice.organization_id == Employee.organization_id,
-                    EmployeeOffice.office_id == office_id,
-                )
-            )
-        )
+        expected_employee_stmt = expected_employee_stmt.where(Employee.organization_id == organization_id)
     if department_id:
         expected_employee_stmt = expected_employee_stmt.where(
             Employee.department_id == department_id
@@ -2778,7 +2776,7 @@ async def list_roles(db: AsyncSession) -> list[dict[str, Any]]:
             "biometrics": [],
             "roster": ["lihat"],
             "reports": ["lihat"],
-            "billing": ["lihat"],
+            "billing": [],
             "audit": [],
         },
         KORLAP: {

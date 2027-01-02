@@ -42,3 +42,5 @@ Ikuti [prosedur perubahan](../implementation-plan.md) bila skema atau kontrak be
 ## Comments
 
 31 Desember 2026 · Codex memverifikasi isolasi lokal dan reproduksi APK dari ZIP. Status triage tetap terpisah dari penyelesaian. CI remote menunggu sinkronisasi revisi yang disetujui.
+
+Gelombang 8 · [Pemeriksaan startup dan login](../integration-wave8.md) menolak kredensial yang tidak dapat dipakai untuk masuk. Alamat bootstrap sintetis dipisahkan untuk dashboard dan mobile. Akun lama tidak ditimpa.

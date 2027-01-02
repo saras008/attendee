@@ -1,6 +1,6 @@
 # 77 · Satukan pengaduan lintas layanan
 
-Status: needs-triage
+Status: ready-for-agent
 
 Prioritas: P1 · Fase 6 · Lingkup modul terkait
 
@@ -22,9 +22,9 @@ Gunakan definisi pemenuhan ADR 0002 dan pembaruan terpisah ADR 0029. Batasi peru
 
 ## Verifikasi
 
-- [ ] Reproduksi kondisi awal menggunakan contoh sintetis. Jika sudah terpenuhi, lampirkan regresi tanpa mengulang implementasi.
-- [ ] Pembukaan kembali mempertahankan kronologi dan komentar internal tetap tersembunyi.
-- [ ] Uji satu sumber gagal dan pergantian filter saat permintaan belum selesai.
+- [x] Reproduksi kondisi awal menggunakan contoh sintetis. Jika sudah terpenuhi, lampirkan regresi tanpa mengulang implementasi.
+- [x] Pembukaan kembali mempertahankan kronologi dan komentar internal tetap tersembunyi.
+- [x] Uji satu sumber gagal dan pergantian filter saat permintaan belum selesai.
 - [ ] Penuhi [definisi selesai](../acceptance-criteria.md) dan perbarui [pelacak](../implementation-progress.md).
 
 ## Risiko dan pemulihan
@@ -37,6 +37,6 @@ Jika hasil menyimpang dari syarat di atas, tahan aktivasi. Nonaktifkan tampilan 
 
 ## Bukti penyelesaian
 
-Belum dilampirkan. Isi versi, lingkungan, langkah dan hasil aktual, tautan bukti tersamarkan, risiko tersisa dan peninjau.
+[Bukti sintetis, batas dan pemulihan](../fase-6/driver-pengaduan.md) · [Verifikasi kontrak dan pencabutan akses](../fase-7/kontrak-69-77.md)
 
 ## Comments

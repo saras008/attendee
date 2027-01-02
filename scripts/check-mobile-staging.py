@@ -1,9 +1,10 @@
 """Inspect only a synthetic Compose rendering. Do not contact a Docker daemon."""
+import argparse
 import json
 import os
-from pathlib import Path
 import subprocess
 import tempfile
+from pathlib import Path
 from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -41,6 +42,9 @@ def inspect(model):
     check(cache.password == services["staging-cache"]["environment"]["REDISCLI_AUTH"], "Redis binding")
     values = {db.password, cache.password, env["SECRET_KEY"], env["BOOTSTRAP_ADMIN_PASSWORD"]}
     check(len(values) == 4 and all(v and len(v) >= 32 for v in values), "credential separation")
+    check(env.get("BOOTSTRAP_ADMIN_EMAIL") == "admin@mobile-staging.example.org", "synthetic admin")
+    check(all(env.get(k) == "false" for k in ("DEVICE_NOTIFICATIONS_ENABLED", "BIOMETRIC_ENABLED",
+                                             "ATTENDANCE_EVIDENCE_ENABLED")), "external or sensitive features")
     check(env["ATTENDANCE_EVIDENCE_STORAGE_BACKEND"] == "local" and
           any(v["source"] == "staging_photos" and v["target"] == env["ATTENDANCE_EVIDENCE_LOCAL_DIR"]
               for v in api["volumes"]), "photo volume")
@@ -49,14 +53,22 @@ def inspect(model):
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--startup", action="store_true", help="Validate API settings with project dependencies")
+    args = parser.parse_args()
     with tempfile.TemporaryDirectory() as directory:
-        env = dict(PATH=os.environ["PATH"], HOME=os.environ["HOME"], XDG_CONFIG_HOME=directory)
+        env = {"PATH": os.environ["PATH"], "HOME": os.environ["HOME"], "XDG_CONFIG_HOME": directory}
         subprocess.run(["scripts/staging.sh", "init"], cwd=ROOT, env=env, check=True)
         config = Path(directory, "smart-attendance", "staging.env")
         check(config.stat().st_mode & 0o777 == 0o600, "file mode")
         result = subprocess.run(["docker", "compose", "--env-file", str(config), "-f",
                                  "docker-compose.mobile-staging.yml", "config", "--format", "json"],
-                                cwd=ROOT, env=env, capture_output=True)
+                                cwd=ROOT, env=env, capture_output=True, check=False)
         check(result.returncode == 0, "render")
-        inspect(json.loads(result.stdout))
+        model = json.loads(result.stdout)
+        inspect(model)
+        if args.startup:
+            from staging_startup import check_startup
+
+            check_startup(model["services"]["staging-api"]["environment"])
     print("Mobile staging isolation checks passed")

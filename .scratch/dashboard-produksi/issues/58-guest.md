@@ -1,6 +1,6 @@
 # 58 · Kelola kunjungan lokasi
 
-Status: needs-triage
+Status: ready-for-agent
 
 Prioritas: P2 · Fase 6 · Lingkup modul terkait
 
@@ -22,10 +22,10 @@ Kebutuhan pengganti tetap satu. Terapkan ADR 0031 untuk interval dan ADR 0015 un
 
 ## Verifikasi
 
-- [ ] Reproduksi kondisi awal menggunakan contoh sintetis. Jika sudah terpenuhi, lampirkan regresi tanpa mengulang implementasi.
-- [ ] Daftar darurat hanya berisi tamu aktif dan data kedaluwarsa ditangani sesuai retensi.
-- [ ] Uji penugasan bertabrakan dan serah terima tanpa penerima.
-- [ ] Penuhi [definisi selesai](../acceptance-criteria.md) dan perbarui [pelacak](../implementation-progress.md).
+- [x] Reproduksi kondisi awal menggunakan contoh sintetis. Jika sudah terpenuhi, lampirkan regresi tanpa mengulang implementasi.
+- [x] Daftar darurat hanya berisi tamu aktif dan data kedaluwarsa ditangani sesuai retensi.
+- [x] Uji penugasan bertabrakan dan serah terima tanpa penerima.
+- [x] Penuhi [definisi selesai](../acceptance-criteria.md) dan perbarui [pelacak](../implementation-progress.md).
 
 ## Risiko dan pemulihan
 
@@ -37,6 +37,8 @@ Jika hasil menyimpang dari syarat di atas, tahan aktivasi. Hentikan perubahan tu
 
 ## Bukti penyelesaian
 
-Belum dilampirkan. Isi versi, lingkungan, langkah dan hasil aktual, tautan bukti tersamarkan, risiko tersisa dan peninjau.
+[Bukti sintetis, batas dan pemulihan](../fase-6/security-55-60.md)
 
 ## Comments
+
+[Verifikasi Fase 7](../fase-7/verifikasi-74.md) · Lulus lokal, persetujuan retensi 10 tertunda.

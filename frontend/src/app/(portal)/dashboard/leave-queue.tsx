@@ -10,7 +10,7 @@ import { toQueryString } from "@/lib/utils";
 
 import { leaveLabels, number, type Summary } from "./model";
 
-export function LeaveQueueCard({ data, zone }: { data: Summary; zone: string }) {
+export function LeaveQueueCard({ data, zone }: { data: Pick<Summary, "leave_queue" | "leave_pending">; zone: string }) {
   const formatter = timestampIn(zone);
   return (
     <Card className="ops-panel">

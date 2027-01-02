@@ -45,3 +45,5 @@ Belum diverifikasi. Catat revisi, lingkungan, hasil aktual dibanding target, tau
 Kontrak uji lokal · Gunakan API ASGI dalam proses, basis PostGIS sementara dan berkas bukti sementara. Siapkan 50 identitas sintetis dan sesi sah, tahan kiriman lalu lepaskan antrean bersama, batasi konkurensi, ukur waktu hingga respons dan rekonsiliasi ID serta isi bukti. Inferensi memakai layanan uji deterministik. Tanpa perubahan API atau skema.
 
 [Uji lokal 24](../verification-24.md) lulus pada 50 pengguna sintetis, 50 transaksi unik dan 50 pengiriman ulang, tanpa kehilangan bukti atau transaksi ganda. P95 sejak pelepasan antrean 26,1218 detik. Kapasitas model nyata dan beban gabungan di lingkungan khusus belum terbukti.
+
+Gelombang 11 · [Bukti HTTP dua proses dan Redis](../capacity-wave11.md). Hasil lokal belum mengesahkan kapasitas produksi.

@@ -1,6 +1,6 @@
 # 56 · Verifikasi patroli per putaran
 
-Status: needs-triage
+Status: ready-for-agent
 
 Prioritas: P1 · Fase 6 · Lingkup modul terkait
 
@@ -22,10 +22,10 @@ Jaga urutan kejadian dan identitas petugas pada saat kejadian. Batasi perubahan 
 
 ## Verifikasi
 
-- [ ] Reproduksi kondisi awal menggunakan contoh sintetis. Jika sudah terpenuhi, lampirkan regresi tanpa mengulang implementasi.
-- [ ] Pergantian petugas tidak menggandakan checkpoint atau menghilangkan pemindai pertama.
-- [ ] Uji pergantian petugas dan keterlambatan pengiriman lintas shift.
-- [ ] Penuhi [definisi selesai](../acceptance-criteria.md) dan perbarui [pelacak](../implementation-progress.md).
+- [x] Reproduksi kondisi awal menggunakan contoh sintetis. Jika sudah terpenuhi, lampirkan regresi tanpa mengulang implementasi.
+- [x] Pergantian petugas tidak menggandakan checkpoint atau menghilangkan pemindai pertama.
+- [x] Uji pergantian petugas dan keterlambatan pengiriman lintas shift.
+- [x] Penuhi [definisi selesai](../acceptance-criteria.md) dan perbarui [pelacak](../implementation-progress.md).
 
 ## Risiko dan pemulihan
 
@@ -37,7 +37,7 @@ Jika hasil menyimpang dari syarat di atas, tahan aktivasi. Alihkan ke prosedur p
 
 ## Bukti penyelesaian
 
-Belum dilampirkan. Isi versi, lingkungan, langkah dan hasil aktual, tautan bukti tersamarkan, risiko tersisa dan peninjau.
+[Bukti sintetis, batas dan pemulihan](../fase-6/security-55-60.md)
 
 ## Comments
 

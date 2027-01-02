@@ -97,6 +97,44 @@ async def queue_trip_alerts(db, org, now):
                     await notify_trip(db, trip, alert, "Perjalanan Anda melewati batas durasi.", to_driver=True)
 
 
+async def consecutive_duties(db, org, rows):
+    """Use work dates so a night shift counts once even after midnight."""
+    from collections import defaultdict
+
+    from app.models.entities import AttendanceRecord as Record
+
+    checks = {}
+    for row, _ in rows:
+        rules = row.policy_snapshot or {}
+        days = rules.get("driver_consecutive_days")
+        if (rules.get("driver_outsourcing") and row.attendance_date and days
+                and row.attendance_status not in {"rejected", "cancelled"}):
+            checks[row.id] = (row.employee_id, row.attendance_date, days)
+    if not checks:
+        return set()
+    worked = defaultdict(set)
+    history = await db.execute(
+        select(Record.employee_id, Record.attendance_date).where(
+            Record.organization_id == org.id,
+            Record.employee_id.in_({person for person, _, _ in checks.values()}),
+            Record.attendance_date.between(
+                min(day - timedelta(days=n - 1) for _, day, n in checks.values()),
+                max(day for _, day, _ in checks.values()),
+            ),
+            Record.service_line_at_entry == "driver",
+            Record.check_in_status == "accepted",
+            Record.actual_check_in.is_not(None),
+            Record.attendance_status.not_in(("rejected", "cancelled")),
+        )
+    )
+    for person, day in history:
+        worked[person].add(day)
+    return {
+        key for key, (person, day, n) in checks.items()
+        if all(day - timedelta(days=i) in worked[person] for i in range(n))
+    }
+
+
 async def queue_open_duties(db, org, now):
     from app.models.entities import AttendanceRecord as Record, DriverPermit
 
@@ -104,8 +142,20 @@ async def queue_open_duties(db, org, now):
         .where(Record.organization_id == org.id, Employee.organization_id == org.id,
                Record.service_line_at_entry == "driver", Record.actual_check_in.is_not(None),
                Record.actual_check_out.is_(None), Record.check_in_status == "accepted", Employee.user_id.is_not(None)))
+    rows = rows.all()
+    consecutive = await consecutive_duties(db, org, rows)
     scope = None
     for record, user in rows:
+        if record.id in consecutive:
+            scope = scope or await for_organization(db, org.id)
+            recipients, _ = scope.recipients(record.office_id, record.employee_id)
+            for recipient in recipients | {user}:
+                await db.execute(insert(PolicyNotice).values(
+                    organization_id=org.id, user_id=recipient,
+                    event=f"driver-days:{record.employee_id}:{record.attendance_date}",
+                    message="Batas peringatan hari kerja beruntun tercapai. Tinjau jadwal istirahat.",
+                    email_pending=False, push_pending=True,
+                ).on_conflict_do_nothing(constraint="uq_policy_notice"))
         rules = record.policy_snapshot or {}
         if rules.get("driver_outsourcing") and now >= record.actual_check_in + timedelta(minutes=rules["driver_max_minutes"]):
             scope = scope or await for_organization(db, org.id)
@@ -141,15 +191,6 @@ async def queue_open_duties(db, org, now):
 
 
 async def contract_expiry(db, org, now):
-    from app.driver.placements import contracts
-    from app.models.entities import ClientServiceContract as Contract
-    today = now.astimezone(ZoneInfo(org.timezone)).date()
-    scope = await for_organization(db, org.id)
-    for c, company, office in await db.execute(contracts(org.id).where(
-            Contract.end_date.in_([today + timedelta(days=n) for n in (60, 30, 14, 7)]))):
-        days = (c.end_date - today).days
-        for user in scope.hr:
-            await db.execute(insert(PolicyNotice).values(
-                organization_id=org.id, user_id=user, event=f"driver-contract:{c.id}:{c.end_date}:{days}",
-                message=f"Kontrak Driver {company} · {office} berakhir dalam {days} hari. Tinjau penempatan.",
-                email_pending=False, push_pending=True).on_conflict_do_nothing(constraint="uq_policy_notice"))
+    from app.site_clients.lifecycle import queue_renewals
+
+    await queue_renewals(db, now, driver_org=org.id)

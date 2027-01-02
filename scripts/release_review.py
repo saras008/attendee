@@ -8,15 +8,44 @@ import os
 import re
 import subprocess
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from scripts.mobile_uat import FIELDS, evaluate
 
 JOBS = {"backend", "frontend", "mobile", "security", "recovery", "staging"}
 
 
+def unique(pairs):
+    data = dict(pairs)
+    if len(data) != len(pairs):
+        raise ValueError("Duplicate key")
+    return data
+
+
 def require(value, message):
     if not value:
         raise ValueError(message)
+
+
+def require_staging_endpoint(endpoint):
+    require(isinstance(endpoint, str), "Missing staging endpoint")
+    host = urlsplit(endpoint).hostname or ""
+    require(
+        re.fullmatch(r"https://[a-z0-9.-]+(?::[0-9]+)?/api/v1/?", endpoint)
+        and {"staging", "stg"}.intersection(re.split("[.-]", host))
+        and not host.endswith(
+            (
+                ".test",
+                ".invalid",
+                ".example",
+                ".localhost",
+                ".example.org",
+                ".example.net",
+                ".example.com",
+            )
+        ),
+        "Expected real staging endpoint",
+    )
 
 
 def receipt(jobs, api, mobile, ref):
@@ -83,10 +112,22 @@ def main():
     parser.add_argument("--pin")
     args = parser.parse_args()
     api = git("rev-parse", "HEAD")
-    mobile = git("rev-parse", "HEAD:mobile")
+    mobile = git("rev-parse", f"{api}:mobile")
+    require(
+        git("ls-tree", api, "--", "mobile") == f"160000 commit {mobile}\tmobile",
+        "Mobile revision must be a submodule commit",
+    )
     if args.ci:
+        require(os.environ.get("GITHUB_SHA") == api, "Unexpected CI checkout")
+        require(
+            os.environ.get("GITHUB_EVENT_NAME") in {"push", "workflow_dispatch"},
+            "Unexpected CI event",
+        )
         result = receipt(
-            json.loads(os.environ["JOB_RESULTS"]), api, mobile, os.environ["GITHUB_REF"]
+            json.loads(os.environ["JOB_RESULTS"], object_pairs_hook=unique),
+            api,
+            mobile,
+            os.environ["GITHUB_REF"],
         )
     else:
         if not all((args.folder, args.receipt, args.uat, args.pin)):
@@ -94,9 +135,15 @@ def main():
         require(not git("status", "--porcelain", "--ignore-submodules=none"), "Uncommitted changes")
         require(git("-C", "mobile", "rev-parse", "HEAD") == mobile, "Unexpected mobile checkout")
         folder = args.folder.resolve()
-        pair = json.loads((folder / "verification.json").read_text())
+        pair = json.loads((folder / "verification.json").read_text(), object_pairs_hook=unique)
         result = review(
-            json.loads(args.receipt.read_text()), pair, folder, args.uat, args.pin, api, mobile
+            json.loads(args.receipt.read_text(), object_pairs_hook=unique),
+            pair,
+            folder,
+            args.uat,
+            args.pin,
+            api,
+            mobile,
         )
         # Recheck actual Android manifests and signatures, independent of the JSON.
         subprocess.run(

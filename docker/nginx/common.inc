@@ -1,0 +1,13 @@
+resolver 127.0.0.11 valid=10s ipv6=off;
+client_max_body_size 100m;
+proxy_http_version 1.1;
+proxy_set_header Host $host;
+proxy_set_header X-Real-IP $remote_addr;
+proxy_set_header X-Forwarded-For $remote_addr;
+proxy_set_header X-Forwarded-Host $host;
+proxy_set_header X-Forwarded-Proto $scheme;
+proxy_set_header Forwarded "";
+proxy_buffering off;
+gzip on;
+gzip_types application/json text/css application/javascript;
+server_tokens off;

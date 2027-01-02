@@ -1,0 +1,13 @@
+#!/bin/sh
+set -eu
+hostname_from_url() {
+    host=${1#https://}
+    host=${host%/}
+    case "$host" in
+        ''|*[!a-zA-Z0-9.-]*) echo "Invalid HTTPS hostname" >&2; exit 1 ;;
+    esac
+    echo "$host"
+}
+APP_HOST=$(hostname_from_url "$APP_URL")
+API_HOST=$(hostname_from_url "${API_URL:-$APP_URL}")
+export APP_HOST API_HOST

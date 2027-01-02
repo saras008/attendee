@@ -3,12 +3,14 @@
 import asyncio
 import hashlib
 import json
+import os
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from app.core.cluster import database_connect_args
 from app.core.config import get_settings
+from app.core.pool_limits import api_limits
 
 
 def fingerprint(kind, payload):
@@ -84,6 +86,13 @@ async def wait_replay(conn, slot):
 _pool = None
 
 
+async def close_receipt_pool():
+    global _pool
+    pool, _pool = _pool, None
+    if pool is not None:
+        await pool.dispose()
+
+
 async def confirmed(settings):
     global _pool
     if not settings.receipt_standby.strip():
@@ -91,9 +100,13 @@ async def confirmed(settings):
     try:
         async with asyncio.timeout(5):
             if _pool is None:
+                config = get_settings()
+                _, limits = api_limits(os.environ, cluster=bool(config.cluster_node))
                 _pool = create_async_engine(
-                    get_settings().database_url, pool_size=4, max_overflow=0, pool_pre_ping=True,
-                    connect_args=database_connect_args(get_settings()),
+                    config.database_url,
+                    pool_pre_ping=True,
+                    connect_args=database_connect_args(config),
+                    **limits,
                 )
             async with _pool.connect() as conn:
                 await wait_replay(conn, settings.receipt_standby)

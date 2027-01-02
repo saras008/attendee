@@ -1,6 +1,6 @@
 # 54 · Batasi dashboard per layanan
 
-Status: needs-triage
+Status: ready-for-agent
 
 Prioritas: P0 · Fase 6 · Lingkup modul terkait
 
@@ -23,8 +23,8 @@ Gunakan definisi pemenuhan ADR 0002 dan pembaruan terpisah ADR 0029. Batasi peru
 ## Verifikasi
 
 - [ ] Reproduksi kondisi awal menggunakan contoh sintetis. Jika sudah terpenuhi, lampirkan regresi tanpa mengulang implementasi.
-- [ ] Akun Cleaning tidak melihat atau mengambil data Security dan sumber belum aktif tidak tampil nol.
-- [ ] Uji satu sumber gagal dan pergantian filter saat permintaan belum selesai.
+- [x] Akun Cleaning tidak melihat atau mengambil data Security dan sumber belum aktif tidak tampil nol.
+- [x] Uji satu sumber gagal dan pergantian filter saat permintaan belum selesai.
 - [ ] Penuhi [definisi selesai](../acceptance-criteria.md) dan perbarui [pelacak](../implementation-progress.md).
 
 ## Risiko dan pemulihan
@@ -37,6 +37,6 @@ Jika hasil menyimpang dari syarat di atas, tahan aktivasi. Nonaktifkan tampilan 
 
 ## Bukti penyelesaian
 
-Belum dilampirkan. Isi versi, lingkungan, langkah dan hasil aktual, tautan bukti tersamarkan, risiko tersisa dan peninjau.
+[Bukti lokal dan pemulihan](../fase-6/layanan-kinerja.md)
 
 ## Comments

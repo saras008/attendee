@@ -12,7 +12,7 @@ import type { Paginated, PatrolAssignmentProgress, SecurityScheduleOption } from
 import { siteTime, statuses, type Round, type Scan } from "./models";
 
 const pointStatus = { scanned: "Dipindai", skipped: "Terlewat", missing: "Belum dikunjungi" };
-const skipReasons: Record<string, string> = { not_scanned: "Tidak dipindai", access_blocked: "Akses tertutup", safety: "Keselamatan", other: "Lainnya" };
+const skipReasons: Record<string, string> = { not_scanned: "Tidak dipindai", access_blocked: "Akses tertutup", technical: "Kendala teknis atau QR rusak", safety: "Keselamatan", other: "Lainnya" };
 
 export function RoundDetail({ round, onClose }: { round: Round; onClose: () => void }) {
   const client = useQueryClient();

@@ -533,6 +533,10 @@ async def role(
     account = await db.scalar(
         viewer_accounts(organization_id).where(User.id == user).with_for_update()
     )
+    from app.models.pic import PicRequest
+
+    if await db.scalar(select(PicRequest.id).where(PicRequest.user_id == user)):
+        raise ForbiddenError("Profil PIC umum tidak memberikan kewenangan Driver.")
     if not account or user == ctx.user.id:
         raise ForbiddenError("Gunakan akun Viewer aktif organisasi ini.")
     member = await db.scalar(

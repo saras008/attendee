@@ -45,6 +45,11 @@ async def operations(db, ctx, start, end, organization_id, office_id):
                          or_(Contract.end_date.is_(None), Contract.end_date >= today)])
         filters.append(select(Contract.id).where(*contract).correlate(R).exists())
     else:
+        if ctx.can_read_dashboard:
+            from app.phase6.service_access import actor_line
+            line = await actor_line(db, ctx)
+            if line:
+                filters.append(R.service_line == line)
         filters.append(R.employee_id.in_(services.report_employee_ids(ctx).correlate(None)))
         if not ctx.is_super_admin:
             filters.append(R.organization_id.in_(ctx.organization_ids))
@@ -157,6 +162,26 @@ async def operations(db, ctx, start, end, organization_id, office_id):
             review.payload["decision"] == "accepted" if review else not area.inspection_required
         ):
             duties[rid]["completed"] += 1
+    if not ctx.is_client_viewer and ctx.can_read_dashboard:
+        from app.models.site_performance import WorkOutput
+        agreements = {k[2] for k in groups if k[1] == "manpower" and k[2]}
+        if agreements:
+            totals = defaultdict(lambda: [0, 0])
+            for item in await db.scalars(select(WorkOutput).where(
+                WorkOutput.contract_id.in_(agreements), WorkOutput.duty_date.between(start, end),
+                WorkOutput.rejected.is_not(None),
+            )):
+                group = (item.office_id, "manpower", item.contract_id)
+                if group not in groups or not set(item.members) <= {str(p) for p in people[group]}:
+                    continue
+                values = totals[group, item.task, item.unit, item.conditions]
+                values[0] += item.reported - item.rejected
+                values[1] += item.target
+            for (group, task, unit, conditions), (accepted, target) in totals.items():
+                groups[group].setdefault("productivity", []).append({
+                    "task": task, "unit": unit, "conditions": conditions, "accepted": accepted,
+                    "target": target, "percent": round(100 * accepted / target, 2),
+                })
     for key, g in groups.items():
         g["shortfall"] = g["scheduled"] - g["present"]
         g["people"] = len(people[key])

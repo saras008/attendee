@@ -736,6 +736,8 @@ async def submit_checklist(
     ).with_for_update())
     row = await _authorize_area_assignment(db, ctx, payload.area_assignment_id)
     assignment, area, roster_assignment, *_ = row
+    if area.qr_policy and ctx.employee_id != roster_assignment.employee_id:
+        await _authorize_area_assignment(db, ctx, assignment.id, allow_manager=False)
     allowed_codes = {item["code"] for item in assignment.checklist_snapshot}
     completed_codes = set(payload.completed_item_codes)
     if len(completed_codes) != len(payload.completed_item_codes):
@@ -755,35 +757,36 @@ async def submit_checklist(
     retry = next((activity for activity in activities if activity.idempotency_key == payload.idempotency_key), None)
     if retry and retry.payload.get("_request_digest") != fingerprint("checklist", payload):
         raise ConflictError("Isi checklist berbeda dari pengiriman pertama.")
-    if shared and retry:
-        if retry.activity_type != "checklist" or retry.actor_user_id != ctx.user.id or set(retry.payload.get("submitted_item_codes", ())) != submitted_codes:
+    if retry:
+        if retry.activity_type != "checklist" or retry.actor_user_id != ctx.user.id or (shared and set(retry.payload.get("submitted_item_codes", ())) != submitted_codes):
             raise ConflictError("Kunci sinkronisasi sudah digunakan untuk pengiriman lain.")
         return retry, True
-    if not retry:
-        if review and review.payload["decision"] in ("accepted", "awaiting_hr"):
-            raise ConflictError("Checklist telah diterima atau sedang menunggu persetujuan HR.")
-        if review and review.payload["decision"] == "rework":
-            required = {item["code"] for item in assignment.checklist_snapshot if item.get("required", True)}
-            remaining = required | set(review.payload.get("rework_item_codes", ()))
-            if not remaining <= completed_codes:
-                raise ValidationError("Selesaikan langkah yang diminta sebelum mengirim ulang checklist.")
-            requested = set(review.payload.get("rework_photo_phases", ()))
-            if requested:
-                revised = await db.scalars(select(CleaningActivity).where(
-                    CleaningActivity.area_assignment_id == assignment.id,
-                    CleaningActivity.activity_type == "photo",
-                    CleaningActivity.created_at >= review.created_at,
-                ))
-                submitted_phases = {item.payload.get("photo_phase") for item in revised
-                                    if item.payload.get("rework_for") == str(review.id)}
-                if not requested <= submitted_phases:
-                    raise ValidationError("Kirim ulang semua fase foto yang diminta sebelum mengirim checklist.")
+    from app.cleaning.area_qr import verify
+    verification = await verify(db, ctx, assignment, area, payload)
+    if review and review.payload["decision"] in ("accepted", "awaiting_hr"):
+        raise ConflictError("Checklist telah diterima atau sedang menunggu persetujuan HR.")
+    if review and review.payload["decision"] == "rework":
+        required = {item["code"] for item in assignment.checklist_snapshot if item.get("required", True)}
+        remaining = required | set(review.payload.get("rework_item_codes", ()))
+        if not remaining <= completed_codes:
+            raise ValidationError("Selesaikan langkah yang diminta sebelum mengirim ulang checklist.")
+        requested = set(review.payload.get("rework_photo_phases", ()))
+        if requested:
+            revised = await db.scalars(select(CleaningActivity).where(
+                CleaningActivity.area_assignment_id == assignment.id,
+                CleaningActivity.activity_type == "photo",
+                CleaningActivity.created_at >= review.created_at,
+            ))
+            submitted_phases = {item.payload.get("photo_phase") for item in revised
+                                if item.payload.get("rework_for") == str(review.id)}
+            if not requested <= submitted_phases:
+                raise ValidationError("Kirim ulang semua fase foto yang diminta sebelum mengirim checklist.")
 
-        elif shared and latest:
-            previous_codes = set(latest.payload.get("completed_item_codes", ()))
-            completed_codes |= previous_codes
-            if completed_codes == previous_codes and not (payload.note or payload.photo_base64 or payload.photo_object_key):
-                return latest, True
+    elif shared and latest:
+        previous_codes = set(latest.payload.get("completed_item_codes", ()))
+        completed_codes |= previous_codes
+        if completed_codes == previous_codes and not (payload.note or payload.photo_base64 or payload.photo_object_key):
+            return latest, True
     ordered_completed = [
         item["code"] for item in assignment.checklist_snapshot if item["code"] in completed_codes
     ]
@@ -808,7 +811,7 @@ async def submit_checklist(
         area_assignment_id=payload.area_assignment_id,
         activity_type="checklist",
         payload={
-            "_request_digest": fingerprint("checklist", payload),
+            **verification, "_request_digest": fingerprint("checklist", payload),
             "completed_item_codes": ordered_completed,
             **({"submitted_item_codes": sorted(submitted_codes), "new_item_codes": sorted(
                 submitted_codes - set(latest.payload.get("completed_item_codes", ())) if latest and not review else submitted_codes
@@ -1009,6 +1012,23 @@ async def submit_inspection(
             or await _supervises_assignment(db, ctx, assignment, roster)):
         raise ForbiddenError("Cleaning inspection permission required")
     data = {"score": payload.score, "notes": payload.notes}
+    await db.refresh(assignment, with_for_update=True)
+    if assignment.rubric:
+        rubric = assignment.rubric
+        if payload.rubric_version != rubric["version"] or payload.failed_codes is None or not payload.decision:
+            raise ConflictError("Gunakan versi penilaian tugas terkini dan keputusan per langkah.")
+        failed = set(payload.failed_codes)
+        if len(failed) != len(payload.failed_codes) or not failed <= rubric["weights"].keys():
+            raise ValidationError("Langkah gagal tidak sesuai versi tugas.")
+        score = 100 - sum(rubric["weights"][code] for code in failed)
+        data.update(score=score, rubric=rubric, failed_codes=sorted(failed))
+        if score < rubric["minimum"] or failed.intersection(rubric["critical"]):
+            payload = payload.model_copy(update={
+                "decision": "rework", "rework_item_codes": sorted(failed | set(payload.rework_item_codes)),
+            })
+            data["notes"] = payload.notes or "Perbaiki langkah yang gagal menurut standar inspeksi."
+    elif payload.failed_codes is not None or payload.rubric_version is not None:
+        raise ValidationError("Tugas tidak memiliki penilaian berbobot.")
     if payload.decision:
         checklist_id = str(payload.checklist_activity_id)
         await db.scalar(select(CleaningAreaAssignment.id).where(
@@ -1307,6 +1327,8 @@ async def dashboard(
         assignment_responses.append(
             {
                 "id": area_assignment.id,
+                "qr_digest": (area.qr_policy or {}).get("digest"),
+                "photos_required": (area.qr_policy or {}).get("photos_required",False),
                 **details[area_assignment.id],
                 "office_id": office.id, "shift_id": roster.shift_id,
                 "roster_assignment_id": roster.id,

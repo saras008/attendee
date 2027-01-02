@@ -12,9 +12,9 @@ from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
 if __package__:
-    from .check_receipt_stack import read_env, validate
+    from .check_receipt_stack import evidence_json, read_env, validate
 else:
-    from check_receipt_stack import read_env, validate
+    from check_receipt_stack import evidence_json, read_env, validate
 
 OVERLAYS = (
     "docker-compose.yml",
@@ -69,17 +69,23 @@ def credentials(env):
         and env["PRODUCTION_DB_VOLUME"] != "smart-attendance_postgres_recovered_data",
         "dedicated PostgreSQL volume",
     )
-    origin = urlsplit(env["APP_URL"])
+    host = env["MONITOR_TLS_HOST"]
+    labels = host.split(".")
     require(
-        origin.scheme == "https"
-        and origin.hostname == env["MONITOR_TLS_HOST"]
-        and origin.netloc == origin.hostname
-        and not (origin.path or origin.query or origin.fragment)
-        and "." in origin.hostname
-        and not origin.hostname.endswith((".invalid", ".local", ".test"))
-        and origin.hostname != "example.com"
-        and not origin.hostname.endswith(".example.com"),
+        env["APP_URL"] == f"https://{host}"
+        and len(host) <= 253
+        and len(labels) >= 2
+        and not labels[-1].isdigit()
+        and labels[-1] not in ("localhost", "local", "invalid", "test")
+        and all(re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", label) for label in labels)
+        and ".".join(labels[-2:]) not in {"example.com", "example.org", "example.net"},
         "public HTTPS origin",
+    )
+    email = env.get("BOOTSTRAP_ADMIN_EMAIL", "")
+    require(
+        re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email)
+        and not email.lower().endswith("@example.com"),
+        "BOOTSTRAP_ADMIN_EMAIL",
     )
     require(re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", env["ACME_EMAIL"]), "ACME_EMAIL")
 
@@ -115,6 +121,64 @@ def run(command):
     return process.stdout
 
 
+def inspect_login(services, env):
+    origin = env["APP_URL"]
+    api = services["api"]["environment"]
+    web = services["web"]["environment"]
+    build = services["web"]["build"]["args"]
+    bootstrap = services["migrate"]["environment"]
+    require(
+        api.get("WEB_MFA_ENABLED") == "true"
+        and not api.get("WEB_MFA_EXTRA_ORIGIN")
+        and api.get("WEB_MFA_ORIGIN") == api.get("CORS_ORIGINS") == origin
+        and web.get("APP_URL") == web.get("NEXT_PUBLIC_APP_URL") == origin
+        and build.get("NEXT_PUBLIC_APP_URL")
+        == services["nginx"]["environment"].get("APP_URL")
+        == origin,
+        "MFA origin across web, build, API and edge",
+    )
+    require(
+        web.get("COOKIE_SECURE") == "true"
+        and web.get("COOKIE_SAME_SITE") in {"lax", "strict"}
+        and web.get("DEVICE_WEB_BFF_KEY")
+        == api.get("DEVICE_WEB_BFF_KEY")
+        == env["DEVICE_WEB_BFF_KEY"]
+        and web.get("BACKEND_ORIGIN") == "http://api:8000"
+        and web.get("BACKEND_BASE_PATH") == "/api/v1",
+        "private web login path",
+    )
+    require(
+        bootstrap.get("BOOTSTRAP_ADMIN_EMAIL") == env["BOOTSTRAP_ADMIN_EMAIL"]
+        and bootstrap.get("BOOTSTRAP_ADMIN_PASSWORD") == env["BOOTSTRAP_ADMIN_PASSWORD"],
+        "bootstrap identity",
+    )
+
+
+def inspect_restore(services, env):
+    restore = services["database-restore"]
+    values = restore["environment"]
+    require(
+        restore.get("profiles") == ["restore"]
+        and restore.get("command") == ["--restore-once"]
+        and restore.get("restart") == "no"
+        and restore.get("read_only") is True
+        and values.get("APP_ENV") == "production"
+        and values.get("RECEIPT_STANDBY") == env["RECEIPT_STANDBY"]
+        and values.get("ATTENDANCE_BACKUP_PASSWORD") == env["ATTENDANCE_BACKUP_PASSWORD"]
+        and values.get("DATABASE_URL")
+        == f"postgresql+asyncpg://attendance:{env['POSTGRES_PASSWORD']}@postgres:5432/attendance",
+        "isolated restore identity",
+    )
+    mounts = [m for m in restore["volumes"] if m["target"] == "/run/standby-ca.crt"]
+    require(
+        len(mounts) == 1
+        and mounts[0].get("type") == "bind"
+        and mounts[0].get("read_only") is True
+        and mounts[0].get("source") == str(Path(env["PRIMARY_SECRET_DIR"]) / "standby-ca.crt"),
+        "restore standby CA",
+    )
+
+
 def inspect_graph(graph, env):
     services = graph["services"]
     require(
@@ -133,13 +197,22 @@ def inspect_graph(graph, env):
                 and str(ports[0]["published"]) == "5432",
                 "private primary listener",
             )
-        elif name == "caddy":
-            require(sorted(str(p["published"]) for p in ports) == ["443", "443", "80"], "TLS edge")
+        elif name == "nginx":
+            require(sorted(str(p["published"]) for p in ports) == ["443", "80"], "TLS edge")
         else:
             require(not ports, "unexpected host port")
         values = service.get("environment", {})
         if name not in ("postgres", "provision", "grants", "database-restore"):
             require(env["POSTGRES_PASSWORD"] not in json.dumps(service), "admin credential leak")
+        if name != "database-restore":
+            require(
+                not {"CUTOVER_PUBLIC_KEY", "RECEIPT_STANDBY_DSN"} & values.keys(),
+                "restore settings leak",
+            )
+        if name not in {"api", "database-backup", "database-restore"}:
+            require("DATABASE_BACKUP_KEY" not in values, "backup credential leak")
+        if name not in {"api", "web"}:
+            require("DEVICE_WEB_BFF_KEY" not in values, "BFF credential leak")
         if name != "migrate":
             require("BOOTSTRAP_ADMIN_PASSWORD" not in values, "bootstrap secret leak")
         if name != "api":
@@ -180,7 +253,18 @@ def inspect_graph(graph, env):
         not set(services["web"]["networks"]) & set(services["postgres"]["networks"]),
         "web database reachability",
     )
-    require(services["database-restore"]["profiles"] == ["restore"], "restore profile")
+    inspect_login(services, env)
+    inspect_restore(services, env)
+
+
+def mobile_revision(revision):
+    mobile = run(["git", "rev-parse", f"{revision}:mobile"]).decode().strip()
+    require(
+        run(["git", "ls-tree", revision, "--", "mobile"]).decode().strip()
+        == f"160000 commit {mobile}\tmobile",
+        "mobile must be a submodule commit",
+    )
+    return mobile
 
 
 def review(record, revision, mobile):
@@ -195,20 +279,44 @@ def review(record, revision, mobile):
     )
 
 
+def runtime_probe(service):
+    probe = "from app.core.config import get_settings; settings = get_settings()"
+    if service == "migrate":
+        probe += (
+            "; from app.schemas.auth import LoginRequest"
+            "\ntry:\n    LoginRequest(email=settings.bootstrap_admin_email, password=settings.bootstrap_admin_password)"
+            "\nexcept ValueError:\n    raise SystemExit('Invalid bootstrap login') from None"
+        )
+    return probe
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=["check", "initialize", "release"])
     parser.add_argument("--env-file", type=Path, required=True)
+    parser.add_argument("--expected-origin", help="Independently approved HTTPS origin")
     parser.add_argument("--ci-receipt", type=Path)
     parser.add_argument("--approved-revision")
     args = parser.parse_args()
     path = args.env_file.absolute()
     env = read_env(path)
     credentials(env)
-    validate("release" if args.mode == "release" else "primary", env, ROOT)
+    if args.mode != "check":
+        require(args.expected_origin, "independently approved origin required")
+    if args.expected_origin is not None:
+        require(env["APP_URL"] == args.expected_origin, "approved origin mismatch")
+    normal, restore = validate("release" if args.mode == "release" else "primary", env, ROOT)
     cmd = compose(path)
     model = json.loads(run(cmd + ["--profile", "*", "config", "--format", "json"]))
     inspect_graph(model, env)
+    for service in ("api", "database-backup", "database-restore"):
+        actual = model["services"][service]["environment"]
+        require(
+            actual.get("DATABASE_BACKUP_KEY") == normal["DATABASE_BACKUP_KEY"],
+            "backup key mismatch",
+        )
+    actual = model["services"]["database-restore"]["environment"]
+    require(all(actual.get(k) == v for k, v in restore.items()), "standby settings mismatch")
     if args.mode == "check":
         print("Production configuration passed offline checks. No services started.")
         return
@@ -217,8 +325,8 @@ def main():
         args.approved_revision == revision and args.ci_receipt, "approved revision and CI required"
     )
     require(not run(["git", "status", "--porcelain", "--ignore-submodules=none"]), "dirty checkout")
-    mobile = run(["git", "rev-parse", "HEAD:mobile"]).decode().strip()
-    review(json.loads(args.ci_receipt.read_bytes()), revision, mobile)
+    mobile = mobile_revision(revision)
+    review(evidence_json(args.ci_receipt), revision, mobile)
     print("Building approved revision and validating runtime settings", flush=True)
     run(cmd + ["--profile", "restore", "build"])
     volume = env["PRODUCTION_DB_VOLUME"]
@@ -244,7 +352,7 @@ def main():
                 "python",
                 service,
                 "-c",
-                "from app.core.config import get_settings; get_settings()",
+                runtime_probe(service),
             ]
         )
     if args.mode == "initialize":

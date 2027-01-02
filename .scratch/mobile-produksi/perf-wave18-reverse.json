@@ -1,0 +1,97 @@
+{
+  "source_sha256": "32f4388905d42d109e51d0cafadc7716e4ce2a16a66ca4e21faa5c600a764926",
+  "production_equivalent": false,
+  "standard_first": false,
+  "result": "hold",
+  "runs": [
+    {
+      "observations": {
+        "registered": 1000,
+        "burst_pool": {
+          "connections": 4,
+          "checkouts": 600,
+          "peak": 8,
+          "sql_calls": 17100
+        },
+        "database_activity": {
+          "connections": 4,
+          "checkouts": 600,
+          "peak": 8,
+          "sql_calls": 17100
+        },
+        "host_load_1m": [
+          12.11865234375,
+          11.41943359375
+        ],
+        "retry_schedule": "inline",
+        "preparation_s": 95.708,
+        "fixture_access_minutes": 1440,
+        "people": 300,
+        "success_ratio": 1.0,
+        "not_started": 0,
+        "drain_with_retries_s": 19.371,
+        "process_cpu_s": 18.324,
+        "process_peak_rss_mib": 304.64,
+        "isolated_face_threads": true,
+        "unique_received": 300,
+        "retries": 300,
+        "concurrency": 8,
+        "queue_p95_ms": 17935.7,
+        "api_p95_ms": 541.3,
+        "sync_p95_ms": 18559.6,
+        "accepted_p95_ms": 18559.6,
+        "sync_max_ms": 19350.3,
+        "inference_jobs": 600,
+        "inference_peak_outstanding": 5,
+        "inference_limit": 4,
+        "inference_p95_ms": 25.2
+      },
+      "exit_code": 0,
+      "samples": 30,
+      "monitor_errors": 0,
+      "overlap": 0
+    },
+    {
+      "observations": {
+        "registered": 1000,
+        "burst_pool": null,
+        "database_activity": {
+          "connections": 600,
+          "checkouts": 600,
+          "peak": 8,
+          "sql_calls": 17100
+        },
+        "host_load_1m": [
+          8.05908203125,
+          7.3984375
+        ],
+        "retry_schedule": "inline",
+        "preparation_s": 158.992,
+        "fixture_access_minutes": 1440,
+        "people": 300,
+        "success_ratio": 1.0,
+        "not_started": 0,
+        "drain_with_retries_s": 84.628,
+        "process_cpu_s": 25.606,
+        "process_peak_rss_mib": 306.02,
+        "isolated_face_threads": true,
+        "unique_received": 300,
+        "retries": 300,
+        "concurrency": 8,
+        "queue_p95_ms": 79492.7,
+        "api_p95_ms": 2369.3,
+        "sync_p95_ms": 80760.8,
+        "accepted_p95_ms": 80760.8,
+        "sync_max_ms": 84419.1,
+        "inference_jobs": 600,
+        "inference_peak_outstanding": 2,
+        "inference_limit": 4,
+        "inference_p95_ms": 3.9
+      },
+      "exit_code": 1,
+      "samples": 54,
+      "monitor_errors": 0,
+      "overlap": 0
+    }
+  ]
+}

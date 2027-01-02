@@ -3,7 +3,7 @@
 from datetime import date
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import case, exists, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.entities import CompanyHoliday, LeaveAbsence
@@ -21,25 +21,18 @@ async def non_work_reason(
     This function only reads existing records; it never creates leave or changes
     any approval status.
     """
-    holiday = await db.scalar(
-        select(CompanyHoliday.id).where(
-            CompanyHoliday.organization_id == organization_id,
-            CompanyHoliday.holiday_date == workday,
-            CompanyHoliday.status == "active",
-        ).limit(1)
+    # Apply precedence to one database snapshot and avoid a second round trip
+    # on ordinary workdays. Neither subquery needs to load an ORM entity.
+    holiday = exists().where(
+        CompanyHoliday.organization_id == organization_id,
+        CompanyHoliday.holiday_date == workday,
+        CompanyHoliday.status == "active",
     )
-    if holiday is not None:
-        return "holiday"
-
-    leave = await db.scalar(
-        select(LeaveAbsence.id).where(
-            LeaveAbsence.organization_id == organization_id,
-            LeaveAbsence.employee_id == employee_id,
-            LeaveAbsence.status == "approved",
-            LeaveAbsence.start_date <= workday,
-            LeaveAbsence.end_date >= workday,
-        ).limit(1)
+    leave = exists().where(
+        LeaveAbsence.organization_id == organization_id,
+        LeaveAbsence.employee_id == employee_id,
+        LeaveAbsence.status == "approved",
+        LeaveAbsence.start_date <= workday,
+        LeaveAbsence.end_date >= workday,
     )
-    if leave is not None:
-        return "approved_leave"
-    return None
+    return await db.scalar(select(case((holiday, "holiday"), (leave, "approved_leave"))))

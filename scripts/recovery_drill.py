@@ -257,7 +257,52 @@ async def verify_objects(conn, store):
         require(await conn.fetchval(f"SELECT count(*) FROM {table}") == 1, "Cardinality mismatch")
 
 
-def smoke(url, redis_port, secret, sos):
+async def reject_divergence(live, candidate):
+    """Mutate only the isolated recovery candidate inside disposable savepoints."""
+    probes = {
+        "identity": ("UPDATE users SET is_active = NOT is_active", "identitas"),
+        "receipt": ("UPDATE attendance_sync_batches SET item_results = '[]'", "attendance_sync_batches"),
+        "evidence": ("UPDATE attendance_evidence_artifacts SET sha256 = repeat('0',64)",
+                     "attendance_evidence_artifacts"),
+    }
+    for name, (statement, reason) in probes.items():
+        savepoint = candidate.transaction()
+        await savepoint.start()
+        try:
+            require(await candidate.execute(statement) != "UPDATE 0", "Empty probe " + name)
+            await reconcile(live, candidate)
+        except vault.Problem as exc:
+            require(reason in str(exc), "Unexpected refusal for " + name)
+        else:
+            raise RuntimeError("Divergent recovery accepted for " + name)
+        finally:
+            await savepoint.rollback()
+    return sorted(probes)
+
+
+def check_replay_outage(dest, client, headers, path):
+    """Hold WAL replay on the newly restored standby, never the source."""
+    def sql(port_number, statement):
+        return pg(dest, "psql", "-XAtq", "-v", "ON_ERROR_STOP=1",
+                  "-p", port_number, "-d", DB, "-c", statement).strip()
+
+    require(sql("5433", "SELECT pg_is_in_recovery()") == b"t", "Expected a replica")
+    try:
+        sql("5433", "SELECT pg_wal_replay_pause()")
+        deadline = time.monotonic() + 20
+        while sql("5433", "SELECT pg_get_wal_replay_pause_state()") != b"paused":
+            require(time.monotonic() < deadline, "Could not pause recovery")
+            time.sleep(0.1)
+        # Advance the target even if the receipt read has no database side effect.
+        sql("5432", "SELECT pg_create_restore_point('drill_replica_delay')")
+        pending = client.get(path, headers=headers)
+        require(pending.status_code == 503 and pending.json().get("code") == "receipt_pending",
+                "Receipt released without replay")
+    finally:
+        sql("5433", "SELECT pg_wal_replay_resume()")
+
+
+def smoke(url, redis_port, secret, sos, dest):
     os.environ["DATABASE_URL"] = url.render_as_string(hide_password=False)
     os.environ["REDIS_URL"] = f"redis://:{secret}@127.0.0.1:{redis_port}/0"
     from fastapi.testclient import TestClient
@@ -279,7 +324,9 @@ def smoke(url, redis_port, secret, sos):
             else:
                 consecutive += 1
         headers = auth_headers(client, EMPLOYEE_FIXTURE_EMAIL)
-        result = client.get("/api/v1/attendance/sync/batches/" + BATCH, headers=headers)
+        path = "/api/v1/attendance/sync/batches/" + BATCH
+        check_replay_outage(dest, client, headers, path)
+        result = client.get(path, headers=headers)
         require(
             result.status_code == 200 and result.json()["results"][0]["status"] == "pending_review",
             "Receipt not accessible",
@@ -433,7 +480,16 @@ listen_addresses = '*'
                 await asyncio.sleep(0.1)
         require(await candidate.fetchval("SELECT count(*) FROM drill_marker") == 0, "Passed target")
         async with candidate.transaction():
+            rejected = await reject_divergence(live, candidate)
             await reconcile(live, candidate)
+            require(not await candidate.fetchval(
+                "SELECT EXISTS(SELECT FROM refresh_tokens WHERE revoked_at IS NULL)"
+            ), "Unrevoked sessions on recovery candidate")
+            previous_versions = dict(await live.fetch("SELECT id,token_version FROM users"))
+            restored_versions = dict(await candidate.fetch("SELECT id,token_version FROM users"))
+            require(previous_versions and previous_versions.keys() == restored_versions.keys()
+                    and all(restored_versions[k] > v for k, v in previous_versions.items()),
+                    "Previous access tokens might remain valid")
             measured = {"transactions": time.monotonic() - incident}
             await verify_objects(candidate, backup)
             measured["evidence"] = time.monotonic() - incident
@@ -475,7 +531,7 @@ pg_ctl -D /tmp/drillstandby -o '-p 5433 -c listen_addresses=' -l /tmp/replay.log
                 "-p", "127.0.0.1::6379", "redis:7.4-alpine", "redis-server", "--requirepass", secret
             )
         )
-        misses = smoke(engine.url.set(port=recovered_port), port(redis, 6379), secret, json.loads(sos))
+        misses = smoke(engine.url.set(port=recovered_port), port(redis, 6379), secret, json.loads(sos), dest)
         require(await candidate.fetchval("SELECT count(*) FROM sos_events") == 1, "Duplicate SOS")
         vault.audit(vault.SYSTEM, "Synthetic T20", "PITR")
         require(vault.history()[0]["name"] == "PITR", "External audit missing")
@@ -497,6 +553,9 @@ pg_ctl -D /tmp/drillstandby -o '-p 5433 -c listen_addresses=' -l /tmp/replay.log
             "duplicates": 0,
             "old_rejected": True,
             "tampered_rejected": True,
+            "rejected_divergence": rejected,
+            "standby_delay_withheld": True,
+            "prior_sessions_revoked": True,
             "pitr": True,
             "ready": True,
             "initial_not_ready": misses,

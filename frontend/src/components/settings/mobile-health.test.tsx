@@ -42,3 +42,23 @@ it("isolates unavailable sources and clears previous tenant metrics on selection
   expect(screen.queryByText(/SEV-2/)).toBeNull();
   expect(screen.queryByText("0 aktif")).toBeNull();
 });
+
+it("shows measured sessions and drops diagnostics on organization change", async () => {
+  const stamp = { checked_at: "2027-01-01T12:00:00Z", reported_at: null };
+  vi.mocked(api.get).mockImplementation(async (path: string) => {
+    if (!path.endsWith("/devices")) throw new Error("unavailable");
+    const measured = path.includes("/one/");
+    return { ...stamp, active: 4, versions: {}, crash_free_percent: measured ? 99.5 : null,
+      diagnostics: measured ? { start: "2027-01-01T10:00:00Z", end: stamp.checked_at,
+        reported_at: stamp.checked_at, measured: 200, sessions: 201 } : null };
+  });
+  render(<QueryClientProvider client={new QueryClient()}>
+    <MobileHealth actor="viewer" scopes={{ "organization:one": "Satu", "organization:two": "Dua" }} />
+  </QueryClientProvider>);
+  expect(await screen.findByText("Sesi bebas crash · 99,5%")).toBeTruthy();
+  expect(screen.getByText(/200 dari 201 sesi terukur/)).toBeTruthy();
+  expect(screen.getByText(/Kontak diagnostik terlama/)).toBeTruthy();
+  await userEvent.setup().selectOptions(screen.getByRole("combobox"), "organization:two");
+  expect(await screen.findByText("Sesi bebas crash · Tidak tersedia")).toBeTruthy();
+  expect(screen.queryByText(/Cakupan pilot/)).toBeNull();
+});

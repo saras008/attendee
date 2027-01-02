@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="id"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'">
+<title>UAT mandiri · Smart Attendance</title>
+<style>
+*{box-sizing:border-box}body{margin:auto;max-width:990px;padding:4vw 20px;background:#f1f5f5;color:#153537;font:16px/1.5 system-ui}
+header,nav,.actions{display:flex;gap:12px;flex-wrap:wrap;align-items:center}header{justify-content:space-between}
+h1,h2,p{margin:0 0 12px}h1{font-size:clamp(24px,4vw,36px);letter-spacing:-1px}
+section,details{background:white;padding:20px;border-radius:16px;margin:16px 0;border:1px solid #c9dbda}
+button,select,input,.open{border:1px solid #90aaa9;background:white;color:inherit;font:inherit;border-radius:8px;min-height:46px;padding:9px;max-width:100%}
+button,.open,summary{cursor:pointer;font-weight:600}button.primary{background:#006b60;color:white;border-color:#006b60}
+button:disabled{opacity:.5;cursor:default}select,input{display:block;width:100%}nav label{flex:1 1 220px}
+.grid{display:grid;gap:14px;grid-template-columns:repeat(auto-fit,minmax(min(208px,100%),1fr));margin:16px 0}
+small,summary{color:#356263}strong{display:block;background:#fff1cf;color:#71430c;padding:12px;border-radius:8px;margin:10px 0}
+progress{width:100%;accent-color:#00776d}code,#history{overflow-wrap:anywhere}
+#status{font-weight:650;color:#934010}#expected{border-left:4px solid #00a689;padding:8px 14px;background:#effbf8}
+#history{white-space:pre-line} :focus-visible{outline:3px solid #275cc5;outline-offset:3px}
+</style>
+<header><small>SMART ATTENDANCE &nbsp; / &nbsp; QA ANDROID</small><b id="count"></b></header>
+<progress id="progress" max="63" value="0"></progress>
+<h1>Uji penerimaan pengguna</h1>
+<strong id="mode">Tahan rilis. Ekstrak arsip dan buka berkas ini di browser yang mengizinkan JavaScript lokal.</strong>
+<details><summary>Persiapan dan identitas kandidat</summary>
+<p id="identity"></p>
+<p>Koordinator memegang satu berkas kerja untuk QA dan 14 peserta. Siapkan dua organisasi, dua lokasi, dua shift dan satu shift malam. Periksa hash APK, konfigurasi dan izin staging. Gunakan akun uji dan bukti sintetis. Jangan catat identitas, foto, lokasi atau sandi.</p>
+<p>Catat rincian perangkat secara terpisah di observasi.csv. Gunakan kelima profil Android pada percobaan pertama tugas R. Hentikan kendaraan sebelum uji Driver. Koordinasikan SOS dengan operator uji tanpa melakukan panggilan. Pemulihan hanya di server uji terpisah.</p>
+<p>Setiap percobaan memakai kode bukti unik. Hasil awal tetap tersimpan saat mengulang. Minimal 27 dari 28 tugas rutin harus berhasil mandiri pada percobaan pertama. Semua tugas kritis harus lulus dan tidak boleh ada penghambat.</p></details>
+<section>
+<nav><label>Peserta<select id="person"></select></label><label>Tugas<select id="task"></select></label></nav>
+<hr><small id="number"></small><h2 id="action"></h2><p id="expected"></p><div id="history"></div>
+<form id="entry" autocomplete="off">
+<div class="grid">
+<label>Profil perangkat<select id="device" required></select></label>
+<label>Durasi dalam detik<input id="seconds" inputmode="numeric" required pattern="[1-9][0-9]{0,6}"></label>
+<label>Kode bukti<input id="evidence" placeholder="EV-0001" pattern="EV-[0-9]{4,9}" required></label>
+<label>Hasil<select id="result" required><option value="">Pilih</option><option value="pass">Lulus</option><option value="fail">Gagal</option></select></label>
+<label>Dibantu?<select id="help" required><option value="">Pilih</option><option value="no">Tidak</option><option value="yes">Ya</option></select></label>
+<label>Ada penghambat?<select id="blocker" required><option value="">Pilih</option><option value="no">Tidak</option><option value="yes">Ya</option></select></label>
+</div>
+<button class="primary" type="submit" id="save">Catat percobaan</button></form>
+<p id="status" role="status"></p></section>
+<section><h2>Ringkasan sementara</h2><div id="stats" aria-live="polite"></div>
+<small>Jumlah tercatat menunjukkan kelengkapan. Hasil simulasi tidak dapat mengesahkan rilis.</small></section>
+<h2>Berkas kerja</h2>
+<p>Unduh draf sebelum menutup halaman. Buka kembali draf pada halaman kosong untuk melanjutkan. Hanya percobaan yang sudah dicatat masuk ke draf.</p>
+<div class="actions"><button id="draft">Unduh draf</button><button id="open">Buka draf</button><input id="file" type="file" accept=".json" hidden style="display:none">
+<button class="primary" id="export" disabled>Unduh CSV lengkap</button></div>
+<script>
+"use strict";
+const data=__KIT__;
+const el=id=>document.getElementById(id), say=msg=>el("status").textContent=msg;
+const {candidate,steps,devices,fields}=data, simulation=candidate.startsWith("simulation:");
+el("mode").textContent=simulation?"SIMULASI · Jangan memasang aplikasi, login atau memakai hasil untuk persetujuan.":"STAGING · Hasil wajib ditinjau QA dan HR. Rilis tetap ditahan.";
+el("identity").textContent="Build "+data.build+" · "+candidate+" · API "+data.api;
+el("identity").style.overflowWrap="anywhere";
+const inputs=fields.slice(4), key=r=>r.participant+"/"+r.task;
+let rows=[],dirty=false;
+const step=()=>steps[Number(el("task").value)];
+function profiles(s){
+ const web=s.participant.startsWith("HR-")||(s.participant==="QA"&&["T03","T18","T20"].includes(s.task));
+ return web?[...devices,"web"]:devices;
+}
+function show(){
+ current=Number(el("task").value);
+ const s=step(), old=rows.filter(r=>key(r)===key(s));
+ el("entry").reset();
+ el("device").replaceChildren(new Option("Pilih",""),...profiles(s).map(d=>new Option(d,d)));
+ el("number").textContent=s.task+" · Percobaan "+(old.length+1);
+ el("action").textContent=s.action;el("expected").textContent=s.expected;
+ el("history").textContent=old.map(r=>"#"+r.attempt+" · "+r.evidence+" · "+r.result+" · "+r.seconds+" dtk · bantuan "+r.help+" · penghambat "+r.blocker).join("\n");
+ el("save").textContent=old.length?"Catat pengulangan":"Catat percobaan";
+ say("");
+}
+function select(i){
+ const p=steps[i].participant, done=new Set(rows.map(key));
+ el("person").value=p;
+ el("task").replaceChildren();
+ steps.forEach((s,j)=>{if(s.participant===p) el("task").add(new Option(s.task+(done.has(key(s))?" · tercatat":""),j))});
+ el("task").value=i;show();
+ el("count").textContent=done.size+" / "+steps.length+" tugas tercatat";
+ el("progress").value=done.size;el("export").disabled=done.size!==steps.length;
+ el("open").disabled=rows.length>0;
+ const independent=rows.filter(r=>r.task.startsWith("U")&&r.attempt==="1"&&r.result==="pass"&&r.help==="no").length;
+ const failed=rows.filter(r=>!r.task.startsWith("U")&&r.result==="fail").length;
+ const blocked=rows.filter(r=>r.blocker==="yes").length;
+ const used=new Set(rows.filter(r=>r.task.startsWith("R")&&r.attempt==="1").map(r=>r.device));
+ const missing=devices.filter(d=>!used.has(d));
+ el("stats").textContent="Rutin mandiri "+independent+"/28 · Kegagalan kritis "+failed+" · Penghambat "+blocked+" · Pengulangan "+(rows.length-done.size)+". Profil yang belum diuji pada tugas R — "+(missing.join(", ")||"lengkap")+".";
+}
+for(const p of new Set(steps.map(s=>s.participant)))el("person").add(new Option(p,p));
+function edited(){
+ return inputs.some(id=>el(id).value!=="");
+}
+function maySwitch(){
+ return !edited()||window.confirm("Isian belum dicatat. Buang isian dan pindah tugas?");
+}
+let current=0;
+el("person").onchange=()=>{
+ if(!maySwitch()){el("person").value=steps[current].participant;return}
+ select(steps.findIndex(s=>s.participant===el("person").value));
+};
+el("task").onchange=()=>{if(maySwitch())show();else el("task").value=current};
+function validate(list){
+ if(!Array.isArray(list)||list.length>steps.length*999)throw Error();
+ const counts=new Map(), ids=new Set(), allowed=new Map(steps.map(s=>[key(s),s]));
+ for(const r of list){
+  if(!r||Object.keys(r).length!==fields.length||!fields.every(f=>typeof r[f]==="string")||r.candidate!==candidate)throw Error();
+  const k=key(r),s=allowed.get(k),n=(counts.get(k)||0)+1;
+  if(!s||s.participant!==r.participant||s.task!==r.task||n>999||r.attempt!==String(n)||!profiles(s).includes(r.device)||
+   !/^[1-9][0-9]{0,6}$/.test(r.seconds)||!/^EV-[0-9]{4,9}$/.test(r.evidence)||ids.has(r.evidence)||
+   !["pass","fail"].includes(r.result)||![r.help,r.blocker].every(x=>["yes","no"].includes(x)))throw Error();
+  counts.set(k,n);ids.add(r.evidence);
+ }
+}
+function advance(i){
+ const done=new Set(rows.map(key));
+ const next=steps.findIndex((s,j)=>j>i&&!done.has(key(s)));
+ const first=steps.findIndex(s=>!done.has(key(s)));
+ select(next>=0?next:first>=0?first:Math.max(i,0));
+}
+el("entry").onsubmit=e=>{
+ e.preventDefault();
+ const s=step(), i=Number(el("task").value);
+ const row={candidate,participant:s.participant,task:s.task,attempt:String(rows.filter(r=>key(r)===key(s)).length+1)};
+ for(const f of inputs)row[f]=el(f).value;
+ try{validate([...rows,row])}catch{return say("Periksa kolom, batas percobaan dan keunikan kode bukti.")}
+ rows.push(row);dirty=true;advance(i);say(key(s)+" tercatat. Unduh draf untuk menyimpan.");
+};
+function download(name,content,type){
+ const a=document.createElement("a"),url=URL.createObjectURL(new Blob([content],{type}));
+ a.href=url;a.download=(simulation?"simulasi-":"staging-")+name;a.click();setTimeout(()=>URL.revokeObjectURL(url),2000);
+}
+el("draft").onclick=()=>{download("draf.json",JSON.stringify({candidate,api:data.api,rows}),"application/json");dirty=false};
+el("open").onclick=()=>{if(maySwitch())el("file").click()};
+el("file").onchange=async e=>{
+ const f=e.target.files[0];if(!f)return;e.target.value="";
+ try{
+  if(f.size>16000000)throw Error();
+  const d=JSON.parse(await f.text());
+  if(rows.length||Object.keys(d).length!==3||d.candidate!==candidate||d.api!==data.api)throw Error();
+  validate(d.rows);rows=d.rows;advance(-1);say("Draf dimuat.");
+ }catch{say("Draf tidak sesuai kandidat atau berisi data tidak valid.")}
+};
+el("export").onclick=()=>{
+ validate(rows);
+ if(new Set(rows.map(key)).size!==steps.length)return;
+ download("uat.csv","\uFEFF"+[fields.join(","),...rows.map(r=>fields.map(f=>r[f]).join(","))].join("\r\n")+"\r\n","text/csv");dirty=false;
+};
+window.onbeforeunload=e=>{if(dirty||edited()){e.preventDefault();e.returnValue=""}};
+select(0);
+</script></html>

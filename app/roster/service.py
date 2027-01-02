@@ -128,6 +128,10 @@ async def create_assignment(db: AsyncSession, ctx: TenantContext, payload, reque
     emp = await db.get(Employee, payload.employee_id)
     if not emp or emp.organization_id != office.organization_id:
         raise ValidationError("Employee not found in organization")
+    from app.site_clients.lifecycle import duty_allowed
+    await duty_allowed(db, office, post.service_line, payload.duty_date)
+    if post.service_line != payload.service_line:
+        await duty_allowed(db, office, payload.service_line, payload.duty_date)
     services = {post.service_line, emp.service_line, payload.service_line}
     if "driver" in services:
         org = await require_enabled(db, office.organization_id)
@@ -717,6 +721,8 @@ async def create_bko(db: AsyncSession, ctx: TenantContext, payload, request: Req
         }
     db.add(bko)
     await db.flush()
+    from app.site_clients.lifecycle import duty_allowed
+    await duty_allowed(db, office, post.service_line, payload.duty_date)
     # create roster assignment sourced from BKO
     assignment = RosterAssignment(
         organization_id=office.organization_id, office_id=office.id, post_id=post.id, employee_id=replacement.id,

@@ -1,12 +1,13 @@
 import logging
 from collections import Counter
 from datetime import date, datetime, time, timedelta
+from functools import cache
 from math import ceil
 from urllib.parse import urlencode
 from uuid import UUID
 
 from pydantic import ValidationError as PydanticValidationError
-from sqlalchemy import and_, case, func, or_, select, true
+from sqlalchemy import and_, bindparam, case, func, null, or_, select, true
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.attendance.repositories import record_service_filter
@@ -22,7 +23,9 @@ from app.models.entities import (
     Office,
     Organization,
 )
+from app.phase6.service_access import actor_line
 from app.permissions.context import DIRECT_REPORT_REVIEW_ROLES, EMPLOYEE_READ_ROLES, TenantContext
+from app.phase6.dashboard_cache import daily_key, daily_rows
 from app.phase6.services import accessible_organization_ids, report_employee_ids
 from app.phase6.summary_roster import (
     RosterSelection,
@@ -100,72 +103,55 @@ def site_run_stats(rows: list[dict], policy: dict, now: datetime) -> dict:
         # but make the configuration defect visible to operators.
         log.warning("Ignoring invalid scheduling policy: %s", error)
         targets = []
-    applicable = [
-        target for target in targets
-        if any(row["service_line"] == target.service_line and row["shift_id"] == target.shift_id for row in rows)
-    ]
-    if applicable:
-        slots: list[tuple[str, UUID | None, UUID | None]] = []
-        for target in applicable:
-            slots.extend(
-                (target.service_line, target.shift_id, target.destination_id)
-                for _ in range(target.minimum_people)
-            )
-        # Replacement duties inherit a slot. Additional duties create one,
-        # already included in len(rows) when there is no configured target.
-        slots.extend(
-            (row["service_line"], row["shift_id"], row["destination_id"])
-            for row in rows if row.get("additional_bko")
-        )
-        used_employees: set[UUID] = set()
-        used_slots: set[int] = set()
-        present_rows = sorted(
-            [row for row in rows if row["status"] == "present"],
-            key=lambda item: (item["starts_at"], item["employee_id"]),
-        )
-        # Pass 1: isi slot tujuan-spesifik hanya dengan baris yang tujuannya cocok persis.
-        for row in present_rows:
-            if row["employee_id"] in used_employees:
+    # Keep capacity by shift and destination. A target in one shift must
+    # never suppress estimated demand for an unrelated shift at the same site.
+    groups = {(r["service_line"], r["shift_id"]) for r in rows}
+    configured = set()
+    remaining = Counter()
+    for target in targets:
+        group = (target.service_line, target.shift_id)
+        if group in groups:
+            configured.add(group)
+            remaining[(*group, target.destination_id, False)] += target.minimum_people
+    for row in rows:
+        group = (row["service_line"], row["shift_id"])
+        extra = bool(row.get("additional_bko"))
+        if group not in configured or extra:
+            remaining[(*group, row["destination_id"], extra)] += 1
+    need = sum(remaining.values())
+    used = set()
+    present = sorted(
+        (r for r in rows if r["status"] == "present"),
+        key=lambda r: (r["starts_at"], r["employee_id"]),
+    )
+    # Prioritise exact posts before generic staffing. An additional BKO
+    # fulfils its own extra duty and never masks an unfilled regular post.
+    for specific in (True, False):
+        for row in present:
+            person = row["employee_id"]
+            destination = row["destination_id"] if specific else None
+            if person in used or (specific and destination is None):
                 continue
-            for index, (line, shift_id, destination) in enumerate(slots):
-                if index in used_slots:
-                    continue
-                if (
-                    line == row["service_line"]
-                    and shift_id == row["shift_id"]
-                    and destination is not None
-                    and destination == row["destination_id"]
-                ):
-                    used_slots.add(index)
-                    used_employees.add(row["employee_id"])
-                    break
-        # Pass 2: baris tersisa hanya boleh mengisi slot generik.
-        for row in present_rows:
-            if row["employee_id"] in used_employees:
-                continue
-            for index, (line, shift_id, destination) in enumerate(slots):
-                if index in used_slots:
-                    continue
-                if line == row["service_line"] and shift_id == row["shift_id"] and destination is None:
-                    used_slots.add(index)
-                    used_employees.add(row["employee_id"])
-                    break
-        unfilled = {(line, shift) for index, (line, shift, _) in enumerate(slots) if index not in used_slots}
-        oldest_shortfall = min((row["starts_at"] for row in rows
-                                if (row["service_line"], row["shift_id"]) in unfilled), default=None)
-        missing = Counter(line for index, (line, _, _) in enumerate(slots) if index not in used_slots)
-        filled = len(used_slots)
-        need = len(slots)
-        basis = "staffing_target"
-    else:
-        vacant = [row for row in rows if row["status"] != "present"]
-        oldest_shortfall = min((row["starts_at"] for row in vacant), default=None)
-        missing = Counter(row["service_line"] for row in vacant)
-        need = len(rows)
-        filled = sum(1 for row in rows if row["status"] == "present")
-        basis = "scheduled_shift"
+            key = (row["service_line"], row["shift_id"], destination, bool(row.get("additional_bko")))
+            if remaining[key]:
+                used.add(person)
+                remaining[key] -= 1
+    missing = Counter()
+    unfilled = set()
+    for (line, shift, destination, extra), count in remaining.items():
+        if count:
+            missing[line] += count
+            unfilled.add((line, shift))
+    oldest_shortfall = min((row["starts_at"] for row in rows
+                            if (row["service_line"], row["shift_id"]) in unfilled), default=None)
+    filled = len(used)
+    basis = "scheduled_shift"
+    if configured:
+        basis = "mixed" if groups - configured else "staffing_target"
     shortfall = max(0, need - filled)
     return {
+        "additional_bko": sum(bool(r.get("additional_bko")) for r in rows),
+        "replacement_bko": sum(bool(r.get("replacement_bko")) for r in rows),
         "need": need,
         "filled": filled,
         "shortfall": shortfall,
@@ -285,33 +271,47 @@ def build_alerts(site_details: dict, running: dict, today: dict, roster: dict, q
     ))[:20]
 
 
-async def _load_office_scope(db, ctx, office_id, organization_id):
-    offices_stmt = select(
+@cache
+def _office_scope_query(restricted_orgs: bool, restricted_sites: bool):
+    # Cache only the four SQL shapes. Each call binds current grants afresh.
+    offices = select(
         Office.id, Office.name, Office.organization_id, Office.timezone,
         Office.latitude, Office.longitude, Office.scheduling_policy,
     ).where(Office.deleted_at.is_(None))
+    organizations = select(
+        null(), Organization.name, Organization.id, null(), null(), null(), null(),
+    ).where(Organization.deleted_at.is_(None))
+    if restricted_orgs:
+        org_ids = bindparam("scope_orgs", expanding=True)
+        offices = offices.where(Office.organization_id.in_(org_ids))
+        organizations = organizations.where(Organization.id.in_(org_ids))
+    if restricted_sites:
+        offices = offices.where(Office.id.in_(bindparam("scope_sites", expanding=True)))
+        organizations = organizations.where(
+            Organization.id.in_(offices.with_only_columns(Office.organization_id))
+        )
+    # Keep even organizations with no sites for organization-wide readers.
+    rows = offices.union_all(organizations).subquery()
+    return select(rows).order_by(rows.c.name, rows.c.id, rows.c.organization_id)
+
+
+async def _load_office_scope(db, ctx, office_id, organization_id):
     organizations = accessible_organization_ids(ctx)
+    scoped = not ctx.organization_wide_reports
+    query = _office_scope_query(organizations is not None, scoped)
+    params = {}
     if organizations is not None:
-        offices_stmt = offices_stmt.where(Office.organization_id.in_(organizations))
-    if not ctx.organization_wide_reports:
-        offices_stmt = offices_stmt.where(Office.id.in_(ctx.report_office_ids))
-    offices = await db.execute(offices_stmt.order_by(Office.name, Office.id))
-    office_meta = {
-        row.id: {
-            "id": row.id, "name": row.name, "organization_id": row.organization_id,
-            "timezone": row.timezone, "latitude": row.latitude, "longitude": row.longitude,
-            "scheduling_policy": row.scheduling_policy,
-        }
-        for row in offices
-    }
+        params["scope_orgs"] = organizations
+    if scoped:
+        params["scope_sites"] = list(ctx.report_office_ids)
+    office_meta = {}
+    organization_options = []
+    for row in await db.execute(query, params):
+        if row.id is None:
+            organization_options.append({"id": row.organization_id, "name": row.name})
+        else:
+            office_meta[row.id] = dict(row._mapping)
     permitted_sites = [{"id": row["id"], "name": row["name"], "organization_id": row["organization_id"]} for row in office_meta.values()]
-    org_query = select(Organization.id, Organization.name).where(Organization.deleted_at.is_(None))
-    if organizations is not None:
-        org_query = org_query.where(Organization.id.in_(organizations))
-    if not ctx.organization_wide_reports:
-        org_query = org_query.where(Organization.id.in_({site["organization_id"] for site in permitted_sites}))
-    organization_options = [{"id": row.id, "name": row.name} for row in
-                            await db.execute(org_query.order_by(Organization.name, Organization.id))]
     if organization_id and organization_id not in {row["id"] for row in organization_options}:
         raise ForbiddenError("Organization is outside your scope")
     all_sites = [site for site in permitted_sites if not organization_id or site["organization_id"] == organization_id]
@@ -322,44 +322,20 @@ async def _load_office_scope(db, ctx, office_id, organization_id):
 
 
 def _employee_scopes(ctx, organization_id, service_line, office_id):
-    employee_conditions = [Employee.id.in_(report_employee_ids(ctx))]
+    # Every consumer uses IN, so the scoped ID query needs no extra employee join.
+    workforce = report_employee_ids(ctx)
     if organization_id:
-        employee_conditions.append(Employee.organization_id == organization_id)
-
-    workforce_scope = select(Employee.id).where(*employee_conditions)
-    employee_scope = workforce_scope
+        workforce = workforce.where(Employee.organization_id == organization_id)
+    history = workforce
     if office_id is not None:
-        employee_scope = select(EmployeeOffice.employee_id).where(
-            EmployeeOffice.office_id == office_id, EmployeeOffice.employee_id.in_(employee_scope),
-        )
-    current = select(Employee.id).where(Employee.id.in_(employee_scope), Employee.service_line == service_line) if service_line else employee_scope
-    return current, workforce_scope, employee_scope
+        history = history.where(Employee.id.in_(
+            select(EmployeeOffice.employee_id).where(EmployeeOffice.office_id == office_id)
+        ))
+    current = history.where(Employee.service_line == service_line) if service_line else history
+    return current, workforce, history
 
 
-async def _load_employment(db, employee_scope, need_live):
-    if not need_live:
-        return [], 0
-    # Keep headcount and active status in the same scoped database snapshot.
-    rows = await db.execute(
-        select(
-            Employee.employment_status,
-            func.count(),
-            func.count().filter(Employee.status == "active"),
-        )
-        .where(Employee.id.in_(employee_scope))
-        .group_by(Employee.employment_status)
-        .order_by(Employee.employment_status)
-    )
-    employment = []
-    active_employees = 0
-    for status, count, active in rows:
-        employment.append((status, count))
-        if status == "active":
-            active_employees = active
-    return employment, active_employees
-
-
-async def _load_daily_attendance(db, employee_scope, site_ids, start, snapshot, daily, need_trends, need_live, service_line):
+async def _load_daily_attendance(db, employee_scope, site_ids, start, snapshot, daily, need_trends, need_live, service_line, cache_key=None):
     if not (need_trends or need_live):
         return daily
     attendance_start = start if need_trends else snapshot
@@ -382,10 +358,14 @@ async def _load_daily_attendance(db, employee_scope, site_ids, start, snapshot, 
     ).where(
         *valid_records, AttendanceRecord.attendance_date.between(attendance_start, snapshot),
     ).group_by(AttendanceRecord.attendance_date, AttendanceRecord.employee_id, AttendanceRecord.roster_assignment_id).subquery()
-    rows = (await db.execute(
-        select(daily_status.c.day, daily_status.c.rank, func.count(), func.min(daily_status.c.oldest))
-        .group_by(daily_status.c.day, daily_status.c.rank)
-    )).all()
+    async def load():
+        rows = await db.execute(
+            select(daily_status.c.day, daily_status.c.rank, func.count(), func.min(daily_status.c.oldest))
+            .group_by(daily_status.c.day, daily_status.c.rank)
+        )
+        return [(day, rank, n, oldest if rank == 3 else None) for day, rank, n, oldest in rows]
+
+    rows = await daily_rows(cache_key, load)
     for day, status_rank, count, oldest in rows:
         if day in daily:
             daily[day][STATUS_KEYS[status_rank]] = count
@@ -501,7 +481,13 @@ async def _load_recent_activity(db, employee_scope, site_ids, office_meta, start
     return recent_activity, activity_pages, rejected_activity, oldest_rejection
 
 
-async def _load_snapshot_grouped(db, employee_scope, site_ids, snapshot, grouped, service_line):
+async def _live_counts(db, current_scope, employee_scope, site_ids, snapshot, grouped, service_line):
+    # Current employment and historical duty membership have different service filters.
+    headcount = select(
+        Employee.employment_status.label("employment"), func.count().label("total"),
+        func.count().filter(Employee.status == "active").label("active"),
+        null().label("site"), null().label("status_rank"),
+    ).where(Employee.id.in_(current_scope)).group_by(Employee.employment_status)
     valid_records = (
         record_service_filter(service_line),
         AttendanceRecord.employee_id.in_(employee_scope),
@@ -520,14 +506,23 @@ async def _load_snapshot_grouped(db, employee_scope, site_ids, snapshot, grouped
     ).where(*valid_records, AttendanceRecord.attendance_date == snapshot).group_by(
         AttendanceRecord.office_id, AttendanceRecord.employee_id, AttendanceRecord.roster_assignment_id,
     ).subquery()
-    site_rows = (await db.execute(
-        select(site_status.c.office, site_status.c.rank, func.count())
-        .group_by(site_status.c.office, site_status.c.rank)
-    )).all()
-    for site, status_rank, count in site_rows:
-        if site in grouped:
-            grouped[site][STATUS_KEYS[status_rank]] = count
-    return grouped
+    site_counts = select(
+        null(), func.count(), null(), site_status.c.office, site_status.c.rank,
+    ).group_by(site_status.c.office, site_status.c.rank)
+    # UNION ALL avoids multiplying headcounts by attendance rows or dropping empty sites.
+    combined = headcount.union_all(site_counts).subquery()
+    employment = []
+    active_employees = 0
+    for status, count, active, site, rank_value in await db.execute(
+        select(combined).order_by(combined.c.employment)
+    ):
+        if status is not None:
+            employment.append((status, count))
+            if status == "active":
+                active_employees = active
+        elif site in grouped:
+            grouped[site][STATUS_KEYS[rank_value]] = count
+    return employment, active_employees
 
 
 def _site_status(stats, grouped_site, *, has_running_rows=False):
@@ -592,9 +587,11 @@ def _running_totals(site_details, tz_name, local_date_value):
         "filled": sum(detail["filled"] for detail in site_details.values()),
         "shortfall": sum(detail["shortfall"] for detail in site_details.values()),
         "basis": "scheduled_shift",
-        "target_sites": sum(1 for detail in site_details.values() if detail["basis"] == "staffing_target"),
+        "additional_bko": sum(d["additional_bko"] for d in site_details.values()),
+        "replacement_bko": sum(d["replacement_bko"] for d in site_details.values()),
+        "target_sites": sum(1 for detail in site_details.values() if detail["basis"] in {"staffing_target", "mixed"}),
         "fallback_sites": sum(1 for detail in site_details.values()
-                              if detail["basis"] == "scheduled_shift" and detail["need"] > 0),
+                              if detail["basis"] in {"scheduled_shift", "mixed"} and detail["need"] > 0),
         "on_leave": sum(detail["on_leave"] for detail in site_details.values()),
         "pending_review": sum(detail["pending_review"] for detail in site_details.values()),
         "not_checked_in": sum(detail["not_checked_in"] for detail in site_details.values()),
@@ -658,6 +655,7 @@ async def summary(
     if not ctx.can_read_dashboard:
         raise ForbiddenError("Dashboard access required")
 
+    service_line = await actor_line(db, ctx, service_line)
     requested = parse_sections(sections, section)
     need_live = requested is None or "live" in requested
     need_queue = requested is None or "queue" in requested
@@ -679,11 +677,12 @@ async def summary(
     previous_start = start - timedelta(days=days)
     site_ids = {office_id} if office_id is not None else allowed_ids
     employee_scope, workforce_scope, history = _employee_scopes(ctx, organization_id, service_line, office_id)
-    employment, active_employees = await _load_employment(db, employee_scope, need_live)
 
     daily = {start + timedelta(days=index): attendance_counts() for index in range(days)}
     daily = await _load_daily_attendance(
         db, history, site_ids, start, snapshot, daily, need_trends, need_live, service_line,
+        daily_key(ctx, organization_id, office_id, site_ids, start if need_trends else snapshot,
+                  snapshot, service_line),
     )
     grouped = {key: attendance_counts() for key in site_ids}
     if need_live or need_trends:
@@ -702,8 +701,11 @@ async def summary(
         db, history, site_ids, office_meta, start,
         snapshot + timedelta(days=1) if is_historical else None, generated_at, activity_page, service_line,
     ) if need_queue else ([], 0, 0, None)
+    employment, active_employees = [], 0
     if need_live:
-        grouped = await _load_snapshot_grouped(db, history, site_ids, snapshot, grouped, service_line)
+        employment, active_employees = await _live_counts(
+            db, employee_scope, history, site_ids, snapshot, grouped, service_line,
+        )
 
     running_by_site: dict[UUID, list[dict]] = {}
     for row in running_rows:
@@ -720,7 +722,7 @@ async def summary(
     sites_with_different_local_date = sum(
         1 for detail in site_details.values() if detail["local_date"] != snapshot
     )
-    running = _running_totals(site_details, tz_name, local_now.date())
+    running = _running_totals(site_details, tz_name, local_now.date()) if need_live and not is_historical else None
     today = daily.get(snapshot, counts())
     roster = with_rate(coverage.get(snapshot, counts()))
     kpis = None

@@ -45,3 +45,9 @@ Kontrak sebelum implementasi — respons sukses tetap. Gate produksi memakai rep
 Kontrak tambahan sebelum modifikasi presign — UUID versi 5 dicadangkan untuk objek final buatan server. POST /sync/presign menolak permintaan URL tulis dengan versi ini (422). Aplikasi menggunakan UUID acak versi 4. URL sementara lama harus kedaluwarsa sebelum aktivasi.
 
 Pemulihan driver sebelum perubahan — POST /driver/offline/{key}/recover yang diulang oleh pemeriksa berwenang yang sama dengan waktu akhir dan alasan sama akan mengembalikan hasil 200 sebelumnya. Perubahan isi tetap 409. Terapkan konfirmasi replika dan konflik isi ke SOS driver daring.
+
+Gelombang 10 · [Pengujian gangguan dan pemulihan](../resilience-wave10.md). Penulisan lokal atomik, kegagalan inisialisasi S3 mengembalikan 503. Pertahankan ID saat mencoba ulang. Sediakan bucket terlebih dahulu untuk staging dan produksi.
+
+[Gelombang 16 · Validasi tanda terima](../fault-wave16.md).
+
+[Gelombang 18](../sync-wave18.md) · Pengiriman ulang dan perubahan bukti diuji di PostGIS sementara.

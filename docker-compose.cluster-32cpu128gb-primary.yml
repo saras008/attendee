@@ -1,0 +1,20 @@
+# Primary only, including a promoted node. Limits for long-running background jobs.
+x-small: &small
+  cpus: 0.5
+  mem_limit: 1536m
+services:
+  sos-worker:
+    cpus: 0.75
+    mem_limit: 2g
+  reports-worker:
+    cpus: 0.75
+    mem_limit: 3g
+  notifications-worker: *small
+  driver-transfers: *small
+  cleanup: *small
+  service-monitor:
+    cpus: 0.25
+    mem_limit: 1g
+  database-backup:
+    cpus: 0.5
+    mem_limit: 2g

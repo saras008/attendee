@@ -4,7 +4,7 @@ from uuid import UUID
 
 
 from fastapi import APIRouter, Depends, Query, Request, Response
-from sqlalchemy import select
+from sqlalchemy import Row, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -40,7 +40,7 @@ from app.attendance.services.attendance_engine import SubmissionResult
 from app.biometrics.services._common import require_self_employee
 from app.biometrics.services.pipeline import FaceProcessingPipeline, get_face_pipeline
 from app.core.config import get_settings
-from app.models.entities import AttendanceApproval, AttendanceEvent, AttendanceRecord, Office, Shift, User
+from app.models.entities import AttendanceEvent, AttendanceRecord, User
 from app.core.database import get_db
 from app.core.timezones import local_today
 from app.models.entities import AttendanceCorrectionRequest, Organization, RosterAssignment, RosterPost
@@ -55,7 +55,7 @@ from app.schemas.common import ServiceLine, PaginatedResponse
 router = APIRouter(prefix="/attendance", tags=["Attendance"])
 
 
-def _location_review(event: AttendanceEvent) -> AttendanceLocationReview:
+def _location_review(event: AttendanceEvent | Row) -> AttendanceLocationReview:
     metadata = event.metadata_json or {}
     geo = event.geofence_result or {}
     return AttendanceLocationReview(
@@ -71,13 +71,16 @@ def _location_review(event: AttendanceEvent) -> AttendanceLocationReview:
 
 
 async def _record_responses(
-    db: AsyncSession, records: list,
+    db: AsyncSession, records: list, *, release_read_session: bool = False,
+    details: dict[UUID, Row] | None = None,
 ) -> list[AttendanceRecordResponse]:
     """Attach the exception codes that explain why a record needs review."""
-    record_ids = [record.id for record in records]
-    codes = await approval_service.review_codes(db, records)
-    for flags in codes.values():
-        flags.discard("missing_check_out")
+    if details is None:
+        details = await repositories.record_details(db, records)
+    codes = {
+        r.id: set(details[r.id].review_codes or ()) - {"missing_check_out"} if r.id in details else set()
+        for r in records
+    }
     # Older check-ins persisted missing_check_out even before the shift ended.
     now = datetime.now(timezone.utc)
     for record in records:
@@ -85,15 +88,6 @@ async def _record_responses(
                 and record.attendance_status not in {"rejected", "cancelled"}
                 and now > attendance_engine.checkout_deadline(record)):
             codes[record.id].add("missing_check_out")
-    office_ids = {record.office_id for record in records}
-    offices = {
-        (row.organization_id, row.id): row for row in await db.execute(
-            select(Office.organization_id, Office.id, Office.name, Office.timezone,
-                   Organization.name.label("organization_name")).join(
-                Organization, Organization.id == Office.organization_id
-            ).where(Office.id.in_(office_ids))
-        )
-    } if office_ids else {}
     duty_ids = {row.roster_assignment_id for row in records if row.roster_assignment_id}
     duties = {
         (row.organization_id, row.office_id, row.employee_id, row.id): row
@@ -107,61 +101,38 @@ async def _record_responses(
             )
         )
     } if duty_ids else {}
-    location_reviews = {}
-    decisions = {}
-    if record_ids:
-        events = await db.scalars(
-            select(AttendanceEvent).join(
-                AttendanceRecord, AttendanceRecord.id == AttendanceEvent.attendance_record_id
-            ).where(
-                AttendanceEvent.organization_id == AttendanceRecord.organization_id,
-                AttendanceEvent.employee_id == AttendanceRecord.employee_id,
-                AttendanceEvent.attendance_record_id.in_(record_ids),
-                AttendanceEvent.geofence_status.in_(("outside", "poor_accuracy", "manual_review")),
-            ).distinct(AttendanceEvent.attendance_record_id).order_by(
-                AttendanceEvent.attendance_record_id, AttendanceEvent.event_timestamp.desc(), AttendanceEvent.created_at.desc(),
-            )
-        )
-        for event in events:
-            location_reviews[event.attendance_record_id] = _location_review(event)
-        approvals = await db.scalars(
-            select(AttendanceApproval).join(
-                AttendanceRecord, AttendanceRecord.id == AttendanceApproval.attendance_record_id
-            ).where(
-                AttendanceApproval.organization_id == AttendanceRecord.organization_id,
-                AttendanceApproval.attendance_record_id.in_(record_ids),
-            )
-            .distinct(AttendanceApproval.attendance_record_id).order_by(
-                AttendanceApproval.attendance_record_id, AttendanceApproval.created_at.desc(), AttendanceApproval.id.desc(),
-            )
-        )
-        decisions = {approval.attendance_record_id: approval for approval in approvals}
-    shift_ids = {record.shift_id for record in records if record.shift_id}
-    shift_names = dict((await db.execute(
-        select(Shift.id, Shift.name).where(Shift.id.in_(shift_ids))
-    )).all()) if shift_ids else {}
+    if release_read_session:
+        # Personal history has no writes. All relations needed below are loaded.
+        # Return the connection before formatting and sending the response.
+        await db.close()
     responses = []
     for record in records:
-        office = offices.get((record.organization_id, record.office_id))
+        detail = details.get(record.id)
         duty = duties.get((record.organization_id, record.office_id, record.employee_id, record.roster_assignment_id))
-        responses.append(AttendanceRecordResponse.model_validate(record).model_copy(
-            update={
-                "review_version": approval_service.review_version(record),
-                "checkout_deadline": attendance_engine.checkout_deadline(record)
-                if record.actual_check_in and not record.actual_check_out else None,
-                "exception_codes": sorted(codes[record.id]),
-                "shift_name": shift_names.get(record.shift_id),
-                "office_name": office.name if office else None,
-                "organization_name": office.organization_name if office else None,
-                "service_line": record.service_line_at_entry or (duty.service_line if duty else None),
-                "post_name": duty.name if duty else None,
-                "office_timezone": office.timezone if office else None,
-                "location_review": location_reviews.get(record.id),
-                "latest_review_decision": decisions[record.id].decision if record.id in decisions else None,
-                "latest_review_comments": decisions[record.id].comments if record.id in decisions else None,
-                "latest_review_at": decisions[record.id].created_at if record.id in decisions else None,
-            }
-        ))
+        updates = {
+            "review_version": approval_service.review_version(record),
+            "checkout_deadline": attendance_engine.checkout_deadline(record)
+            if record.actual_check_in and not record.actual_check_out else None,
+            "exception_codes": sorted(codes[record.id]),
+            "shift_name": detail.shift_name if detail else None,
+            "office_name": detail.office_name if detail else None,
+            "organization_name": detail.organization_name if detail else None,
+            "service_line": record.service_line_at_entry or (duty.service_line if duty else None),
+            "post_name": duty.name if duty else None,
+            "office_timezone": detail.timezone if detail else None,
+            "location_review": _location_review(detail) if detail and detail.event_type else None,
+            "latest_review_decision": detail.decision if detail else None,
+            "latest_review_comments": detail.comments if detail else None,
+            "latest_review_at": detail.created_at if detail else None,
+        }
+        if isinstance(record, Row):
+            # Validate the narrow history projection once. Pydantic filters SQL-only
+            # fields (policy, verification metadata) from the public response.
+            values = dict(record._mapping)
+            values.update(updates)
+            responses.append(AttendanceRecordResponse.model_validate(values))
+        else:
+            responses.append(AttendanceRecordResponse.model_validate(record).model_copy(update=updates))
     return responses
 
 
@@ -322,15 +293,14 @@ async def list_my_attendance_records(
         active = await repositories.get_open_record(db, ctx.organization_id, employee.id, on_date=local_today(org.timezone))
         total = int(active is not None)
         return PaginatedResponse(
-            items=await _record_responses(db, [active] if active and page == 1 else []),
+            items=await _record_responses(db, [active] if active and page == 1 else [], release_read_session=True),
             total=total, page=page, page_size=page_size, pages=pages(total, page_size),
         )
-    items, total = await repositories.list_records(
-        db, ctx, page=page, page_size=page_size, date_from=date_from,
-        date_to=date_to, own_only=True,
+    items, total, details = await repositories.personal_history(
+        db, ctx, page=page, page_size=page_size, date_from=date_from, date_to=date_to,
     )
     return PaginatedResponse(
-        items=await _record_responses(db, items),
+        items=await _record_responses(db, items, release_read_session=True, details=details),
         total=total, page=page, page_size=page_size, pages=pages(total, page_size),
     )
 

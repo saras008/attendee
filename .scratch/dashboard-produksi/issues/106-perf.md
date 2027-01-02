@@ -44,3 +44,19 @@ Jika hasil menyimpang dari syarat di atas, tahan aktivasi. Hentikan generator be
 31 Desember 2026 UTC · [Gelombang 3](../readiness/w3-106.md). Target p95 belum tercapai. Rilis ditahan.
 
 Gelombang 7 · [Hasil pengujian campuran](../readiness/w7-105-106.md). P95 lokal lulus untuk 20 siklus. Verifikasi staging dan persetujuan operasi masih diperlukan.
+
+[1.000 permintaan HTTP serentak](../readiness/w7-1000-http.md) · P95 25,31–26,81 detik. Target baca gagal meskipun semua respons berhasil. Rilis tetap ditahan.
+
+[Optimasi Gelombang 8](../readiness/w8-capacity.md) · P95 9,40 dan 4,83 detik untuk 1.000 permintaan serentak. Target satu detik belum terpenuhi.
+
+[Gelombang 9](../readiness/w9-capacity.md) · Uji HTTP sintetis bertingkat dengan empat proses. Target p95 satu detik belum terbukti. Tetap terbuka untuk verifikasi staging.
+
+[Gelombang 10](../readiness/w10-capacity.md) · Profil compact lulus dua putaran hingga 500 serentak di loopback. Target p95 per rute di 1.000 dan verifikasi staging dua host tetap terbuka.
+
+[Gelombang 11](../readiness/w11-capacity.md) · Simulasi HTTPS dua kelompok API lokal. P95 per rute dan validasi pada host staging terpisah tetap terbuka.
+
+[Gelombang 12](../readiness/w12-capacity.md) · Simulasi PostgreSQL native dan HAProxy. Target p95 satu detik dan failover staging bebas galat tetap terbuka.
+
+## Gelombang 13
+
+[Profil kapasitas dua host](../readiness/w13-capacity.md) tersedia. Pengukuran p95 dan failover pada dua host staging masih terbuka.

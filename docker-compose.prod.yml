@@ -200,6 +200,7 @@ services:
       BACKUP_USERS: ${BACKUP_USERS:-[]}
       CLIENT_PORTAL_ENABLED: ${CLIENT_PORTAL_ENABLED:-false}
       CLIENT_PORTAL_PILOT_IDS: ${CLIENT_PORTAL_PILOT_IDS:-[]}
+      DRIVER_OUTSOURCING_PILOT_IDS: ${DRIVER_OUTSOURCING_PILOT_IDS:-[]}
       ROSTER_ENABLED: ${ROSTER_ENABLED:-false}
       BILLING_ENABLED: ${BILLING_ENABLED:-false}
       CLIENT_COMPLAINTS_ENABLED: ${CLIENT_COMPLAINTS_ENABLED:-false}
@@ -221,7 +222,7 @@ services:
     build:
       args:
         NEXT_PUBLIC_PREVIEW_PAGES_ENABLED: "false"
-    # Public traffic enters through Caddy on the edge network.
+    # Public traffic enters through Nginx on the edge network.
     ports: !reset []
     environment:
       APP_URL: ${APP_URL:?Set APP_URL to https://your-domain}
@@ -240,7 +241,13 @@ services:
   sos-worker: *worker
   notifications-worker: *worker
   reports-worker: *worker
-  driver-transfers: *worker
+  driver-transfers:
+    <<: *worker
+    environment:
+      <<: *worker-env
+      CLIENT_PORTAL_ENABLED: ${CLIENT_PORTAL_ENABLED:-false}
+      CLIENT_PORTAL_PILOT_IDS: ${CLIENT_PORTAL_PILOT_IDS:-[]}
+      CLIENT_DOCUMENTS_ENABLED: ${CLIENT_DOCUMENTS_ENABLED:-false}
   cleanup: *worker
   backup-worker: *worker
   photo-worker: *worker
@@ -255,29 +262,54 @@ services:
     volumes:
       - ./backups/health:/app/backups:ro
 
-  caddy:
-    image: caddy:2.9-alpine
-    container_name: attendance-caddy
+  certbot:
+    image: certbot/certbot:v4.0.0
+    restart: unless-stopped
+    init: true
+    environment:
+      APP_URL: ${APP_URL:?}
+      ACME_EMAIL: ${ACME_EMAIL:?}
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        domain=$${APP_URL#https://}
+        domain=$${domain%/}
+        while true; do
+          if certbot certonly --non-interactive --agree-tos --keep-until-expiring --webroot -w /var/www/acme --email "$$ACME_EMAIL" -d "$$domain"; then
+            sleep 43200
+          else
+            sleep 1800
+          fi
+        done
+    depends_on: [nginx]
+    volumes:
+      - letsencrypt:/etc/letsencrypt
+      - acme:/var/www/acme
+    networks: [edge]
+    logging: *prod-logging
+
+  nginx:
+    command: ["sh", "/etc/attendance/start.sh"]
+    image: nginx:1.30-alpine
+    container_name: attendance-nginx
     restart: unless-stopped
     init: true
     stop_grace_period: 30s
     security_opt: ["no-new-privileges:true"]
     environment:
       APP_URL: ${APP_URL:?Set APP_URL to https://your-domain}
-      ACME_EMAIL: ${ACME_EMAIL:?Set ACME_EMAIL for Let's Encrypt notices}
     ports:
       - "80:80"
       - "443:443"
-      - "443:443/udp"
     volumes:
-      - ./docker/caddy/Caddyfile:/etc/caddy/Caddyfile:ro
-      - caddy_data:/data
-      - caddy_config:/config
+      - ./docker/nginx:/etc/attendance:ro
+      - letsencrypt:/etc/letsencrypt:ro
+      - acme:/var/www/acme:ro
     depends_on:
       web:
         condition: service_healthy
     healthcheck:
-      test: ["CMD-SHELL", "wget -q -T 3 http://127.0.0.1:2019/config/ >/dev/null || exit 1"]
+      test: ["CMD-SHELL", "nc -z 127.0.0.1 443"]
       interval: 30s
       timeout: 5s
       retries: 5
@@ -298,8 +330,8 @@ volumes:
   postgres_data:
     name: ${PRODUCTION_DB_VOLUME:?Specify the verified production data volume}
     external: true
-  caddy_data:
-  caddy_config:
+  letsencrypt:
+  acme:
 
 networks:
   attendance:

@@ -208,3 +208,61 @@ def test_dashboard_multi_browser_scope(client, seed, monkeypatch, role):
     asyncio.run(set_role("employee"))
     assert client.get(auth + "me", headers=headers).status_code == 401
     assert client.post(auth + "refresh", json={"refresh_token": second.json()["refresh_token"]}).status_code == 401
+
+
+def test_mobile_sync_uses_one_access_read_and_rechecks_revocation_after_lock(seed):
+    from types import SimpleNamespace
+
+    from fastapi import HTTPException, Request
+    from sqlalchemy import event, update
+
+    from app.core.dependencies import get_current_user, require_attendance_session
+    from app.core.device_sessions import mobile_access_user
+    from app.models.entities import RefreshToken
+
+    async def scenario():
+        user = seed["admin"]
+        candidate, *_ = await prepare(seed)
+        async with AsyncSession(engine, expire_on_commit=False) as db:
+            binding = await activate(db, user, candidate)
+            tokens = await start_session(
+                db, await db.get(User, user.id), audience="mobile", binding_id=binding.id
+            )
+            await db.commit()
+
+        path = get_settings().api_v1_prefix + "/attendance/sync/batches"
+        request = Request({"type": "http", "method": "POST", "route": SimpleNamespace(path=path)})
+        async with AsyncSession(engine) as db:
+            connection = await db.connection()
+            statements = []
+
+            @event.listens_for(connection.sync_connection, "before_cursor_execute")
+            def record(_conn, _cursor, statement, *_args):
+                statements.append(statement)
+
+            owner = await get_current_user(request, tokens.access_token, db)
+            assert owner.id == user.id
+            assert len(statements) == 1 and "refresh_tokens" in statements[0]
+            _, family, device = request.state.session_scope
+            assert await mobile_access_user(db, user.id, uuid4(), device) is None
+            assert await mobile_access_user(db, user.id, family, uuid4()) is None
+            assert await mobile_access_user(db, uuid4(), family, device) is None
+
+            # Another transaction revokes the family after authentication but
+            # before the sensitive write takes its user lock.
+            async with AsyncSession(engine) as revoker:
+                await revoker.execute(
+                    update(RefreshToken)
+                    .where(RefreshToken.user_id == user.id, RefreshToken.family_id == family)
+                    .values(revoked_at=RefreshToken.created_at)
+                )
+                await revoker.commit()
+            statements.clear()
+            with pytest.raises(HTTPException) as denied:
+                await require_attendance_session(request, owner, db)
+            assert denied.value.status_code == 401
+            assert len(statements) == 2
+            assert "FOR SHARE" in statements[0] and "refresh_tokens" in statements[1]
+            assert await mobile_access_user(db, user.id, family, device) is None
+
+    asyncio.run(scenario())

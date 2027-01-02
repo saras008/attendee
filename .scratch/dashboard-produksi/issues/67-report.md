@@ -1,6 +1,6 @@
 # 67 · Selaraskan sumber rekap dan filter
 
-Status: needs-triage
+Status: ready-for-agent
 
 Prioritas: P0 · Fase 8 · Lingkup modul terkait
 
@@ -22,9 +22,9 @@ Ikuti ADR 0005 dan 0026. Bedakan izin baca dan unduh. Batasi perubahan pada alur
 
 ## Verifikasi
 
-- [ ] Reproduksi kondisi awal menggunakan contoh sintetis. Jika sudah terpenuhi, lampirkan regresi tanpa mengulang implementasi.
-- [ ] Mutasi setelah periode tidak memindahkan rekap dan dua shift satu hari tidak menggandakan personel.
-- [ ] Uji data lintas periode dan pencabutan hak setelah pekerjaan dimulai.
+- [x] Reproduksi kondisi awal menggunakan contoh sintetis. Jika sudah terpenuhi, lampirkan regresi tanpa mengulang implementasi.
+- [x] Mutasi setelah periode tidak memindahkan rekap dan dua shift satu hari tidak menggandakan personel.
+- [x] Uji data lintas periode dan pencabutan hak setelah pekerjaan dimulai.
 - [ ] Penuhi [definisi selesai](../acceptance-criteria.md) dan perbarui [pelacak](../implementation-progress.md).
 
 ## Risiko dan pemulihan
@@ -37,10 +37,12 @@ Jika hasil menyimpang dari syarat di atas, tahan aktivasi. Tahan publikasi dan p
 
 ## Bukti penyelesaian
 
-Belum dilampirkan. Isi versi, lingkungan, langkah dan hasil aktual, tautan bukti tersamarkan, risiko tersisa dan peninjau.
+[Bukti lokal, batas dan pemulihan](../fase-7/historis-67.md)
 
 ## Comments
 
 2026-12-31 · [Audit 01](../audit-01/pengujian.md) · Lengkapi fixture opsi ekspor foto di reports.spec.ts dan ulangi Rekap pada dua ukuran.
 
 2026-12-31 · [Uji ulang 01](../audit-01/verifikasi.md) · Fixture foto diperbaiki. Rekap kembali lulus di dua ukuran layar.
+
+[Regresi parsial pendukung 68](../fase-7/periode-68.md) · Rekap historis HR, filter lintas organisasi, dua penugasan dan kontrol ekspor telah diuji. Verifikasi lanjutan penyebut kewajiban tercatat pada bukti tiket 67.

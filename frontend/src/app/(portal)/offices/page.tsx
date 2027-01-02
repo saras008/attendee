@@ -1,4 +1,5 @@
 "use client";
+import { PortalPic } from "@/components/dashboard/portal-pic";
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -41,6 +42,7 @@ import { endpoints } from "@/lib/api/endpoints";
 import type { Employee, Paginated } from "@/lib/api/types";
 import { DEFAULT_TIMEZONE } from "@/lib/timezone";
 import { cn } from "@/lib/utils";
+import { ContractTerms } from "./contract-terms";
 
 type ContractStatus = "aktif" | "perpanjangan" | "tanpa_kontrak";
 type ServiceLine = "security" | "cleaning" | "manpower" | "driver";
@@ -559,6 +561,7 @@ export default function OfficesPage() {
                       {canManage ? (
                         <td className="py-3.5 pl-2 text-right">
                           <div className="flex items-center justify-end gap-1">
+                            {roles.some(role => role === "super_admin" || role === "hr_admin") && <><ContractTerms office={row.id} name={row.site_name} /><PortalPic office={row.id} scope={row.site_name} /></>}
                             <MapPreviewAction
                               name={row.site_name}
                               latitude={Number(row.latitude)}

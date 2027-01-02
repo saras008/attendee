@@ -30,9 +30,17 @@ def gate(name: Capability):
     return check
 
 
-def portal_company_enabled(company_id) -> bool:
+def portal_pilot_scope():
+    """Return None for unrestricted local development and an empty set when closed."""
+    if not enabled("client_portal"):
+        return frozenset()
     settings = get_settings()
     pilots = settings.client_portal_pilot_ids
     if not pilots and settings.app_env.strip().lower() in {"development", "test"}:
-        return enabled("client_portal")
-    return enabled("client_portal") and company_id in pilots
+        return None
+    return frozenset(pilots)
+
+
+def portal_company_enabled(company_id) -> bool:
+    pilots = portal_pilot_scope()
+    return pilots is None or company_id in pilots

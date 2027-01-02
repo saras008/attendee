@@ -1,8 +1,10 @@
 """Read-only mobile monitoring. Never infer local queue depth from issued grants."""
 
+import asyncio
 import re
 from collections import Counter
 from datetime import timedelta
+from uuid import UUID
 
 from sqlalchemy import and_, func, select
 
@@ -42,11 +44,14 @@ async def devices(db, org, now):
         )
         versions[label] += count
         latest = max(latest, seen) if latest else seen
+    snapshot, sites = await scoped_pilot(db, org, now)
+    diagnostics = crash_sample(snapshot, sites, now)
     return {
         "active": sum(versions.values()),
         "versions": dict(versions.most_common()),
         "reported_at": latest,
-        "crash_free_percent": None,
+        "crash_free_percent": snapshot["overall"]["crash_free"]["percent"] if diagnostics else None,
+        "diagnostics": diagnostics,
     }
 
 
@@ -158,26 +163,56 @@ def pilot_snapshot(org, now):
     import os
     from pathlib import Path
 
+    from app.services.pilot_feed import read_feed
     from app.services.pilot_metrics import Export, evaluate
 
     root = os.getenv("MOBILE_PILOT_EXPORT_DIR")
     if not root:
         return None
     try:
-        with (Path(root) / f"{org}.json").open("rb") as stream:
-            raw = stream.read(4194305)
-        if len(raw) > 4194304:
-            return None
-        data = Export.model_validate_json(raw)
+        data = read_feed(Path(root) / f"{org}.json", Export)
         if not data.cohorts or not now - timedelta(minutes=5) <= data.end <= now:
             return None
         return evaluate(data, organization=org)
-    except (OSError, ValueError, PermissionError):
+    except (OSError, ValueError, RecursionError):
         return None
 
 
+async def scoped_pilot(db, org, now):
+    snapshot = await asyncio.to_thread(pilot_snapshot, org, now)
+    if not snapshot:
+        return None, {}
+    rows = await db.execute(
+        select(Office.id, Office.name).where(
+            Office.organization_id == org,
+            Office.id.in_([UUID(site) for site in snapshot["by_site"]]),
+            Office.deleted_at.is_(None),
+        )
+    )
+    return snapshot, {str(site): name for site, name in rows}
+
+
+def crash_sample(snapshot, sites, now):
+    if not snapshot or snapshot["by_site"].keys() != sites.keys():
+        return None
+    # Do not report a clean aggregate if a whole cohort went silent.
+    oldest = snapshot["end"]
+    for cohort in snapshot["cohorts"]:
+        last = cohort["reported"].get("diagnostics")
+        if not cohort["coverage"]["count"] or not last or last < now - timedelta(minutes=5):
+            return None
+        oldest = min(oldest, last)
+    coverage = snapshot["overall"]["coverage"]
+    return {
+        "start": snapshot["start"],
+        "end": snapshot["end"],
+        "reported_at": oldest,
+        "measured": coverage["count"],
+        "sessions": coverage["total"],
+    }
+
+
 async def incidents(db, org, now):
-    import asyncio
     from datetime import datetime
 
     from app.models.entities import Employee, EmployeeOffice
@@ -229,26 +264,28 @@ async def incidents(db, org, now):
         )
         if delayed:
             group["alerts"] = [{"severity": 2, "title": ALERTS["queue_age"]}]
-    snapshot = await asyncio.to_thread(pilot_snapshot, org, now)
+    snapshot, sites = await scoped_pilot(db, org, now)
     available = False
     if snapshot:
-        available = not snapshot["overall"]["stale_sources"]
+        available = (
+            snapshot["by_site"].keys() == sites.keys()
+            and not snapshot["overall"]["stale_sources"]
+            and all(
+                now - at <= timedelta(seconds=30 if source == "critical" else 300)
+                for cohort in snapshot["cohorts"]
+                for source, at in cohort["reported"].items()
+            )
+        )
         latest = max(snapshot["end"], latest) if latest else snapshot["end"]
+        site_reasons = set()
         for site_id, report in snapshot["by_site"].items():
             if not report["alerts"]:
                 continue
-            from uuid import UUID
-
-            name = await db.scalar(
-                select(Office.name).where(
-                    Office.organization_id == org,
-                    Office.id == UUID(site_id),
-                    Office.deleted_at.is_(None),
-                )
-            )
+            name = sites.get(site_id)
             if name is None:
                 available = False
                 continue
+            site_reasons.update(alert["reason"] for alert in report["alerts"])
             groups[("pilot", site_id)] = {
                 "site": name,
                 "service": "Absensi",
@@ -261,4 +298,19 @@ async def incidents(db, org, now):
                     for a in report["alerts"]
                 ],
             }
+        # Two offices each reporting 1/10 exceed the 5% threshold together.
+        # Never disclose an aggregate containing a site outside the verified scope.
+        if snapshot["by_site"].keys() == sites.keys():
+            unmatched = [
+                {"severity": 1, "title": ALERTS[alert["reason"]]}
+                for alert in snapshot["overall"]["alerts"]
+                if alert["priority"] == "critical" and alert["reason"] not in site_reasons
+            ]
+            if unmatched:
+                groups[("pilot", "all")] = {
+                    "site": "Lintas lokasi",
+                    "service": "Absensi",
+                    "queues": [],
+                    "alerts": unmatched,
+                }
     return {"groups": list(groups.values()), "reported_at": latest, "pilot_available": available}

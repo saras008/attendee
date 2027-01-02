@@ -185,6 +185,7 @@ function OvertimeTable({ data }: { data: PersonalReport }) {
   </div>;
 }
 type Service = {
+  productivity?: { task: string; unit: string; conditions: string; accepted: number; target: number; percent: number }[];
   office: string;
   line: string;
   contract: string | null;
@@ -427,7 +428,11 @@ export function Operations({
                           Penyelesaian: g.completed + " / " + g.areas,
                         }
                       : {
-                          Produktivitas: "—",
+                          ...(g.line === "manpower" ? {
+                            Produktivitas: g.productivity?.map(p =>
+                              p.task + " (" + p.conditions + ") · " + p.accepted + "/" + p.target + " " + p.unit + " · " + p.percent + "%"
+                            ).join(" · ") || "Belum ada hasil terverifikasi",
+                          } : {}),
                           ...(g.overtime != null
                             ? { "Lembur (menit)": g.overtime }
                             : {}),

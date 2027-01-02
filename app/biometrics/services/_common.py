@@ -1,6 +1,6 @@
 import hashlib
 import hmac
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from uuid import UUID
 
 from sqlalchemy import update as sql_update
@@ -13,7 +13,7 @@ from app.repositories.tenant import employee_office_ids
 
 
 def utcnow() -> datetime:
-    return datetime.now(timezone.utc)
+    return datetime.now(UTC)
 
 
 def hash_secret(value: str) -> str:
@@ -39,10 +39,16 @@ async def require_manageable_employee(
     return employee
 
 
-async def require_self_employee(db: AsyncSession, ctx: TenantContext) -> Employee:
+async def require_self_employee(
+    db: AsyncSession, ctx: TenantContext, *, for_update: bool = False
+) -> Employee:
     if ctx.employee_id is None:
         raise ForbiddenError("An authenticated employee account is required")
-    employee = await db.get(Employee, ctx.employee_id)
+    if for_update:
+        # Revalidate the latest employment state after acquiring the row lock.
+        employee = await db.get(Employee, ctx.employee_id, with_for_update=True, populate_existing=True)
+    else:
+        employee = await db.get(Employee, ctx.employee_id)
     if employee is None or employee.deleted_at is not None:
         raise NotFoundError("Employee not found")
     ctx.assert_org_access(employee.organization_id)

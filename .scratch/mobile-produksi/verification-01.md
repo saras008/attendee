@@ -21,3 +21,5 @@ Uji sintetis menggunakan https://staging.example.test/api/v1, kunci sementara se
 ## Hasil pengulangan
 
 Lulus. APK universal 88,1 MB dan AAB 78,6 MB memiliki ID com.smartattendance.employee.staging, versi 1.0.0+7001 dan sertifikat yang sama. Seluruh 279 berkas dalam [manifest sumber](../../dist/mobile/ticket-01-synthetic-jj2mopsj/SOURCE.sha256) cocok dengan ruang kerja saat pemeriksaan ulang. Kedua hash artefak sesuai [laporan verifikasi](../../dist/mobile/ticket-01-synthetic-jj2mopsj/verified/verification.json). Alat Android dan Java memberi peringatan kompatibilitas plugin Kotlin dan API Java yang akan dihentikan. Kunci sementara tidak disimpan dalam hasil.
+
+[Gelombang 14 · bukti dan batas verifikasi](regression-wave14.md)

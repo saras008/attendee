@@ -71,6 +71,15 @@ async def serve(lane):
             else:
                 due = lane == "notifications" and loop.time() >= next_expiry
                 ok = await policy_notices.run(check_expiry=due, urgent=lane == "sos")
+                if lane == "notifications":
+                    from app.jobs.operations_delivery import run_operations
+
+                    ok = await run_operations() and ok
+                    from app.core.database import AsyncSessionLocal
+                    from app.guard.security_worker import escalate
+
+                    async with AsyncSessionLocal.begin() as db:
+                        await escalate(db)
                 if due:
                     next_expiry = loop.time() + 3600
         except Exception:  # noqa: BLE001 - restart the poll without logging delivery secrets

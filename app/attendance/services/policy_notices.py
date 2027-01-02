@@ -136,6 +136,8 @@ async def run(*, check_expiry=True, urgent=None):
     if check_expiry and not urgent:
         async with AsyncSessionLocal.begin() as db:
             await reminders(db)
+            from app.site_clients.lifecycle import queue_renewals
+            await queue_renewals(db)
     if getattr(settings, "fcm_project", ""):
         from app.services.mobile_push import dispatch
 

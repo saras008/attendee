@@ -25,3 +25,7 @@ Basis 0bab090 dengan perubahan ruang kerja. Kedua skema CLI berhasil dibuat. Per
 ```
 
 Simpan laporan dan register di penyimpanan terbatas. Jangan sertakan identitas petugas, koordinat, token, swafoto atau catatan mentah.
+
+Gelombang 11 · Pemeriksa pilot dan perluasan menolak kunci JSON ganda termasuk dalam objek bersarang. Lihat [uji masukan](../../tests/test_rollout_input.py).
+
+Gelombang 15 · [Kompatibilitas izin dan persetujuan](regression-wave15.md#kompatibilitas). Ekspor ulang izin lama dari pemeriksa 34. Jangan menambahkan waktu secara manual.

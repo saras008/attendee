@@ -1,6 +1,6 @@
 # 60 · Verifikasi SOS hingga respons
 
-Status: needs-triage
+Status: ready-for-agent
 
 Prioritas: P0 · Fase 6 · SOS dan layanan yang mewajibkannya
 
@@ -22,10 +22,10 @@ Jaga urutan kejadian dan identitas petugas pada saat kejadian. Batasi perubahan 
 
 ## Verifikasi
 
-- [ ] Reproduksi kondisi awal menggunakan contoh sintetis. Jika sudah terpenuhi, lampirkan regresi tanpa mengulang implementasi.
-- [ ] Gangguan satu kanal terlihat, SOS diterima dashboard dalam lima detik dan penyelesaian beralasan tercatat.
-- [ ] Uji pergantian petugas dan keterlambatan pengiriman lintas shift.
-- [ ] Penuhi [definisi selesai](../acceptance-criteria.md) dan perbarui [pelacak](../implementation-progress.md).
+- [x] Reproduksi kondisi awal menggunakan contoh sintetis. Jika sudah terpenuhi, lampirkan regresi tanpa mengulang implementasi.
+- [x] Gangguan satu kanal terlihat, SOS diterima dashboard dalam lima detik dan penyelesaian beralasan tercatat.
+- [x] Uji pergantian petugas dan keterlambatan pengiriman lintas shift.
+- [x] Penuhi [definisi selesai](../acceptance-criteria.md) dan perbarui [pelacak](../implementation-progress.md).
 
 ## Risiko dan pemulihan
 
@@ -37,6 +37,8 @@ Jika hasil menyimpang dari syarat di atas, tahan aktivasi. Alihkan ke prosedur p
 
 ## Bukti penyelesaian
 
-Belum dilampirkan. Isi versi, lingkungan, langkah dan hasil aktual, tautan bukti tersamarkan, risiko tersisa dan peninjau.
+[Bukti sintetis, batas dan pemulihan](../fase-6/security-55-60.md)
 
 ## Comments
+
+[Verifikasi Fase 7](../fase-7/verifikasi-74.md) · Rotasi SOS lulus lokal, SLA lapangan tertunda.

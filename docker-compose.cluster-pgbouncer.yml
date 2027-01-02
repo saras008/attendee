@@ -1,0 +1,41 @@
+# Optional final overlay for a 32cpu128gb staging cluster, on both hosts.
+services:
+  preflight:
+    environment:
+      CLUSTER_PGBOUNCER: "1"
+  api:
+    depends_on:
+      pgbouncer: {condition: service_healthy}
+    environment:
+      CLUSTER_PGBOUNCER: "1"
+  pgbouncer:
+    image: edoburu/pgbouncer@sha256:4a8371e79d6627e74f553d0aaa8e4c5ace20e30034fb296e569b71c89c99e108
+    depends_on:
+      preflight: {condition: service_completed_successfully}
+      postgres: {condition: service_healthy}
+    entrypoint: ["/bin/sh", "/opt/cluster-pgbouncer.sh"]
+    command: [start]
+    init: true
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs: [/run/pool:uid=70,gid=70,mode=0700,size=4m]
+    volumes: ["./docker/cluster-pgbouncer.sh:/opt/cluster-pgbouncer.sh:ro"]
+    cpus: 0.75
+    mem_limit: 1g
+    logging: {driver: json-file, options: {max-size: 20m, max-file: "5"}}
+    environment:
+      CLUSTER_CAPACITY_PROFILE: "32cpu128gb"
+      CLUSTER_NODE: ${CLUSTER_NODE:?}
+      PRIMARY_BIND_IP: ${PRIMARY_BIND_IP:?}
+      ATTENDANCE_API_PASSWORD: ${ATTENDANCE_API_PASSWORD:?}
+      DB_TLS_CA_B64: ${DB_TLS_CA_B64:?}
+      PGBOUNCER_TLS_CERT_B64: ${PGBOUNCER_TLS_CERT_B64:?}
+      PGBOUNCER_TLS_KEY_B64: ${PGBOUNCER_TLS_KEY_B64:?}
+    healthcheck:
+      test: [CMD, sh, /opt/cluster-pgbouncer.sh, health]
+      interval: 10s
+      timeout: 7s
+      retries: 12
+      start_period: 90s

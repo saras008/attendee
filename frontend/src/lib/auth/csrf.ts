@@ -4,7 +4,9 @@ import { APP_URL, COOKIE_SECURE, CSRF_COOKIE } from "@/lib/config";
 
 function allowedOrigins(request: NextRequest): string[] {
   // Deployed web nodes share one configured public origin behind the LB.
-  if (COOKIE_SECURE) return [APP_URL];
+  // NEXT_PUBLIC_APP_URL can be frozen into an image built for another host.
+  // Trust only the configured server origin, never forwarded request headers.
+  if (COOKIE_SECURE) return [process.env.APP_URL ?? APP_URL];
   const origins = new Set<string>([APP_URL, new URL(request.url).origin]);
   const forwardedHost = request.headers.get("x-forwarded-host");
   const forwardedProto = request.headers.get("x-forwarded-proto");

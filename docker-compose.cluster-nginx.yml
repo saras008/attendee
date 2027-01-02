@@ -1,0 +1,35 @@
+# Append after the node overlay for Tencent CLB TCP passthrough.
+services:
+  web:
+    ports: !reset []
+    networks: [default, ingress]
+  nginx:
+    image: nginx:1.30-alpine
+    restart: unless-stopped
+    security_opt: ["no-new-privileges:true"]
+    logging: {driver: json-file, options: {max-size: 20m, max-file: "7"}}
+    environment:
+      APP_URL: ${APP_URL:?}
+      API_URL: ${API_URL:?}
+      CLUSTER_NODE: ${CLUSTER_NODE:?}
+      PRIMARY_BIND_IP: ${PRIMARY_BIND_IP:?}
+    ports:
+      - "${NGINX_BIND_IP:?}:80:80"
+      - "${NGINX_BIND_IP:?}:443:443"
+      - "${NGINX_BIND_IP:?}:8080:8080"
+    volumes:
+      - ./docker/nginx:/etc/attendance:ro
+      - ./docker/nginx/hosts.envsh:/docker-entrypoint.d/15-hosts.envsh:ro
+      - ./docker/nginx/cluster.template:/etc/nginx/templates/default.conf.template:ro
+      - type: bind
+        source: ${NGINX_TLS_DIR:?}
+        target: /run/tls
+        read_only: true
+        bind:
+          create_host_path: false
+    networks: [ingress]
+    depends_on: [web, api]
+  api:
+    networks: [default, ingress]
+networks:
+  ingress: {}

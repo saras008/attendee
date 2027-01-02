@@ -67,25 +67,29 @@ expand) contract-based office access.
 
 ## Portal data
 
-`GET /api/v1/client-portal/overview` returns live attendance, today's roster,
-Security patrol counts and logs only where Security is contracted, Cleaning
-area/checklist/inspection counts and open issue counts only where Cleaning is
-contracted, and Manpower BKO replacement counts only where Manpower is
-contracted. `service_metrics` contains entries only for active contracted
-service lines and is scoped to the client's authorized offices. Daily counts
-use the provider organization's timezone.
+For client viewers, `GET /api/v1/client-portal/overview` returns only aggregate
+metrics. No names, attendance evidence, roster details, patrol logs, or billing
+rows are returned. Approval of a billing run does not establish publication or
+a Finance grant. The general portal requires `CLIENT_PORTAL_ENABLED`, a company
+in `CLIENT_PORTAL_PILOT_IDS` in production, membership in that company, a
+client-viewer grant, and an active contract. Driver client endpoints also
+enforce this pilot list, including during administrative settlement. Provider
+access is independent of client pilot membership.
 
-Approved billing rows are scoped to contracted offices and services. Draft or
-pending billing runs are never returned. The UI hides service filters when
-there is only one contracted service and renders service-specific monitoring
-only for services in the API response. It does not substitute sample data when
-the API fails. There is no generic client approval workflow yet; do not show
-mock approvals or approval actions as operational features.
+Each site's local day determines service availability, roster dates, patrol
+scans, Cleaning activity and verified Manpower output counts. When different
+companies share the same service and site on the same date, ordinary roster
+records lack a customer identifier. Access is denied for ambiguous scopes.
+Driver records use explicit contract references and a separate portal.
 
-Attendance is only attributed to a client service when a matching current
-roster assignment exists; unassigned attendance is omitted for client accounts
-because its service line cannot be safely determined. Biometric images and
-attendance evidence are not exposed by this portal.
+The portal shows `need`, `filled`, `shortfall`, `replacement_bko` and
+`coverage_pct` for running roster duties. Staffing targets and slot assignment
+use the dashboard calculation. Estimates from scheduled duties are labelled.
+Only matched attendance records can fill a duty. A separate legacy
+`on_duty_count` includes unclosed records with an attributable service on
+a duty date within the live contract. It is not the coverage numerator.
+Manpower totals count verified output records, without adding incompatible
+units. Cleaning issue counts are limited to today's assignments and activities.
 
 The admin dashboard also summarizes active contracted services by service
 line. It reports active customer, contract, and site counts, plus roster and
@@ -100,6 +104,6 @@ source for `client_viewer` accounts. In the `/reports` hub
 (`docs/adr/0003-sumber-dan-mode-laporan.md`), a `client_viewer` opens
 **Monitoring Operasional** through nav access granted by `client_portal.read`
 and receives this same contract-scoped payload;
-**Rekap** and **Tata kelola** are denied for client viewers, and client
-monitoring figures are never merged with internal
+**Rekap** and its exports are constrained to approved aggregate columns.
+**Tata kelola** is denied for client viewers. Client monitoring figures are never merged with internal
 `/api/v1/admin/dashboard/summary` figures.

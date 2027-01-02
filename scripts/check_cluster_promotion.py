@@ -18,12 +18,29 @@ def require(ok, label):
 def compare(current, candidate):
     old = current["services"]
     new = candidate["services"]
-    require(("caddy" in old) == ("caddy" in new), "retain ingress mode")
-    if "caddy" in old:
+    require(("nginx" in old) == ("nginx" in new), "retain ingress mode")
+    if "nginx" in old:
         for key in ("APP_URL", "API_URL"):
-            require(old["caddy"]["environment"][key] == new["caddy"]["environment"][key], key)
-        require(old["caddy"]["ports"] == new["caddy"]["ports"], "retain ingress ports")
-    require(set(old) - {"caddy"} == {"postgres", "redis", "web", "api", "preflight"}, "expected secondary")
+            require(old["nginx"]["environment"][key] == new["nginx"]["environment"][key], key)
+        require(old["nginx"]["ports"] == new["nginx"]["ports"], "retain ingress ports")
+    require(("pgbouncer" in old) == ("pgbouncer" in new), "retain database routing")
+    profile = old["preflight"]["environment"].get("CLUSTER_CAPACITY_PROFILE", "standard")
+    for services in (old, new):
+        for service in ("postgres", "redis", "api", "preflight"):
+            require(
+                services[service]["environment"].get("CLUSTER_CAPACITY_PROFILE", "standard")
+                == profile,
+                "retain capacity profile",
+            )
+        for service in ("api", "preflight"):
+            require(
+                services[service]["environment"].get("CLUSTER_PGBOUNCER", "0")
+                == ("1" if "pgbouncer" in services else "0"),
+                "inconsistent pool routing",
+            )
+    if profile == "32cpu128gb":
+        require(new["reports-worker"].get("mem_limit"), "missing primary capacity overlay")
+    require(set(old) - {"nginx", "pgbouncer"} == {"postgres", "redis", "web", "api", "preflight"}, "expected secondary")
     require("grants" in new and "migrate" in new, "missing primary jobs")
     require(current["name"] == candidate["name"], "retain secondary project")
     before = old["preflight"]["environment"]

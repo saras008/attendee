@@ -1,6 +1,6 @@
 # 65 · Pisahkan mode Driver dan kapasitas
 
-Status: needs-triage
+Status: ready-for-agent
 
 Prioritas: P0 · Fase 6 · Driver outsourcing
 
@@ -22,10 +22,10 @@ Ikuti ADR 0023 dan docs/driver-rollout.md. Satu klien aktif, tanpa pool cadangan
 
 ## Verifikasi
 
-- [ ] Reproduksi kondisi awal menggunakan contoh sintetis. Jika sudah terpenuhi, lampirkan regresi tanpa mengulang implementasi.
-- [ ] Sepuluh posisi dengan sembilan terisi dan satu sakit menunjukkan satu kosong dan delapan hadir tanpa data perjalanan.
-- [ ] Uji organisasi kontrol dan transaksi lama yang belum selesai.
-- [ ] Penuhi [definisi selesai](../acceptance-criteria.md) dan perbarui [pelacak](../implementation-progress.md).
+- [x] Reproduksi kondisi awal menggunakan contoh sintetis. Jika sudah terpenuhi, lampirkan regresi tanpa mengulang implementasi.
+- [x] Sepuluh posisi dengan sembilan terisi dan satu sakit menunjukkan satu kosong dan delapan hadir tanpa data perjalanan.
+- [x] Uji organisasi kontrol dan transaksi lama yang belum selesai.
+- [x] Penuhi [definisi selesai](../acceptance-criteria.md) dan perbarui [pelacak](../implementation-progress.md).
 
 ## Risiko dan pemulihan
 
@@ -37,6 +37,6 @@ Jika hasil menyimpang dari syarat di atas, tahan aktivasi. Hentikan perluasan. J
 
 ## Bukti penyelesaian
 
-Belum dilampirkan. Isi versi, lingkungan, langkah dan hasil aktual, tautan bukti tersamarkan, risiko tersisa dan peninjau.
+[Bukti sintetis, batas dan pemulihan](../fase-6/driver-pengaduan.md)
 
 ## Comments

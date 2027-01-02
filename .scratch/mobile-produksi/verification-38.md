@@ -71,3 +71,71 @@ Dua percobaan awal terputus sebelum pytest ketika berkas skrip berubah. Pengulan
 [Hasil standar terbaru](verification-38-wave7.json) · Delapan slot pengirim, 1.000 akun, 300 transaksi pertama dan 300 pengulangan langsung. Sebanyak 300 ID unik diterima tanpa duplikasi. Pengosongan 133,12 detik memenuhi batas 600 detik. P95 sinkronisasi 127,39 detik gagal memenuhi batas 60 detik. P95 antrean pengirim 123,74 detik, API 3,45 detik dan inferensi sintetis 3,8 milidetik. Persentil tiap kelompok tidak dapat dijumlahkan. Waktu CPU proses 29,88 detik dan RSS puncak 250,55 MiB.
 
 Dibanding standar lama 125,09 detik, belum ada bukti percepatan ujung ke ujung. Pembanding 78,43 detik menggunakan urutan berbeda. Pertahankan status tertahan, tanpa uji tingkat berikutnya. Langkah berikutnya adalah validasi dari pengirim terpisah pada host khusus dengan kumpulan koneksi sesuai staging, sambil mempertahankan profil standar dan batas 60 detik.
+
+## Gelombang kedelapan · 1 Januari 2027 WIB
+
+[Sinkronisasi](../../app/attendance/services/sync_service.py) menggunakan satu pencarian untuk ID klien dan kunci idempotensi dalam lingkup organisasi serta karyawan, dengan prioritas ID klien. Pembacaan organisasi ditunda hingga evaluasi kebijakan memerlukannya. [Pemeriksaan karyawan](../../app/biometrics/services/_common.py) menyegarkan objek saat mengambil kunci baris sebelum memeriksa status aktif. Kontrak, skema dan batas koneksi produksi tetap. Untuk pemulihan, kembalikan perubahan kedua fungsi dan ulangi uji sinkronisasi.
+
+Pada PostGIS sementara, 36 tes terarah lulus termasuk [isolasi ID dan perubahan status karyawan](../../tests/test_sync_lookup.py), dengan dua peringatan deprekasi. Profil pool memakai pengaturan klaster bawaan lewat api_limits pada satu event loop API lokal. Selama lonjakan terjadi 600 peminjaman, empat koneksi baru setelah pemanasan, delapan dipakai bersamaan pada puncak dan 21.300 eksekusi SQL. Tidak ada koneksi dipinjam setelah pengujian.
+
+| Profil | P95 antrean | P95 API | P95 sinkronisasi | Durasi termasuk retry | CPU proses | RSS puncak |
+|---|---:|---:|---:|---:|---:|---:|
+| [Standar NullPool](verification-38-wave8-standard.json) | 70,70 dtk | 2,23 dtk | 72,27 dtk | 74,83 dtk | 23,53 dtk | 295,55 MiB |
+| [Pool klaster 8+0](verification-38-wave8-pool.json) | 26,74 dtk | 1,11 dtk | 27,31 dtk | 28,48 dtk | 18,99 dtk | 313,34 MiB |
+
+Kedua profil memakai delapan pengirim dengan retry langsung, 1.000 akun, 300 transaksi unik diterima (100%) dan 300 retry, tanpa duplikasi. Pengukuran berurutan pada host bersama memakai inferensi sintetis. Profil pool dijalankan sebelum ekstraksi fungsi pencarian ke _prior_event, dengan ekspresi SQL sama. Pengujian ini belum memisahkan pengaruh host dan pool. Profil standar melampaui batas P95 60 detik. Tahan tingkat 5.000 dan 10.000 serta distribusi. Ulangi pada host khusus dengan konfigurasi, jaringan dan inferensi setara staging.
+
+```sh
+bash scripts/test-isolated.sh tests/test_sync_lookup.py tests/test_sync_snapshot.py tests/test_attendance_api.py tests/test_attendance_continuity.py tests/test_receipt_durability.py --show-capture=no
+bash scripts/test-isolated.sh --scale-capacity 1000 --cluster-pool
+bash scripts/test-isolated.sh --scale-capacity 1000
+```
+
+## Gelombang kesembilan · 1 Januari 2027 WIB
+
+[Mesin absensi](../../app/attendance/services/attendance_engine.py) dan [sinkronisasi](../../app/attendance/services/sync_service.py) memakai [pencarian terikat pekerja dan organisasi](../../app/attendance/repositories.py) dengan prioritas historis masing-masing. ID klien tetap didahulukan saat sinkronisasi. Mesin masuk dan pulang mendahulukan kunci idempotensi. Kunci baris karyawan tetap diambil sebelum pemeriksaan transaksi. Batch disimpan satu kali setelah hasil setiap item ditentukan dan sebelum commit. Tidak ada perubahan skema, otorisasi, durabilitas maupun konfigurasi produksi.
+
+Profil klaster kini memakai engine dan dependensi sesi API. Uji membandingkan batas pool dengan standar Compose 8 koneksi, tanpa overflow dan timeout 30 detik. Satu proses TestClient mengakses PostGIS sementara, tanpa penyeimbang beban atau inferensi nyata. Hasil standar menggunakan NullPool. Perintah kapasitas sama seperti gelombang 8.
+
+| Profil | P95 antrean | P95 API | P95 sinkronisasi | Durasi termasuk retry | CPU proses | RSS puncak |
+|---|---:|---:|---:|---:|---:|---:|
+| [Pool API](verification-38-wave9-pool.json) | 24,16 dtk | 0,74 dtk | 24,52 dtk | 25,53 dtk | 20,36 dtk | 265,19 MiB |
+| [Standar](verification-38-wave9-standard.json) | 84,44 dtk | 3,06 dtk | 85,94 dtk | 90,02 dtk | 26,70 dtk | 296,16 MiB |
+
+Kedua profil 1.000 akun menerima 300/300 transaksi unik dan memeriksa 300 pengulangan langsung. Puncak pool delapan koneksi. Jumlah eksekusi SQL saat lonjakan 20.400, sebelumnya 21.300. Beban host bersama berubah di antara pengukuran. P95 standar melebihi target 60 detik dan hasil standar gelombang 8 sebesar 72,27 detik. Tahan tingkat 5.000 dan 10.000. Ulangi berurutan pada host khusus. Untuk pemulihan, kembalikan perubahan repositori, mesin absensi dan sinkronisasi bersama lalu jalankan ulang regresi.
+
+49 tes lulus dengan dua peringatan deprekasi.
+
+```sh
+bash scripts/test-isolated.sh tests/test_sync_lookup.py tests/test_attendance_units.py tests/test_sync_snapshot.py tests/test_attendance_api.py tests/test_attendance_continuity.py tests/test_receipt_durability.py --show-capture=no
+```
+
+## Gelombang kesepuluh · 1 Januari 2027 WIB
+
+[Otorisasi luring](../../app/attendance/services/offline_grants.py) mengembalikan sesi yang cocok dengan grant untuk pengiriman baru bertanda tangan. [Sinkronisasi](../../app/attendance/services/sync_service.py) menggunakannya kembali. Pemeriksaan token, tanda tangan dan konsumsi atomik tetap berlaku. Pengiriman lama tanpa grant masih membaca sesi. Regresi terarah 49/49 lulus. Untuk pemulihan, kembalikan kontrak internal bersama kedua pemanggil sync_service dan emergency. Tidak ada migrasi.
+
+[Pembanding](../../scripts/compare_sync.py) membuat salinan sumber per pasangan, menunggu tiga pemeriksaan tanpa PostGIS sementara lain lalu menjalankan setiap profil di database terpisah. Pemantauan lima detik memeriksa kontainer otomatis terhapus dari citra PostGIS 16-3.5 dengan tmpfs. Tidak ada tumpang tindih atau kesalahan pemantauan yang terdeteksi. Citra lain, aktivitas lebih singkat dari interval, layanan menetap dan beban host tetap mungkin memengaruhi hasil. Dua putaran memiliki hash berbeda karena perubahan alat dan kode lain selama gelombang ini. Bandingkan profil di dalam setiap putaran. Mode pertama dimulai dari salinan sebelum koreksi mode monitor web. Mode kedua memakai salinan sesudah koreksi.
+
+| Urutan | Koneksi baru | P95 antrean | P95 API | P95 sinkronisasi | Durasi termasuk retry |
+|---|---:|---:|---:|---:|---:|
+| [A1 pool API](verification-38-wave10-compare.json) | 4 | 16,48 dtk | 0,39 dtk | 16,79 dtk | 17,77 dtk |
+| A2 standar NullPool | 600 | 75,20 dtk | 2,03 dtk | 77,38 dtk | 81,21 dtk |
+| [B1 standar NullPool](verification-38-wave10-reverse.json) | 600 | 75,06 dtk | 1,98 dtk | 76,16 dtk | 80,37 dtk |
+| B2 pool API | 4 | 17,78 dtk | 0,75 dtk | 18,25 dtk | 19,10 dtk |
+
+Setiap pengujian menggunakan 1.000 akun, delapan pengirim, 300 transaksi unik diterima (100%), 300 pengulangan langsung dan 20.100 eksekusi SQL. Gelombang 9 mencatat 20.400 eksekusi pada pool. Koneksi baru hanya dihitung saat lonjakan sesudah persiapan. Pada tiap pengujian, puncak peminjaman delapan koneksi. Pool API memenuhi target lokal, sedangkan standar melewati 60 detik dalam kedua urutan. Tahan kenaikan tingkat. Alat mengembalikan 1 untuk kedua pasangan. Jalankan ulang dari akar proyek.
+
+```sh
+.venv/bin/python -m scripts.compare_sync
+.venv/bin/python -m scripts.compare_sync --standard-first
+```
+
+TestClient satu proses dan inferensi sintetis belum membuktikan kapasitas klaster produksi. Pertahankan batas pool dan lakukan pengukuran berikutnya pada host khusus, dengan klien eksternal, beberapa proses API, Redis serta inferensi aktual.
+
+Gelombang 11 · [Bukti HTTP dua proses dan Redis](capacity-wave11.md). Hasil lokal belum mengesahkan kapasitas produksi.
+
+Gelombang 12 · [Pengurangan 600 eksekusi SQL dan uji HTTP lokal](capacity-wave12.md). Peningkatan beban tetap tertahan.
+
+Gelombang 13 · [Mesin kalender dan pengukuran HTTP dengan peluncur tetap](perf-wave13.md). Uji ekspansi masih ditahan.
+
+Gelombang 14 · [Latensi HTTP, koneksi dan pengukuran kebijakan berpasangan](perf-wave14.md). Uji ekspansi tetap ditahan.

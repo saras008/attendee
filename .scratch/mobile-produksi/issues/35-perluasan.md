@@ -45,3 +45,7 @@ Belum diverifikasi. Catat revisi, lingkungan, hasil aktual dibanding target, tau
 Kontrak sebelum implementasi · Evaluasi lokal mengikat hasil pilot 04 ke kandidat, referensi bukti prasyarat, kapasitas teruji dan keputusan tertulis tujuh fungsi. Tahapan 5/20/50/100 berjalan berurutan, rekomendasi hanya untuk peninjauan. Tidak ada publikasi, perubahan API atau distribusi otomatis.
 
 Alat evaluasi dan uji lokal tersedia di [verifikasi 35](../verification-35.md). Bukti operasional dan keputusan manusia tetap terbuka.
+
+Gelombang 8 · [Pemeriksaan duplikasi](../p1-wave8.md) meliputi periode pilot dan keempat tahap distribusi. Struktur input dan kewenangan distribusi tetap sama. Kode penghalang tambahan stage_<persentase>:cross_stage_duplicate menahan peninjauan bila bukti yang sama muncul pada dua periode.
+
+[Gelombang 15](../regression-wave15.md) · Bukti sebelum izin menahan perluasan. Keputusan aktual menunggu pilot dan kapasitas.

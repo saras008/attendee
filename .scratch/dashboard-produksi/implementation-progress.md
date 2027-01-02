@@ -1,5 +1,7 @@
 # Pelacak implementasi
 
+[Evaluasi penutupan Fase 6 dan 7](fase-7/evaluasi-6-7.md)
+
 [Gelombang 4 · Bukti dan batas pengamanan Compose](readiness/w4-compose.md)
 
 Status triage menunjukkan kesiapan spesifikasi. Kolom bukti tetap terbuka sampai hasil uji dilampirkan. Prioritas P0 mengikuti lingkup modul. Tanda — pada dependensi berarti tidak ada prasyarat tiket.
@@ -54,37 +56,37 @@ Status triage menunjukkan kesiapan spesifikasi. Kolom bukti tetap terbuka sampai
 | [44 · Catat pergantian tengah shift](issues/44-handover.md) | 4 | P1 | ready-for-agent | Lulus lokal | Ditahan | [Bukti 44](fase-4/operasional-42-46.md) |
 | [45 · Kelola tukar shift mobile](issues/45-swap.md) | 4 | P1 | ready-for-agent | Lulus lokal | Ditahan | [Bukti 45](fase-4/operasional-42-46.md) |
 | [46 · Pisahkan realisasi dan keputusan lembur](issues/46-overtime.md) | 4 | P0 | ready-for-agent | Lulus lokal | Ditahan | [Bukti 46](fase-4/operasional-42-46.md) |
-| [47 · Tunjukkan kesegaran tiap bagian](issues/47-dash.md) | 5 | P0 | ready-for-agent | Belum dinilai | Belum disahkan | — |
-| [48 · Hitung kebutuhan berjalan per slot](issues/48-coverage.md) | 5 | P0 | needs-triage | Belum dinilai | Belum disahkan | — |
-| [49 · Tindak lanjuti masalah operasional](issues/49-case.md) | 5 | P0 | needs-triage | Belum dinilai | Belum disahkan | — |
-| [50 · Kirim notifikasi penting](issues/50-notify.md) | 5 | P0 | needs-triage | Belum dinilai | Belum disahkan | — |
-| [51 · Atur kanal eksternal](issues/51-channel.md) | 5 | P2 | needs-triage | Belum dinilai | Belum disahkan | — |
-| [52 · Petakan status lokasi](issues/52-map.md) | 5 | P1 | needs-triage | Belum dinilai | Belum disahkan | — |
-| [53 · Siapkan ringkasan per shift](issues/53-digest.md) | 5 | P1 | needs-triage | Belum dinilai | Belum disahkan | — |
-| [54 · Batasi dashboard per layanan](issues/54-service.md) | 6 | P0 | needs-triage | Belum dinilai | Belum disahkan | — |
-| [55 · Pantau kehadiran di pos](issues/55-post.md) | 6 | P1 | needs-triage | Belum dinilai | Belum disahkan | — |
-| [56 · Verifikasi patroli per putaran](issues/56-patrol.md) | 6 | P1 | needs-triage | Belum dinilai | Belum disahkan | — |
-| [57 · Serahkan pos dan buku mutasi](issues/57-book.md) | 6 | P1 | needs-triage | Belum dinilai | Belum disahkan | — |
-| [58 · Kelola kunjungan lokasi](issues/58-guest.md) | 6 | P2 | needs-triage | Belum dinilai | Belum disahkan | — |
-| [59 · Terbitkan laporan insiden](issues/59-incident.md) | 6 | P1 | needs-triage | Belum dinilai | Belum disahkan | — |
-| [60 · Verifikasi SOS hingga respons](issues/60-sos.md) | 6 | P0 | needs-triage | Belum dinilai | Belum disahkan | — |
-| [61 · Pantau pelaksanaan Cleaning per area](issues/61-clean.md) | 6 | P1 | needs-triage | Belum dinilai | Belum disahkan | — |
-| [62 · Tutup siklus inspeksi](issues/62-inspect.md) | 6 | P1 | needs-triage | Belum dinilai | Belum disahkan | — |
-| [63 · Pantau bahan dan peralatan](issues/63-material.md) | 6 | P2 | needs-triage | Belum dinilai | Belum disahkan | — |
-| [64 · Verifikasi QR dan bukti area](issues/64-qr.md) | 6 | P1 | needs-triage | Belum dinilai | Belum disahkan | — |
-| [65 · Pisahkan mode Driver dan kapasitas](issues/65-driver.md) | 6 | P0 | needs-triage | Belum dinilai | Belum disahkan | — |
-| [66 · Verifikasi hari kerja Driver](issues/66-duty.md) | 6 | P0 | needs-triage | Belum dinilai | Belum disahkan | — |
-| [67 · Selaraskan sumber rekap dan filter](issues/67-report.md) | 8 | P0 | needs-triage | Belum dinilai | Belum disahkan | — |
-| [68 · Pisahkan penguncian periode](issues/68-period.md) | 8 | P0 | needs-triage | Belum dinilai | Belum disahkan | — |
-| [69 · Pertahankan kontrak dan tanggal efektif](issues/69-contract.md) | 7 | P0 | ready-for-agent | P0 audit diperbaiki, lingkup lain terbuka | Belum disahkan | [Uji ulang](audit-01/verifikasi.md) |
-| [70 · Pisahkan akun PIC dari karyawan](issues/70-pic.md) | 7 | P1 | needs-triage | Belum dinilai | Belum disahkan | — |
+| [47 · Tunjukkan kesegaran tiap bagian](issues/47-dash.md) | 5 | P0 | ready-for-agent | Lulus lokal | Ditahan | [Bukti 47](fase-5/ringkasan-47-48.md) |
+| [48 · Hitung kebutuhan berjalan per slot](issues/48-coverage.md) | 5 | P0 | ready-for-agent | Lulus lokal | Ditahan | [Bukti 48](fase-5/ringkasan-47-48.md) |
+| [49 · Tindak lanjuti masalah operasional](issues/49-case.md) | 5 | P0 | ready-for-agent | Lulus lokal | Ditahan | [Bukti 49](fase-5/49-case.md) |
+| [50 · Kirim notifikasi penting](issues/50-notify.md) | 5 | P0 | ready-for-agent | Lulus lokal | Ditahan | [Bukti 50](fase-5/notifikasi-50-51.md) |
+| [51 · Atur kanal eksternal](issues/51-channel.md) | 5 | P2 | ready-for-agent | Lulus lokal | Ditahan | [Bukti 51](fase-5/notifikasi-50-51.md) |
+| [52 · Petakan status lokasi](issues/52-map.md) | 5 | P1 | ready-for-agent | Lulus lokal | Ditahan | [Bukti 52](fase-5/peta-ringkasan-52-53.md) |
+| [53 · Siapkan ringkasan per shift](issues/53-digest.md) | 5 | P1 | ready-for-agent | Lulus lokal | Ditahan | [Bukti 53](fase-5/peta-ringkasan-52-53.md) |
+| [54 · Batasi dashboard per layanan](issues/54-service.md) | 6 | P0 | ready-for-agent | Lulus lokal | Ditahan | [Bukti 54](fase-6/layanan-kinerja.md) |
+| [55 · Pantau kehadiran di pos](issues/55-post.md) | 6 | P1 | ready-for-agent | Lulus lokal | Ditahan | [Bukti 55](fase-6/security-55-60.md) |
+| [56 · Verifikasi patroli per putaran](issues/56-patrol.md) | 6 | P1 | ready-for-agent | Lulus lokal | Ditahan | [Bukti 56](fase-6/security-55-60.md) |
+| [57 · Serahkan pos dan buku mutasi](issues/57-book.md) | 6 | P1 | ready-for-agent | Lulus lokal | Ditahan | [Bukti 57](fase-6/security-55-60.md) |
+| [58 · Kelola kunjungan lokasi](issues/58-guest.md) | 6 | P2 | ready-for-agent | Lulus lokal, persetujuan retensi 10 tertunda | Ditahan | [Bukti 58](fase-7/verifikasi-74.md) |
+| [59 · Terbitkan laporan insiden](issues/59-incident.md) | 6 | P1 | ready-for-agent | Lulus lokal | Ditahan | [Bukti 59](fase-6/security-55-60.md) |
+| [60 · Verifikasi SOS hingga respons](issues/60-sos.md) | 6 | P0 | ready-for-agent | Rotasi SOS lulus lokal, SLA lapangan tertunda | Ditahan | [Bukti 60](fase-7/verifikasi-74.md) |
+| [61 · Pantau pelaksanaan Cleaning per area](issues/61-clean.md) | 6 | P1 | ready-for-agent | Lulus lokal | Ditahan | [Bukti 61](fase-6/cleaning-61-64.md) |
+| [62 · Tutup siklus inspeksi](issues/62-inspect.md) | 6 | P1 | ready-for-agent | Lulus lokal | Ditahan | [Bukti 62](fase-6/cleaning-61-64.md) |
+| [63 · Pantau bahan dan peralatan](issues/63-material.md) | 6 | P2 | ready-for-agent | Lulus lokal | Ditahan | [Bukti 63](fase-6/cleaning-61-64.md) |
+| [64 · Verifikasi QR dan bukti area](issues/64-qr.md) | 6 | P1 | ready-for-agent | Lulus lokal, kamera dan luring menunggu perangkat | Ditahan | [Bukti 64](fase-7/verifikasi-74.md) |
+| [65 · Pisahkan mode Driver dan kapasitas](issues/65-driver.md) | 6 | P0 | ready-for-agent | Lulus lokal | Ditahan | [Bukti 65](fase-6/driver-pengaduan.md) |
+| [66 · Verifikasi hari kerja Driver](issues/66-duty.md) | 6 | P0 | ready-for-human | Lulus simulasi, perangkat fisik tertunda | Ditahan | [Bukti 66](fase-7/evaluasi-6-7.md) |
+| [67 · Selaraskan sumber rekap dan filter](issues/67-report.md) | 8 | P0 | ready-for-agent | Lulus lokal, rekonsiliasi arsip lama diperlukan | Ditahan | [Bukti 67](fase-7/historis-67.md) |
+| [68 · Pisahkan penguncian periode](issues/68-period.md) | 8 | P0 | ready-for-agent | Lulus lokal, prasyarat 67 diuji | Ditahan | [Bukti 68](fase-7/periode-68.md) |
+| [69 · Pertahankan kontrak dan tanggal efektif](issues/69-contract.md) | 7 | P0 | ready-for-agent | Lulus lokal, kewenangan komersial perlu pengesahan | Ditahan | [Bukti 69](fase-7/kontrak-69-77.md) |
+| [70 · Pisahkan akun PIC dari karyawan](issues/70-pic.md) | 7 | P1 | ready-for-agent | Lulus lokal, penerimaan PIC tertunda | Ditahan | [Bukti 70](fase-7/pic-70.md) |
 | [71 · Pisahkan aktivasi fitur produksi](issues/71-flags.md) | 7 | P0 | ready-for-agent | Lulus lokal | Ditahan | [Bukti 71](readiness/71.md) |
-| [72 · Kelola akhir kontrak](issues/72-renew.md) | 7 | P1 | needs-triage | Belum dinilai | Belum disahkan | — |
-| [73 · Buka portal agregat bertahap](issues/73-portal.md) | 7 | P1 | needs-triage | Belum dinilai | Belum disahkan | — |
-| [74 · Verifikasi kelulusan Driver outsourcing](issues/74-drivergate.md) | 6 | P0 | ready-for-human | Belum dinilai | Belum disahkan | — |
-| [75 · Ukur hasil Manpower terverifikasi](issues/75-manpower.md) | 6 | P1 | needs-triage | Belum dinilai | Belum disahkan | — |
-| [76 · Hitung nilai performa lokasi](issues/76-score.md) | 6 | P2 | needs-triage | Belum dinilai | Belum disahkan | — |
-| [77 · Satukan pengaduan lintas layanan](issues/77-complaint.md) | 6 | P1 | needs-triage | Belum dinilai | Belum disahkan | — |
+| [72 · Kelola akhir kontrak](issues/72-renew.md) | 7 | P1 | ready-for-agent | Lulus lokal, pengiriman nyata tertunda | Ditahan | [Bukti 72](fase-7/akhir-72.md) |
+| [73 · Buka portal agregat bertahap](issues/73-portal.md) | 7 | P1 | ready-for-agent | Lulus lokal, 70 dan 72 diuji | Ditahan | [Bukti 73](fase-7/portal-73.md) |
+| [74 · Verifikasi kelulusan Driver outsourcing](issues/74-drivergate.md) | 6 | P0 | ready-for-human | P0 lokal parsial, menunggu 66 dan penerimaan lapangan | Ditahan | [Bukti 74](fase-7/evaluasi-6-7.md) |
+| [75 · Ukur hasil Manpower terverifikasi](issues/75-manpower.md) | 6 | P1 | ready-for-agent | Lulus lokal | Ditahan | [Bukti 75](fase-6/layanan-kinerja.md) |
+| [76 · Hitung nilai performa lokasi](issues/76-score.md) | 6 | P2 | ready-for-agent | Lulus lokal | Ditahan | [Bukti 76](fase-6/layanan-kinerja.md) |
+| [77 · Satukan pengaduan lintas layanan](issues/77-complaint.md) | 6 | P1 | ready-for-agent | Lulus lokal, akses hanya saat kontrak aktif | Ditahan | [Bukti 77](fase-7/kontrak-69-77.md) |
 | [78 · Rekonsiliasi SLA berbasis kontrak](issues/78-sla.md) | 7 | P1 | needs-triage | Belum dinilai | Belum disahkan | — |
 | [79 · Tampilkan risiko SLA](issues/79-forecast.md) | 7 | P2 | needs-triage | Belum dinilai | Belum disahkan | — |
 | [80 · Kelola permintaan layanan](issues/80-request.md) | 7 | P2 | needs-triage | Belum dinilai | Belum disahkan | — |
@@ -112,8 +114,8 @@ Status triage menunjukkan kesiapan spesifikasi. Kolom bukti tetap terbuka sampai
 | [102 · Buktikan pencadangan menyeluruh](issues/102-backup.md) | 10 | P0 | ready-for-human | Menunggu bukti luar host | Ditahan | [Gelombang 3](readiness/w3-102-103.md) |
 | [103 · Simulasikan pemulihan terisolasi](issues/103-restore.md) | 10 | P0 | ready-for-human | Verifikasi lokal sebagian | Ditahan | [Gelombang 3](readiness/w3-102-103.md) |
 | [104 · Latih gangguan dan pemeliharaan](issues/104-fail.md) | 10 | P0 | ready-for-human | Verifikasi lokal sebagian | Ditahan | [Bukti 104](readiness/89-104.md) |
-| [105 · Perluas uji beban dan lonjakan](issues/105-load.md) | 10 | P0 | ready-for-agent | P95 lokal lulus, staging terbuka | Ditahan | [Bukti 105](readiness/101-105-109.md) · [Uji campuran](readiness/w7-105-106.md) |
-| [106 · Optimalkan query dan cache terukur](issues/106-perf.md) | 10 | P1 | ready-for-agent | P95 lokal lulus, staging terbuka | Ditahan | [Gelombang 3](readiness/w3-106.md) · [Uji campuran](readiness/w7-105-106.md) |
+| [105 · Perluas uji beban dan lonjakan](issues/105-load.md) | 10 | P0 | ready-for-agent | P95 7 serentak lulus, [p95 native belum lulus, staging belum diukur](readiness/w12-capacity.md) | Ditahan | [Bukti 105](readiness/101-105-109.md) · [Uji campuran](readiness/w7-105-106.md) |
+| [106 · Optimalkan query dan cache terukur](issues/106-perf.md) | 10 | P1 | ready-for-agent | P95 7 serentak lulus, [p95 native belum lulus, staging belum diukur](readiness/w12-capacity.md) | Ditahan | [Gelombang 3](readiness/w3-106.md) · [Uji campuran](readiness/w7-105-106.md) |
 | [107 · Otomatiskan pemeriksaan rilis](issues/107-pipeline.md) | 10 | P0 | ready-for-agent | Menunggu CI hosted | Ditahan | [Gelombang 3](readiness/w3-101-107-108.md) |
 | [108 · Latih rollback versi](issues/108-rollback.md) | 10 | P0 | ready-for-human | Menunggu verifikasi perangkat | Ditahan | [Gelombang 3](readiness/w3-101-107-108.md) |
 | [109 · Ukur ketersediaan layanan](issues/109-slo.md) | 10 | P0 | ready-for-human | Verifikasi lokal sebagian | Ditahan | [Bukti 109](readiness/101-105-109.md) |

@@ -97,32 +97,26 @@ async def resolve_policy(
         AttendancePolicy.effective_from <= on_date,
         AttendancePolicy.effective_until > on_date,
     )
+    # One snapshot and one round trip on the common organization fallback.
+    # Rank scope before dates so a newer global policy cannot shadow the site.
+    allowed = AttendancePolicy.office_id.is_(None)
     if office_id is not None:
-        office_policy = await db.scalar(
-            active.where(AttendancePolicy.office_id == office_id)
-            .order_by(
-                AttendancePolicy.effective_from.desc(),
-                AttendancePolicy.created_at.desc(),
-            )
-            .limit(1)
-        )
-        if office_policy is not None:
-            return office_policy
-
-    org_policy = await db.scalar(
-        active.where(AttendancePolicy.office_id.is_(None))
+        allowed = allowed | (AttendancePolicy.office_id == office_id)
+    policy = await db.scalar(
+        active.where(allowed)
         .order_by(
+            AttendancePolicy.office_id.is_not(None).desc(),
             AttendancePolicy.effective_from.desc(),
             AttendancePolicy.created_at.desc(),
         )
         .limit(1)
     )
-    if org_policy is None:
+    if policy is None:
         raise ValidationError(
             "No active attendance policy is configured for this organization. "
             "Ask HR to add an attendance policy."
         )
-    return org_policy
+    return policy
 
 
 def policy_values(policy: AttendancePolicy, office: Office | None) -> dict[str, Any]:

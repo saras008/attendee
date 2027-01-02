@@ -61,6 +61,27 @@ def test_reject_insecure_inputs(problem):
         release.credentials(env)
 
 
+@pytest.mark.parametrize(
+    "host",
+    [
+        "10.23.1.1",
+        "portal.localhost",
+        "portal..internal",
+        "portal.example.org",
+        "portal.synthetic.internal?",
+    ],
+)
+def test_invalid_passkey_origin(host):
+    env = dict(synthetic(), APP_URL="https://" + host, MONITOR_TLS_HOST=host)
+    with pytest.raises(release.Blocked, match="HTTPS origin"):
+        release.credentials(env)
+
+
+def test_invalid_bootstrap_email():
+    with pytest.raises(release.Blocked, match="BOOTSTRAP_ADMIN_EMAIL"):
+        release.credentials(dict(synthetic(), BOOTSTRAP_ADMIN_EMAIL="admin@example.com"))
+
+
 def test_review_gates():
     record = {
         "api": "a",
@@ -193,6 +214,30 @@ def test_production_preflight_offline(tmp_path, monkeypatch, capsys):
     output = capsys.readouterr()
     assert "No services started" in output.out
     assert env["POSTGRES_PASSWORD"] not in output.out + output.err
-    monkeypatch.setattr(sys, "argv", ["production_compose", "release", "--env-file", envfile])
+    original = release.run
+
+    def drift(command):
+        graph = json.loads(original(command))
+        graph["services"]["database-restore"]["environment"]["DATABASE_BACKUP_KEY"] = (
+            secrets.token_urlsafe(32)
+        )
+        return json.dumps(graph).encode()
+
+    with monkeypatch.context() as patch:
+        patch.setattr(release, "run", drift)
+        with pytest.raises(release.Blocked, match="backup key mismatch"):
+            release.main()
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "production_compose",
+            "release",
+            "--env-file",
+            envfile,
+            "--expected-origin",
+            env["APP_URL"],
+        ],
+    )
     with pytest.raises((OSError, ValueError)):
         release.main()

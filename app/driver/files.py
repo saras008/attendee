@@ -8,7 +8,7 @@ from zoneinfo import ZoneInfo
 from fastapi import APIRouter, Request
 from pydantic import BaseModel, Field
 from app.services.web_factors import require_export_verification
-from sqlalchemy import select
+from sqlalchemy import func, select
 from starlette.concurrency import run_in_threadpool
 
 from app.biometrics.services._common import utcnow
@@ -64,6 +64,15 @@ def period(contract, end):
     while day > contract.start_date and not is_cutoff(contract, day - timedelta(days=1)):
         day -= timedelta(days=1)
     return day
+
+
+async def lock_draft(db, contract_id, *, wait):
+    # Worker has read-only contract access. Serialize creation across API and workers.
+    key = func.hashtextextended(f"driver-draft:{contract_id}", 0)
+    if wait:
+        await db.execute(select(func.pg_advisory_xact_lock(key)))
+        return True
+    return await db.scalar(select(func.pg_try_advisory_xact_lock(key)))
 
 
 async def uncovered_start(db, c, start, end):
@@ -186,7 +195,11 @@ async def save(db, ctx, request, item, action, note="", previous=None):
         resource_id=item.id,
         organization_id=ctx.organization_id,
         request=request,
-        after=dict(state=item.state, version=len(item.history)),
+        after={
+            "state": item.state,
+            "version": len(item.history),
+            **({"replaces": item.data["replaces"]} if action == "correct" else {}),
+        },
     )
     result = dict(id=item.id, state=item.state)
     await db.commit()
@@ -208,6 +221,7 @@ async def scheduled_days(db, c, start, end, worked, verified, zone):
         DriverPlacement,
         EmployeeDailyShift,
         LeaveAbsence,
+        LeaveRequest,
         RosterAssignment,
     )
 
@@ -274,9 +288,24 @@ async def scheduled_days(db, c, start, end, worked, verified, zone):
             )
             day += timedelta(days=1)
     scheduled.intersection_update(people)
+    reported = set()
+    for leave in await db.scalars(select(LeaveRequest).where(
+        LeaveRequest.organization_id == c.organization_id,
+        LeaveRequest.employee_id.in_(ids),
+        LeaveRequest.status == "pending",
+        LeaveRequest.leave_type == "sick",
+        LeaveRequest.start_date <= end,
+        LeaveRequest.end_date >= start,
+    )):
+        day = max(start, leave.start_date)
+        while day <= min(end, leave.end_date):
+            reported.add((leave.employee_id, day))
+            day += timedelta(days=1)
     pending = {}
     for employee, day in sorted(scheduled - worked - reasons.keys()):
         key = f"{employee}/{day}"
+        if (employee, day) in reported:
+            raise ConflictError("Selesaikan pengajuan ketidakhadiran sebelum menutup rekap.")
         if key in verified:
             reasons[employee, day] = "Alpa terverifikasi"
         else:
@@ -448,6 +477,7 @@ async def draft(payload: Draft, request: Request, ctx=context, db=database):
         and payload.end > c.end_date
     ):
         raise ValidationError("Pilih periode kontrak yang telah selesai.")
+    await lock_draft(db, c.id, wait=True)
     start = period(c, payload.end)
     start = await uncovered_start(db, c, start, payload.end)
     if await db.scalar(
@@ -594,6 +624,12 @@ async def decide(key: UUID, payload: Decision, request: Request, ctx=context, db
             prior.state = "superseded"
             prior.history = [*prior.history, dict(action="superseded", user=str(ctx.user.id),
                 at=utcnow().isoformat(), note="", replacement=str(item.id))]
+            await log_audit(
+                db, ctx, action="driver.file_superseded", resource_type="driver_file",
+                resource_id=prior.id, organization_id=org.id, request=request,
+                before={"version": len(prior.history) - 1, "state": "locked"},
+                after={"state": prior.state, "replacement": str(item.id)},
+            )
         if current["unresolved"] and payload.action != "revise":
             raise ConflictError("Periksa hari tanpa kehadiran sebelum melanjutkan.")
         if payload.action == "revise":

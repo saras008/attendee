@@ -162,3 +162,46 @@ def test_snapshot(tmp_path, monkeypatch):
     data["organization"] = str(uuid4())
     path.write_text(json.dumps(data))
     assert mobile_health.pilot_snapshot(DEMO_ORG, now) is None
+
+
+def test_pilot_health_checks_every_office_and_diagnostic_timestamp(
+    seed, employee, tmp_path, monkeypatch
+):
+    import json
+
+    from scripts.pilot_metrics import synthetic
+
+    org = seed["org"].id
+    path = tmp_path / f"{org}.json"
+    monkeypatch.setenv("MOBILE_PILOT_EXPORT_DIR", str(tmp_path))
+    batch = synthetic()
+    now = datetime.fromisoformat(batch["end"])
+    batch["organization"] = str(org)
+    group = batch["cohorts"][0]
+    group["site"] = employee["office_id"]
+
+    async def check(at=now):
+        path.write_text(json.dumps(batch))
+        async with AsyncSession(engine) as db:
+            devices = await mobile_health.devices(db, org, at)
+            incidents = await mobile_health.incidents(db, org, at)
+            return devices, incidents
+
+    devices, incidents = asyncio.run(check())
+    assert devices["crash_free_percent"] == 99.5
+    assert devices["diagnostics"]["sessions"] == 201
+    assert devices["diagnostics"]["measured"] == 200
+    assert devices["diagnostics"]["reported_at"] == now
+    assert incidents["pilot_available"]
+    devices, incidents = asyncio.run(check(now + timedelta(seconds=31)))
+    assert not incidents["pilot_available"] and devices["crash_free_percent"] == 99.5
+    group["reported"]["diagnostics"] = (now - timedelta(minutes=5)).isoformat()
+    devices, _ = asyncio.run(check(now + timedelta(seconds=1)))
+    assert devices["diagnostics"] is None and devices["crash_free_percent"] is None
+    group["reported"]["diagnostics"] = batch["end"]
+    group["measured"] = group["crashed_sessions"] = 0
+    assert asyncio.run(check())[0]["diagnostics"] is None
+    group["measured"] = 200
+    group["site"] = str(UUID(int=2))
+    devices, incidents = asyncio.run(check())
+    assert devices["crash_free_percent"] is None and not incidents["pilot_available"]

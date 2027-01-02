@@ -59,6 +59,7 @@ class Settings(BaseSettings):
     refresh_token_expire_days: int = 7
     database_url: str = Field(repr=False)
     redis_url: str = Field(default="", repr=False)
+    dashboard_cache_ttl_seconds: int = Field(default=0, ge=0, le=5)
     cors_origins: str = "http://localhost:3000"
     bootstrap_admin_email: str = "admin@example.com"
     bootstrap_admin_password: str | None = Field(default=None, repr=False)
@@ -68,6 +69,7 @@ class Settings(BaseSettings):
     preview_pages_enabled: bool = False
     client_portal_enabled: bool | None = None
     client_portal_pilot_ids: set[UUID] = Field(default_factory=set, repr=False)
+    driver_outsourcing_pilot_ids: set[UUID] = Field(default_factory=set, repr=False)
     roster_enabled: bool | None = None
     billing_enabled: bool | None = None
     client_complaints_enabled: bool | None = None

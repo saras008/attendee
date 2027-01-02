@@ -1,0 +1,172 @@
+{
+  "control": {
+    "registered": 50,
+    "people": 50,
+    "unique_received": 50,
+    "retries": 50,
+    "success_ratio": 1.0,
+    "queue_p95_ms": 3419.6,
+    "api_p95_ms": 1568.1,
+    "retry_p95_ms": 529.8,
+    "sync_p95_ms": 3718.4,
+    "within_limits": true,
+    "host_load_1m": [
+      11.0830078125,
+      10.755859375
+    ],
+    "preparation_s": 31.091,
+    "drain_with_retries_s": 3.849,
+    "redis_counters": 50,
+    "workers": [
+      {
+        "requests": 50,
+        "peak": 7,
+        "sql_calls": 1600,
+        "opened": 8,
+        "full_at_acquire": 0,
+        "cpu_seconds": 1.913,
+        "rss_mib": 239.7,
+        "acquisitions": 50,
+        "returned": 50,
+        "completed": 1600,
+        "acquire_p95_ms": 190.9,
+        "held_p95_ms": 1102.8,
+        "statement_p95_ms": 16.5,
+        "acquire_total_s": 1.4362,
+        "held_total_s": 13.5294,
+        "statement_total_s": 11.6141
+      },
+      {
+        "requests": 50,
+        "peak": 5,
+        "sql_calls": 1600,
+        "opened": 5,
+        "full_at_acquire": 0,
+        "cpu_seconds": 1.889,
+        "rss_mib": 243.36,
+        "acquisitions": 50,
+        "returned": 50,
+        "completed": 1600,
+        "acquire_p95_ms": 191.0,
+        "held_p95_ms": 1095.6,
+        "statement_p95_ms": 13.0,
+        "acquire_total_s": 1.1333,
+        "held_total_s": 10.453,
+        "statement_total_s": 8.5554
+      }
+    ],
+    "production_equivalent": false,
+    "acquisitions": 100,
+    "returned": 100,
+    "opened": 13,
+    "full_at_acquire": 0,
+    "sql_calls": 3200,
+    "acquire_total_s": 2.5695,
+    "held_total_s": 23.9824,
+    "statement_total_s": 20.1695,
+    "statement_pct_of_held": 84.1,
+    "postgres_counts": [
+      4
+    ],
+    "pytest": "1 passed, 4 warnings in 38.92s"
+  },
+  "policy": {
+    "registered": 50,
+    "people": 50,
+    "unique_received": 50,
+    "retries": 50,
+    "success_ratio": 1.0,
+    "queue_p95_ms": 10090.0,
+    "api_p95_ms": 5158.6,
+    "retry_p95_ms": 1068.7,
+    "sync_p95_ms": 10932.3,
+    "within_limits": true,
+    "host_load_1m": [
+      10.18017578125,
+      11.13525390625
+    ],
+    "preparation_s": 29.649,
+    "drain_with_retries_s": 11.457,
+    "redis_counters": 50,
+    "workers": [
+      {
+        "requests": 50,
+        "peak": 7,
+        "sql_calls": 1550,
+        "opened": 7,
+        "full_at_acquire": 0,
+        "cpu_seconds": 2.34,
+        "rss_mib": 206.95,
+        "acquisitions": 50,
+        "returned": 50,
+        "completed": 1550,
+        "acquire_p95_ms": 652.2,
+        "held_p95_ms": 2954.5,
+        "statement_p95_ms": 93.3,
+        "acquire_total_s": 4.7871,
+        "held_total_s": 37.4663,
+        "statement_total_s": 33.3424
+      },
+      {
+        "requests": 50,
+        "peak": 7,
+        "sql_calls": 1550,
+        "opened": 7,
+        "full_at_acquire": 0,
+        "cpu_seconds": 2.315,
+        "rss_mib": 217.69,
+        "acquisitions": 50,
+        "returned": 50,
+        "completed": 1550,
+        "acquire_p95_ms": 1091.7,
+        "held_p95_ms": 2820.7,
+        "statement_p95_ms": 106.0,
+        "acquire_total_s": 6.4486,
+        "held_total_s": 32.7822,
+        "statement_total_s": 30.4764
+      }
+    ],
+    "production_equivalent": false,
+    "acquisitions": 100,
+    "returned": 100,
+    "opened": 14,
+    "full_at_acquire": 0,
+    "sql_calls": 3100,
+    "acquire_total_s": 11.2357,
+    "held_total_s": 70.2485,
+    "statement_total_s": 63.8188,
+    "statement_pct_of_held": 90.85,
+    "postgres_counts": [
+      4
+    ],
+    "pytest": "1 passed, 4 warnings in 45.81s"
+  },
+  "paired_policy": {
+    "fallback": {
+      "pairs": 100,
+      "before": {
+        "median_ms": 15.8908,
+        "p95_ms": 47.194
+      },
+      "after": {
+        "median_ms": 7.9808,
+        "p95_ms": 26.5525
+      },
+      "median_paired_delta_ms": -8.9534,
+      "after_faster": 83
+    },
+    "office": {
+      "pairs": 100,
+      "before": {
+        "median_ms": 7.7982,
+        "p95_ms": 27.7304
+      },
+      "after": {
+        "median_ms": 8.2203,
+        "p95_ms": 24.7668
+      },
+      "median_paired_delta_ms": -0.2303,
+      "after_faster": 52
+    }
+  }
+}

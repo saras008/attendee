@@ -47,3 +47,5 @@ Belum diverifikasi. Catat revisi, lingkungan, hasil aktual dibanding target, tau
 Kontrak sebelum perubahan · R4 dan R5 memakai POST /api/v1/leave/requests, persetujuan atasan dan tinjauan absensi yang sudah ada. Pertahankan keputusan server atas lingkup, is_own_request, can_decide dan submitted_by_me. Uji ketukan beruntun, pergantian kewenangan saat konfirmasi dan pemisahan pemberi keputusan darurat. Tidak mengubah kontrak, antrean, atau skema.
 
 31 Desember 2026 · [Hasil R1–R5](../verification-36.md). Lulus 83 tes Flutter termasuk tujuh tambahan, analisis terfokus bersih. Pencabutan akses dalam dialog persetujuan, pengiriman ganda dan penanda pengaju darurat diperbaiki. Verifikasi perangkat oleh pengguna dan pengujian menyeluruh lintas akun di staging masih terbuka.
+
+Gelombang 9 · Pertahankan semua otorisasi di API. Gunakan akun petugas sintetis dan satu basis data sekali pakai untuk R1–R5. Simulasikan perubahan atasan antara membuka permohonan dan mengirim persetujuan. Atasan lama harus ditolak dan atasan baru hanya boleh meneruskan sekali ke HR. [Pengujian dan batas cakupan](../release-wave9.md).

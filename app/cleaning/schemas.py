@@ -65,6 +65,7 @@ class CleaningAreaUpdate(CleaningAreaCreate):
 
 
 class CleaningAreaResponse(ORMModel):
+    qr_enabled: bool = False
     id: UUID
     organization_id: UUID
     office_id: UUID
@@ -129,6 +130,8 @@ class CleaningAreaAssignmentResponse(ORMModel):
 
 
 class CleaningChecklistSubmission(BaseModel):
+    area_qr: str | None = Field(default=None, min_length=1, max_length=128)
+    damaged_qr: str | None = Field(default=None, min_length=5, max_length=200)
     area_assignment_id: UUID
     completed_item_codes: list[str] = Field(max_length=100)
     note: str | None = Field(default=None, max_length=2000)
@@ -242,6 +245,8 @@ class CleaningIssueCreate(BaseModel):
 
 
 class CleaningInspectionCreate(BaseModel):
+    rubric_version: int | None = None
+    failed_codes: list[str] | None = Field(default=None, max_length=100)
     area_assignment_id: UUID
     score: int = Field(ge=0, le=100)
     notes: str | None = Field(default=None, max_length=3000)
@@ -324,6 +329,8 @@ class PackageMember(BaseModel):
 
 
 class CleaningDashboardAssignment(BaseModel):
+    qr_digest: str | None = None
+    photos_required: bool = False
     id: UUID
     members: list[PackageMember] = Field(default_factory=list)
     workers_required: int = 1
@@ -440,6 +447,9 @@ class ShiftBoardWorker(BaseModel):
 
 
 class ShiftBoardAssignment(BaseModel):
+    rubric: dict | None = None
+    run_group: UUID | None = None
+    occurrence: int = 0
     id: UUID
     members: list[PackageMember] = Field(default_factory=list)
     workers_required: int = 1

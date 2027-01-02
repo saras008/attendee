@@ -20,11 +20,16 @@ Simpan register di ruang terbatas. Gunakan pin SHA-256 sertifikat staging resmi 
 
 ```sh
 .venv/bin/python -m scripts.pilot_readiness init "$REGISTER"
-.venv/bin/python -m scripts.pilot_readiness check "$REGISTER" --pair "$PAIR_DIR" --staging-pin "$STAGING_PIN" --uat "$UAT_CSV"
+.venv/bin/python -m scripts.pilot_readiness init-operations "$OPS"
+.venv/bin/python -m scripts.pilot_readiness check "$REGISTER" --pair "$PAIR_DIR" --staging-pin "$STAGING_PIN" --uat "$UAT_CSV" --operations "$OPS" --receipt "$CI_RECEIPT" --endpoint "$STAGING_URL"
 ```
 
-1. Jalankan init sekali. Isi UUID organisasi dan 1–2 lokasi unik, alias petugas, batas 20–50 peserta serta 14 hari observasi. Pemeriksa menerapkan batas konservatif nol SEV-1/2 terbuka sebelum pilot. Periksa otorisasi lokasi, daftar peserta dan piket secara manual.
+1. Jalankan kedua perintah init sekali. Lengkapi [bukti operasional](ops-wave11.md) dan gunakan checkout bersih sesuai CI. Isi UUID organisasi dan 1–2 lokasi unik, alias petugas, batas 20–50 peserta serta 14 hari observasi. Pemeriksa menerapkan batas konservatif nol SEV-1/2 terbuka sebelum pilot. Periksa otorisasi lokasi, daftar peserta dan piket secara manual.
 2. Lengkapi setiap bukti [checklist A](production-checklist.md) dengan rujukan `EV-` diikuti 4–9 digit ke dokumen tetap yang ditinjau. Gunakan rujukan baru jika dokumen berubah. Jangan simpan kontak pribadi, foto atau token dalam register.
 3. Jalankan check dengan direktori pasangan 01 dan CSV asli 33. Pemeriksa memanggil recheck 01, memeriksa hash dan menghitung ulang UAT untuk kandidat berdasarkan SHA-256 APK. Kode 2 berarti masukan gagal dibaca, kode 1 berarti tahan. Keduanya menghentikan proses. Setelah bukti lengkap, hasil masih tertahan sampai semua persetujuan tersedia.
 4. Tujuh fungsi meninjau materi yang sama. Catat untuk setiap fungsi `decision` bernilai `approved` hanya setelah disetujui, `reference` unik, `at` seperti `2026-12-01T10:20:00+07:00` dan `scope_sha256` dari pemeriksaan. Pemilik produk memutuskan terakhir. Ulangi check. Perubahan lingkup, rujukan, manifest atau CSV membatalkan persetujuan sebelumnya.
 5. Verifikasi identitas, kewenangan, keaslian dokumen dan keputusan terakhir di sistem tepercaya. Alat lokal memeriksa konsistensi dan tidak mengautentikasi pemberi keputusan. Hanya hasil kode 0 yang telah ditinjau boleh dipakai sebagai `permit` tiket 04. Izin ini tidak mencakup distribusi massal.
+
+[Pemeriksaan konfigurasi sebelum deployment dan pemulihan](deploy-wave13.md) · Gelombang 13.
+
+Gelombang 15 · [Kompatibilitas izin dan persetujuan](regression-wave15.md#kompatibilitas). Ekspor ulang izin lama dari pemeriksa 34. Jangan menambahkan waktu secara manual.

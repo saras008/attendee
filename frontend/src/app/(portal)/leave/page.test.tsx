@@ -58,3 +58,19 @@ it("does not pin a dashboard request under an unrelated status", async () => {
   expect(screen.queryByText("Pemohon")).toBeNull();
   params.value = "";
 });
+
+it("records a separate HR receipt without approving sick leave", async () => {
+  params.value = "";
+  vi.mocked(api.get).mockResolvedValue([{
+    id:"sick-74", employee_name:"Driver", leave_type:"sick", days:1,
+    start_date:"2031-04-20", end_date:"2031-04-20", status:"pending", can_receive_sick_proof:true,
+  }]);
+  const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
+  try {
+    render(<QueryClientProvider client={new QueryClient()}><LeaveRequestsPage /></QueryClientProvider>);
+    await userEvent.click(await screen.findByRole("button", {name:"Catat penerimaan bukti"}));
+    await waitFor(() => expect(api.post).toHaveBeenCalledWith(expect.stringContaining("/sick-74/proof-received"), {}));
+  } finally {
+    confirm.mockRestore();
+  }
+});

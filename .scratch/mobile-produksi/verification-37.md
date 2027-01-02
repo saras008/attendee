@@ -33,3 +33,5 @@ Lima tes antrean dan analisis terfokus lulus. [Kasus v1](../../mobile/test/core/
 Tahan promosi. Uji ini belum mencakup instalasi dua APK yang ditandatangani kunci tetap, login staging, antrean nyata dari versi didukung, kompatibilitas semua rute absensi, replika penerimaan atau seluruh pipeline CI. Gunakan [T16](physical-checklist.md) pada staging. Periksa bukti dan ID sebelum dan sesudah pembaruan. Hentikan bila ada bukti hilang atau pengiriman ganda. Pertahankan antrean, jangan hapus data aplikasi. Hanya pulihkan API yang telah lulus pemeriksaan hak akses, stabilitas ID, penolakan konflik dan ketahanan tanda terima pada skema maju.
 
 Regresi API SOS terisolasi lulus 3/3 dengan dua peringatan deprekasi, termasuk pengujian perubahan tujuh kolom dan digest tidak valid.
+
+[Gelombang 14 · bukti dan batas verifikasi](regression-wave14.md)

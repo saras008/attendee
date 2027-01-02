@@ -29,6 +29,8 @@ interface LeaveRequest {
   employee_name: string | null;
   review_stage: "supervisor" | "hr" | null;
   can_decide: boolean;
+  can_receive_sick_proof?: boolean;
+  sick_received_at?: string | null;
   has_supervisor: boolean;
   supervisor_note: string | null;
 }
@@ -97,6 +99,16 @@ function LeaveRequests({ stage, selectedId }: { stage: string; selectedId: strin
     queryFn: () => api.get<LeaveRequest>(`${endpoints.leave.requests}/${selectedId}`),
     enabled: Boolean(selectedId),
     retry: false,
+  });
+
+  const receipt = useMutation({
+    mutationFn: (id: string) => api.post(`${endpoints.leave.requests}/${id}/proof-received`, {}),
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: ["leave-requests"] });
+      await queryClient.invalidateQueries({ queryKey: ["leave-request", selectedId] });
+      toast({ title: "Penerimaan bukti dicatat", variant: "success" });
+    },
+    onError: () => toast({ title: "Penerimaan gagal dicatat. Muat ulang pengajuan.", variant: "error" }),
   });
 
   const decideMutation = useMutation({
@@ -205,6 +217,12 @@ function LeaveRequests({ stage, selectedId }: { stage: string; selectedId: strin
                           {request.decision_note && <p className="mt-1 text-xs text-slate-600">Catatan keputusan · {request.decision_note}</p>}
                         </td>
                         <td className="px-4 py-3">
+                          {request.sick_received_at && <p>Bukti diterima {new Date(request.sick_received_at).toLocaleDateString("id-ID")}</p>}
+                          {request.can_receive_sick_proof && (
+                            <Button variant="outline" disabled={receipt.isPending} onClick={() => {
+                              if (window.confirm("Bukti sakit sudah diterima HR? Pencatatan ini tidak menyetujui pengajuan.")) receipt.mutate(request.id);
+                            }}>Catat penerimaan bukti</Button>
+                          )}
                           {request.can_decide ? (
                             <div className="flex gap-2">
                               <Button

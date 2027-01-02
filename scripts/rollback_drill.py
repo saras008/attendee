@@ -1,6 +1,7 @@
 """Run only through scripts/test-isolated.sh --rollback-drill. No schema downgrades."""
 
 import asyncio
+import hashlib
 import json
 import os
 import subprocess
@@ -23,6 +24,51 @@ def verify_mobile(client, headers, phase):
             raise RuntimeError(f"{phase} incompatible mobile summary field {name}")
 
 
+def payload_digest(body):
+    return hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest()
+
+
+def new_operation(office_id, profile):
+    body = {
+        "office_id": office_id,
+        "latitude": -6.2,
+        "longitude": 106.8,
+        "gps_accuracy_meters": 12,
+        "triggered_at": datetime.now(UTC).isoformat(),
+        "idempotency_key": str(uuid4()),
+    }
+    if profile == "current":
+        body.update(event_type="panic", note="Synthetic drill")
+    return {"profile": profile, "body": body, "digest": payload_digest(body)}
+
+
+def advance_queue(state, phase):
+    if phase not in {"candidate", "previous", "restored candidate"}:
+        raise ValueError("Unknown API phase")
+    queued = state.get("queued")
+    if phase == "candidate":
+        if queued is not None:
+            raise RuntimeError("Expected an empty initial queue")
+        profiles = ["legacy", "current"]
+    else:
+        expected = "current" if phase == "previous" else "legacy"
+        if (not queued or queued["profile"] != expected
+                or queued["digest"] != payload_digest(queued["body"])
+                or queued["body"]["office_id"] != state["office_id"]
+                or "id" in queued):
+            raise RuntimeError(f"{phase} lost or altered queued operation")
+        state["events"].append(state.pop("queued"))
+        profiles = ["legacy" if expected == "current" else "current"]
+    for profile in profiles:
+        state["events"].append(new_operation(state["office_id"], profile))
+    if phase != "restored candidate":
+        # The next API receives this persisted body for the very first time.
+        state["queued"] = new_operation(
+            state["office_id"], "current" if phase == "candidate" else "legacy"
+        )
+    return queued
+
+
 def exercise(client, headers, state, phase):
     verify_mobile(client, headers, phase)
     issued = client.post("/api/v1/attendance/sessions", headers=headers, json={"event_type": "check_in"})
@@ -32,19 +78,10 @@ def exercise(client, headers, state, phase):
     if cancelled.status_code != 204:
         raise RuntimeError(f"{phase} mobile session cancellation HTTP {cancelled.status_code}")
     print(phase, "summary, check-in session and cancellation OK", flush=True)
-    for profile in ("legacy", "current"):
-        body = {
-            "office_id": state["office_id"],
-            "latitude": -6.2,
-            "longitude": 106.8,
-            "gps_accuracy_meters": 12,
-            "triggered_at": datetime.now(UTC).isoformat(),
-            "idempotency_key": str(uuid4()),
-        }
-        if profile == "current":
-            body.update(event_type="panic", note="Synthetic drill")
-        state["events"].append({"body": body})
+    queued = advance_queue(state, phase)
     for event in state["events"]:
+        if event["digest"] != payload_digest(event["body"]):
+            raise RuntimeError("Persisted operation was modified")
         for _ in range(2):
             reply = client.post("/api/v1/guard/sos", headers=headers, json=event["body"])
             if reply.status_code != 201:
@@ -62,6 +99,8 @@ def exercise(client, headers, state, phase):
                 raise RuntimeError("Changed request must conflict")
     if len({item["id"] for item in state["events"]}) != len(state["events"]):
         raise RuntimeError("Distinct operations shared a receipt")
+    if queued:
+        print(phase, "pending operation from prior API delivered once", flush=True)
     Path("events.json").write_text(json.dumps(state))
     print(phase, len(state["events"]), "unique receipts", flush=True)
 

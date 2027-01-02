@@ -44,6 +44,8 @@ class LeaveRequestResponse(ORMModel):
     employee_name: str | None = None
     review_stage: Literal["supervisor", "hr"] | None = None
     can_decide: bool = False
+    can_receive_sick_proof: bool = False
+    sick_received_at: datetime | None = None
     can_cancel: bool = False
     is_own_request: bool = False
     has_supervisor: bool = False

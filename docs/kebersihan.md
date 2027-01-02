@@ -56,3 +56,17 @@ Menu aksi berisi **Edit Area**, **Duplikat Area**, dan **Nonaktifkan Area**. Are
 - Saat menduplikasi area, pengguna cukup menyesuaikan nama atau lantai. Checklist, catatan, dan pengaturan ikut disalin. Riwayat dan penugasan tetap di area asal.
 - Perubahan checklist hanya berlaku untuk penugasan baru. Penugasan yang sudah dibuat tetap memakai checklist sebelumnya.
 - Jika masih ada pekerjaan aktif, cegah penonaktifan dan tampilkan pesan “Area ini masih memiliki pekerjaan aktif. Selesaikan atau batalkan penugasan terlebih dahulu.”
+
+## Pelaksanaan berulang dan inspeksi
+
+Setelah migrasi 0121 dan pembaruan izin basis data, pilih lokasi dengan kontrak Cleaning aktif. Di penugasan, bagi rentang waktu yang belum memiliki bukti menjadi 2–48 pelaksanaan dengan interval menit. Pelaksanaan terakhir berakhir pada batas jadwal asli. Tim dan daftar langkah disalin, progres dan inspeksi terpisah. Untuk pengulangan antarhari gunakan pola roster mingguan.
+
+Sebelum kegiatan dimulai, atur bobot setiap langkah hingga total 100, batas lulus dan langkah kritis. Saat menginspeksi, tandai setiap langkah gagal. Server menghitung nilai dan mewajibkan pekerjaan ulang bila ada kegagalan kritis atau nilai di bawah batas.
+
+Di Area, buka **Bahan dan peralatan** untuk mencatat pemakaian, permintaan, isi ulang dan kondisi alat. Peringatan muncul saat saldo mencapai atau melewati batas minimum ke bawah. Permintaan tidak menambah stok hingga isi ulang dicatat.
+
+## QR area
+
+Selesaikan uji perangkat sebelum aktivasi. Unduh label saat diterbitkan dan batasi akses ke berkas tersebut. Rotasi membatalkan label lama, termasuk kiriman luring yang belum pernah diterima. Pastikan antrean perangkat tersinkron sebelum mengganti QR. Perbarui daftar tugas setelah perubahan.
+
+Petugas memindai label saat mengirim checklist. Jika label rusak, isi alasan dan kirim foto sebelum serta sesudah dari akun dan pelaksanaan yang sama. Permintaan ini perlu inspeksi. QR statis bisa disalin sehingga tidak membuktikan keberadaan fisik. Progres Cleaning tidak mengubah absensi.

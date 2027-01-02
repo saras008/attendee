@@ -152,6 +152,15 @@ def test_client_driver_lifecycle(client, seed, enrolled_employee, monkeypatch):
     )
     record = submit(client, headers, "check_in")["attendance_id"]
     portal = ROOT + "/portal"
+    with monkeypatch.context() as rollout:
+        rollout.setattr(get_settings(), "client_portal_pilot_ids", {b})
+        assert client.get(portal, headers=pic).status_code == 403
+        assert client.get(ROOT + "/reports/attendance", params={"start": today, "end": today}, headers=pic).status_code == 403
+        assert not client.get("/api/v1/auth/permissions", headers=pic).json()["permissions"]["driver.reports"]
+        rollout.setattr(get_settings(), "client_portal_pilot_ids", {a})
+        assert client.get(portal, headers=pic).status_code == 200
+        rollout.setattr(get_settings(), "client_portal_enabled", False)
+        assert client.get(portal, headers=pic).status_code == 403
     assert client.get(portal, headers=pic).json()["drivers"][0]["status"] == "Standby"
     report = client.get(
         ROOT + "/reports/attendance", params={"start": today, "end": today}, headers=pic
@@ -349,6 +358,14 @@ def test_monitor_client_before_first_driver(client, seed):
     assert response.json()["drivers"] == []
     assert response.json()["contracts"] == []
     supervisor = secondary_headers(client, seed, email="unassigned@example.com", roles=["supervisor"])
+    async def assign_cleaning():
+        async with AsyncSession(engine) as db:
+            person = await db.scalar(select(Employee).where(Employee.email == "unassigned@example.com"))
+            person.service_line = "cleaning"
+            await db.commit()
+
+    asyncio.run(assign_cleaning())
+    assert not client.get("/api/v1/auth/permissions", headers=supervisor).json()["permissions"]["driver.monitor"]
     assert client.get(ROOT + "/monitor", headers=supervisor).json()["clients"] == []
     removed = client.patch(path, headers=admin, json={"service_lines": ["security", "cleaning"]})
     assert removed.status_code == 200

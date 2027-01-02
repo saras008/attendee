@@ -1,0 +1,29 @@
+{
+  "registered": 1000,
+  "people": 300,
+  "unique_received": 300,
+  "retries": 300,
+  "success_ratio": 1.0,
+  "queue_p95_ms": 23981.4,
+  "api_p95_ms": 940.0,
+  "sync_p95_ms": 24305.6,
+  "drain_with_retries_s": 25.061,
+  "redis_counters": 300,
+  "workers": [
+    {
+      "requests": 300,
+      "peak": 6,
+      "sql_calls": 9750,
+      "cpu_seconds": 9.72,
+      "rss_mib": 204.12
+    },
+    {
+      "requests": 300,
+      "peak": 7,
+      "sql_calls": 9750,
+      "cpu_seconds": 9.723,
+      "rss_mib": 216.95
+    }
+  ],
+  "production_equivalent": false
+}

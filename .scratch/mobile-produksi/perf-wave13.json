@@ -1,0 +1,382 @@
+{
+  "logical_cpus": 8,
+  "utc_date": "2027-01-01",
+  "production_equivalent": false,
+  "control_1000": {
+    "registered": 1000,
+    "people": 300,
+    "unique_received": 300,
+    "retries": 300,
+    "success_ratio": 1.0,
+    "queue_p95_ms": 16127.7,
+    "api_p95_ms": 962.7,
+    "sync_p95_ms": 16338.5,
+    "drain_with_retries_s": 16.767,
+    "redis_counters": 300,
+    "workers": [
+      {
+        "requests": 300,
+        "peak": 6,
+        "sql_calls": 9750,
+        "cpu_seconds": 9.78,
+        "rss_mib": 227.95
+      },
+      {
+        "requests": 300,
+        "peak": 6,
+        "sql_calls": 9750,
+        "cpu_seconds": 9.756,
+        "rss_mib": 234.12
+      }
+    ],
+    "production_equivalent": false,
+    "first_response_utc": "2027-01-01T17:00:31+00:00",
+    "last_response_utc": "2027-01-01T17:00:46+00:00",
+    "sql_total": 19500,
+    "pytest_passed": true,
+    "host_samples": [
+      {
+        "utc": "16:53:56",
+        "load_1m": 16.07,
+        "postgis_containers": 7,
+        "sync_responses": 0
+      },
+      {
+        "utc": "16:54:16",
+        "load_1m": 15.12,
+        "postgis_containers": 7,
+        "sync_responses": 0
+      },
+      {
+        "utc": "16:54:36",
+        "load_1m": 14.05,
+        "postgis_containers": 7,
+        "sync_responses": 0
+      },
+      {
+        "utc": "16:54:56",
+        "load_1m": 14.71,
+        "postgis_containers": 7,
+        "sync_responses": 0
+      },
+      {
+        "utc": "16:55:16",
+        "load_1m": 14.63,
+        "postgis_containers": 6,
+        "sync_responses": 0
+      },
+      {
+        "utc": "16:55:36",
+        "load_1m": 19.24,
+        "postgis_containers": 7,
+        "sync_responses": 0
+      },
+      {
+        "utc": "16:55:57",
+        "load_1m": 18.34,
+        "postgis_containers": 7,
+        "sync_responses": 0
+      },
+      {
+        "utc": "16:56:17",
+        "load_1m": 18.82,
+        "postgis_containers": 7,
+        "sync_responses": 0
+      },
+      {
+        "utc": "16:56:37",
+        "load_1m": 17.89,
+        "postgis_containers": 7,
+        "sync_responses": 0
+      },
+      {
+        "utc": "16:56:57",
+        "load_1m": 17.42,
+        "postgis_containers": 7,
+        "sync_responses": 0
+      },
+      {
+        "utc": "16:57:17",
+        "load_1m": 15.49,
+        "postgis_containers": 7,
+        "sync_responses": 0
+      },
+      {
+        "utc": "16:57:37",
+        "load_1m": 13.08,
+        "postgis_containers": 5,
+        "sync_responses": 0
+      },
+      {
+        "utc": "16:57:57",
+        "load_1m": 12.25,
+        "postgis_containers": 5,
+        "sync_responses": 0
+      },
+      {
+        "utc": "16:58:17",
+        "load_1m": 13.04,
+        "postgis_containers": 5,
+        "sync_responses": 0
+      },
+      {
+        "utc": "16:58:37",
+        "load_1m": 16.01,
+        "postgis_containers": 6,
+        "sync_responses": 0
+      },
+      {
+        "utc": "16:58:57",
+        "load_1m": 14.08,
+        "postgis_containers": 6,
+        "sync_responses": 0
+      },
+      {
+        "utc": "16:59:17",
+        "load_1m": 13.92,
+        "postgis_containers": 5,
+        "sync_responses": 0
+      },
+      {
+        "utc": "16:59:38",
+        "load_1m": 11.67,
+        "postgis_containers": 5,
+        "sync_responses": 0
+      },
+      {
+        "utc": "16:59:58",
+        "load_1m": 12.8,
+        "postgis_containers": 4,
+        "sync_responses": 0
+      },
+      {
+        "utc": "17:00:18",
+        "load_1m": 13.35,
+        "postgis_containers": 4,
+        "sync_responses": 0
+      },
+      {
+        "utc": "17:00:38",
+        "load_1m": 14.72,
+        "postgis_containers": 4,
+        "sync_responses": 201
+      }
+    ]
+  },
+  "updated_50": {
+    "registered": 50,
+    "people": 50,
+    "unique_received": 50,
+    "retries": 50,
+    "success_ratio": 1.0,
+    "queue_p95_ms": 9288.4,
+    "api_p95_ms": 4877.4,
+    "retry_p95_ms": 2743.6,
+    "sync_p95_ms": 9570.7,
+    "within_limits": true,
+    "host_load_1m": [
+      11.39599609375,
+      20.66162109375
+    ],
+    "preparation_s": 33.272,
+    "drain_with_retries_s": 9.646,
+    "redis_counters": 50,
+    "workers": [
+      {
+        "requests": 50,
+        "peak": 7,
+        "sql_calls": 1600,
+        "cpu_seconds": 2.425,
+        "rss_mib": 217.69
+      },
+      {
+        "requests": 50,
+        "peak": 5,
+        "sql_calls": 1600,
+        "cpu_seconds": 2.344,
+        "rss_mib": 228.27
+      }
+    ],
+    "production_equivalent": false,
+    "first_response_utc": "2027-01-01T17:01:59+00:00",
+    "last_response_utc": "2027-01-01T17:02:05+00:00",
+    "sql_total": 3200,
+    "pytest_passed": true,
+    "host_samples": [
+      {
+        "utc": "17:01:02",
+        "load_1m": 13.63,
+        "postgis_containers": 3,
+        "sync_responses": 0
+      },
+      {
+        "utc": "17:01:17",
+        "load_1m": 12.51,
+        "postgis_containers": 4,
+        "sync_responses": 0
+      },
+      {
+        "utc": "17:01:32",
+        "load_1m": 11.62,
+        "postgis_containers": 4,
+        "sync_responses": 0
+      },
+      {
+        "utc": "17:01:47",
+        "load_1m": 11.45,
+        "postgis_containers": 4,
+        "sync_responses": 0
+      },
+      {
+        "utc": "17:02:02",
+        "load_1m": 20.89,
+        "postgis_containers": 4,
+        "sync_responses": 31
+      }
+    ]
+  },
+  "updated_1000": {
+    "registered": 1000,
+    "people": 300,
+    "unique_received": 300,
+    "retries": 300,
+    "success_ratio": 1.0,
+    "queue_p95_ms": 28934.8,
+    "api_p95_ms": 2046.9,
+    "retry_p95_ms": 483.0,
+    "sync_p95_ms": 30392.0,
+    "within_limits": true,
+    "host_load_1m": [
+      11.89404296875,
+      11.689453125
+    ],
+    "preparation_s": 197.937,
+    "drain_with_retries_s": 32.261,
+    "redis_counters": 300,
+    "workers": [
+      {
+        "requests": 300,
+        "peak": 7,
+        "sql_calls": 9600,
+        "cpu_seconds": 11.089,
+        "rss_mib": 203.22
+      },
+      {
+        "requests": 300,
+        "peak": 7,
+        "sql_calls": 9600,
+        "cpu_seconds": 11.028,
+        "rss_mib": 228.84
+      }
+    ],
+    "production_equivalent": false,
+    "first_response_utc": "2027-01-01T17:05:45+00:00",
+    "last_response_utc": "2027-01-01T17:06:14+00:00",
+    "sql_total": 19200,
+    "pytest_passed": true,
+    "host_samples": [
+      {
+        "utc": "17:02:08",
+        "load_1m": 20.66,
+        "postgis_containers": 3,
+        "sync_responses": 0
+      },
+      {
+        "utc": "17:02:23",
+        "load_1m": 18.71,
+        "postgis_containers": 4,
+        "sync_responses": 0
+      },
+      {
+        "utc": "17:02:38",
+        "load_1m": 19.99,
+        "postgis_containers": 4,
+        "sync_responses": 0
+      },
+      {
+        "utc": "17:02:53",
+        "load_1m": 19.71,
+        "postgis_containers": 4,
+        "sync_responses": 0
+      },
+      {
+        "utc": "17:03:08",
+        "load_1m": 18.79,
+        "postgis_containers": 4,
+        "sync_responses": 0
+      },
+      {
+        "utc": "17:03:23",
+        "load_1m": 16.5,
+        "postgis_containers": 4,
+        "sync_responses": 0
+      },
+      {
+        "utc": "17:03:38",
+        "load_1m": 16.11,
+        "postgis_containers": 4,
+        "sync_responses": 0
+      },
+      {
+        "utc": "17:03:53",
+        "load_1m": 14.31,
+        "postgis_containers": 4,
+        "sync_responses": 0
+      },
+      {
+        "utc": "17:04:08",
+        "load_1m": 13.43,
+        "postgis_containers": 4,
+        "sync_responses": 0
+      },
+      {
+        "utc": "17:04:23",
+        "load_1m": 12.91,
+        "postgis_containers": 4,
+        "sync_responses": 0
+      },
+      {
+        "utc": "17:04:38",
+        "load_1m": 11.94,
+        "postgis_containers": 4,
+        "sync_responses": 0
+      },
+      {
+        "utc": "17:04:53",
+        "load_1m": 11.34,
+        "postgis_containers": 5,
+        "sync_responses": 0
+      },
+      {
+        "utc": "17:05:08",
+        "load_1m": 10.83,
+        "postgis_containers": 4,
+        "sync_responses": 0
+      },
+      {
+        "utc": "17:05:23",
+        "load_1m": 11.19,
+        "postgis_containers": 4,
+        "sync_responses": 0
+      },
+      {
+        "utc": "17:05:38",
+        "load_1m": 11.8,
+        "postgis_containers": 5,
+        "sync_responses": 0
+      },
+      {
+        "utc": "17:05:53",
+        "load_1m": 12.48,
+        "postgis_containers": 5,
+        "sync_responses": 192
+      },
+      {
+        "utc": "17:06:09",
+        "load_1m": 11.58,
+        "postgis_containers": 5,
+        "sync_responses": 511
+      }
+    ]
+  }
+}

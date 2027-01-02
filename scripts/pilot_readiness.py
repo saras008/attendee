@@ -8,11 +8,11 @@ import json
 import re
 import subprocess
 import sys
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from uuid import UUID
 
-from scripts import mobile_uat
+from scripts import mobile_uat, release_review
 
 EVIDENCE = (
     "28_baseline",
@@ -69,13 +69,6 @@ def template():
     }
 
 
-def unique(pairs):
-    data = dict(pairs)
-    if len(data) != len(pairs):
-        raise ValueError("Duplicate key")
-    return data
-
-
 def reference(value):
     return isinstance(value, str) and re.fullmatch("EV-[0-9]{4,9}", value) is not None
 
@@ -88,7 +81,9 @@ def valid_id(value):
 
 
 def stamp(directory):
-    pair = json.loads((directory / "verification.json").read_bytes(), object_pairs_hook=unique)
+    pair = json.loads(
+        (directory / "verification.json").read_bytes(), object_pairs_hook=release_review.unique
+    )
     if (
         pair["environment"] != "staging"
         or pair["package"] != "com.smartattendance.employee.staging"
@@ -121,7 +116,107 @@ def verify_signer(directory, pair, pin):
     )
 
 
-def evaluate(record, directory, uat, pin=None):
+CONTROLS = {
+    "deployment": (
+        "deployment",
+        "https firewall secure_cookies internal_ports clock_sync admin_mfa secrets_reviewed monitoring ready",
+        "",
+    ),
+    "backup": (
+        "26_off_host_backups",
+        "off_host encrypted evidence_backed_up age_alerts retention",
+        "full_at changes_at",
+    ),
+    "restore": (
+        "26_restore",
+        "off_host pitr reconciled",
+        "tested_at proofs missing duplicates rpo_seconds rto_seconds",
+    ),
+    "rollback": (
+        "37_rollback",
+        "forward_schema old_client_ok new_client_ok",
+        "previous_api previous_build pending_before restored missing duplicates",
+    ),
+}
+
+
+def operations_template():
+    data = dict.fromkeys(("candidate", "organization", "api_revision", "mobile_revision"))
+    for section, (_, flags, fields) in CONTROLS.items():
+        data[section] = dict.fromkeys(["evidence", *flags.split(), *fields.split()])
+    return data
+
+
+def operation_errors(data, candidate, org, revisions, pair, proof, now):
+    expected = operations_template()
+    if (
+        not isinstance(data, dict)
+        or data.keys() != expected.keys()
+        or not revisions
+        or not candidate
+        or not org
+        or (data["candidate"], data["organization"], data["api_revision"], data["mobile_revision"])
+        != (candidate, org, *revisions)
+    ):
+        return ["operations"]
+
+    def recent(stamp, limit):
+        moment = datetime.fromisoformat(stamp)
+        return moment.tzinfo and timedelta() <= now - moment <= limit
+
+    def count(value, minimum=0, maximum=None):
+        return type(value) is int and value >= minimum and (maximum is None or value <= maximum)
+
+    errors = []
+    for section, (ref, flags, _) in CONTROLS.items():
+        row = data[section]
+        valid = (
+            isinstance(row, dict)
+            and row.keys() == expected[section].keys()
+            and row["evidence"] == proof.get(ref)
+            and all(row[f] is True for f in flags.split())
+        )
+        if valid and section in ("rollback", "restore"):
+            valid = all(count(row[k], 0, 0) for k in ("missing", "duplicates"))
+        if valid and section == "backup":
+            valid = recent(row["full_at"], timedelta(days=1)) and recent(
+                row["changes_at"], timedelta(minutes=15)
+            )
+        if valid and section == "restore":
+            valid = (
+                recent(row["tested_at"], timedelta(days=31))
+                and count(row["proofs"], 1)
+                and count(row["rpo_seconds"], 0, 900)
+                and count(row["rto_seconds"], 1, 7200)
+            )
+        if valid and section == "rollback":
+            valid = (
+                re.fullmatch("[0-9a-f]{40}", row["previous_api"])
+                and row["previous_api"] != revisions[0]
+                and count(row["previous_build"], 1, pair["build"] - 1)
+                and pair.get("previous_build", row["previous_build"]) == row["previous_build"]
+                and count(row["pending_before"], 1)
+                and count(row["restored"], 1)
+                and row["pending_before"] == row["restored"]
+            )
+        if not valid:
+            errors.append("operations." + section)
+    return errors
+
+
+def evaluate(
+    record,
+    directory,
+    uat,
+    pin=None,
+    *,
+    endpoint=None,
+    ci=None,
+    operations=None,
+    revisions=None,
+    now=None,
+):
+    now = now or datetime.now(UTC)
     blocked = []
     if not isinstance(record, dict):
         record = {}
@@ -155,16 +250,43 @@ def evaluate(record, directory, uat, pin=None):
     if set(proof) - set(EVIDENCE):
         blocked.append("unknown_evidence")
     blocked.extend("evidence." + key for key in EVIDENCE if not reference(proof.get(key)))
+    try:
+        if not ci or not revisions:
+            raise ValueError
+        chain = json.loads(ci.read_bytes(), object_pairs_hook=release_review.unique)
+        if (
+            not isinstance(chain, dict)
+            or not isinstance(chain.get("jobs"), dict)
+            or chain != release_review.receipt(chain["jobs"], *revisions, chain["ref"])
+        ):
+            raise ValueError
+    except (OSError, ValueError, KeyError, TypeError):
+        blocked.append("ci_receipt")
     pair = {}
     try:
         if not directory:
             raise ValueError
         metadata = stamp(directory)
+        release_review.require_staging_endpoint(endpoint)
+        if (
+            not revisions
+            or metadata["mobile_revision"] != revisions[1]
+            or metadata["device_proofs"] is not True
+            or metadata["api_base_url_sha256"] != hashlib.sha256(endpoint.encode()).hexdigest()
+        ):
+            raise ValueError
         verify_signer(directory, metadata, pin)
         pair = metadata
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
         blocked.append("staging_pair")
     candidate = "staging:" + pair["sha256"]["internal.apk"] if pair else None
+    try:
+        if not operations:
+            raise ValueError
+        ops = json.loads(operations.read_bytes(), object_pairs_hook=release_review.unique)
+        blocked.extend(operation_errors(ops, candidate, org, revisions, pair, proof, now))
+    except (OSError, ValueError, TypeError, OverflowError):
+        blocked.append("operations")
     uat_sha = None
     try:
         if not uat or not candidate:
@@ -184,7 +306,20 @@ def evaluate(record, directory, uat, pin=None):
     digest = None
     if not blocked:
         scope = {key: v for key, v in record.items() if key != "approvals"}
-        material = {"scope": scope, "pair": pair, "uat_sha256": uat_sha}
+        # Live backup watermarks refresh during review. Always check their freshness
+        # above and bind the reviewed monitoring source and controls to approvals.
+        controls = {
+            key: value
+            for key, value in ops["backup"].items()
+            if key not in ("full_at", "changes_at")
+        }
+        material = {
+            "operations": {**ops, "backup": controls},
+            "ci": chain,
+            "scope": scope,
+            "pair": pair,
+            "uat_sha256": uat_sha,
+        }
         digest = hashlib.sha256(
             json.dumps(material, sort_keys=True, separators=(",", ":")).encode()
         ).hexdigest()
@@ -211,7 +346,10 @@ def evaluate(record, directory, uat, pin=None):
         ):
             try:
                 moment = datetime.fromisoformat(item["at"])
-                if moment.tzinfo and moment <= datetime.now(UTC):
+                if (
+                    moment.tzinfo
+                    and datetime.fromisoformat(ops["restore"]["tested_at"]) <= moment <= now
+                ):
                     times[role] = moment
                     continue
             except (KeyError, ValueError, TypeError):
@@ -225,6 +363,7 @@ def evaluate(record, directory, uat, pin=None):
         "decision": "hold" if blocked else "approved",
         "blockers": blocked,
         "scope_sha256": digest,
+        "approved_at": None if blocked else times["product"].isoformat(),
         "approval_ref": None if blocked else approvals["product"]["reference"],
         "organization": org,
         "sites": sites,
@@ -238,23 +377,43 @@ def evaluate(record, directory, uat, pin=None):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("init", "check"))
+    parser.add_argument("action", choices=("init", "init-operations", "check"))
     parser.add_argument("register", type=Path)
     parser.add_argument("--pair", type=Path)
     parser.add_argument("--uat", type=Path)
     parser.add_argument("--staging-pin")
+    parser.add_argument("--endpoint")
+    parser.add_argument("--receipt", type=Path)
+    parser.add_argument("--operations", type=Path)
     args = parser.parse_args()
     try:
-        if args.action == "init":
+        if args.action != "check":
             with args.register.open("x", encoding="utf-8") as stream:
-                json.dump(template(), stream, indent=2)
+                json.dump(
+                    template() if args.action == "init" else operations_template(), stream, indent=2
+                )
                 stream.write("\n")
             return
+        revisions = None
+        if args.receipt:
+            git = release_review.git
+            try:
+                mobile = git("rev-parse", "HEAD:mobile")
+                if not git("status", "--porcelain", "--ignore-submodules=none") and mobile == git(
+                    "-C", "mobile", "rev-parse", "HEAD"
+                ):
+                    revisions = (git("rev-parse", "HEAD"), mobile)
+            except (OSError, subprocess.SubprocessError):
+                pass
         result = evaluate(
-            json.loads(args.register.read_bytes(), object_pairs_hook=unique),
+            json.loads(args.register.read_bytes(), object_pairs_hook=release_review.unique),
             args.pair,
             args.uat,
             args.staging_pin,
+            endpoint=args.endpoint,
+            ci=args.receipt,
+            operations=args.operations,
+            revisions=revisions,
         )
     except (OSError, ValueError):
         parser.error("Register tidak terbaca, tidak sah atau sudah ada. Tahan pilot.")

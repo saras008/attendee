@@ -94,9 +94,9 @@ def render(payload, filters):
         entries = detail["entries"]
         days = detail["days"]
         sheet("Rekap Personel", ["NIK", "Nama personel", "Organisasi", "Divisi", "Jabatan", "Layanan",
-              "Wajib", "Hadir", "Terlambat", "Pulang awal", "Izin, sakit, cuti", "Alpa", "Kehadiran (%)"],
-              ([p[k] for k in ("number", "name", "organization", "division", "position", "service",
-                "expected", "present", "late", "early", "leave", "absent", "rate")] for p in people.values()), "C4")
+              "Wajib", "Penugasan hadir", "Hari hadir", "Kerja (menit)", "Terlambat", "Pulang awal", "Izin, sakit, cuti", "Alpa", "Kehadiran (%)"],
+              ([p.get(k) for k in ("number", "name", "organization", "division", "position", "service",
+                "expected", "present", "worked_days", "work_minutes", "late", "early", "leave", "absent", "rate")] for p in people.values()), "C4")
         sheet("Matriks Kehadiran", ["NIK", "Nama personel", *(date.fromisoformat(d) for d in days)],
               ([p["number"], p["name"], *(" / ".join(entries[i]["code"] for i in p["cells"].get(d, []))
                 or "—" for d in days)] for p in people.values()), "C4")

@@ -4,7 +4,7 @@
 
 ## Cara mengulang
 
-Jalankan dari akar proyek dengan Python proyek, citra PostGIS lokal 16-3.5, dependensi web serta cache Flutter tersedia. [Peluncur](../../scripts/mobile-regression.sh) menyediakan pilihan checks, backend, integration, web, mobile atau all. Tahap backend dan integration masing-masing membuat PostGIS sementara baru dan memeriksa penanda sebelum menggunakan fixture. Jalankan latihan migrasi terpisah agar data uji API kandidat tetap ada saat proses API pembanding dijalankan.
+Jalankan dari akar proyek dengan Python proyek, citra PostGIS lokal 16-3.5, dependensi web serta cache Flutter tersedia. [Peluncur](../../scripts/mobile-regression.sh) menyediakan pilihan checks, unit, backend, integration, passkey, web, mobile atau all. Tahap passkey juga memerlukan Chromium Playwright lokal. Tahap backend, integration dan passkey masing-masing membuat PostGIS sementara baru dan memeriksa penanda sebelum menggunakan fixture. Jalankan latihan migrasi terpisah agar data uji API kandidat tetap ada saat proses API pembanding dijalankan.
 
 ```sh
 scripts/mobile-regression.sh all
@@ -40,3 +40,5 @@ Peluncur diuji per tahap. Hasil saling tumpang tindih, jangan dijumlahkan sebaga
 | Android | APK debug staging sintetis berhasil dikompilasi pada tiket 10 sebelum perbaikan lint terakhir. Tidak dipasang. Keluaran ini tidak dipakai untuk UAT manusia |
 
 Pada putaran pertama, 33 tes backend lulus tetapi peluncur gagal setelah berkas skrip berubah saat proses berjalan. Pengulangan tahap backend pada skrip stabil selesai dengan kode 0. Masih ada peringatan deprekasi Python dan SQLAlchemy. Tidak ada keputusan rilis, pengaktifan kebijakan wajib atau persetujuan UAT.
+
+[Implementasi dan batas uji gelombang 13](uat-wave13.md)

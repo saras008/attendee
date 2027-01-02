@@ -24,3 +24,17 @@ it("shows the locked timesheet without actions for a viewer",async()=>{
   expect(screen.queryByText("Buat draf timesheet")).toBeNull();
   expect(screen.queryByText("Konfirmasi dan kunci")).toBeNull();
 });
+
+it("keeps occupancy distinct from attendance and marks a missing source",async()=>{
+  const policy = {positions:10};
+  const base = {name:"Klien A",start:"2027-01-01",terms:policy,supervisors:{},version:1,filled:9};
+  vi.mocked(api.get).mockResolvedValueOnce({can_activate:false,enabled:true,today:"2027-01-01",
+    blockers:[],contracts:[
+      {...base,id:"c",metrics:{vacant:1,present:8,scheduled:9,on_leave:1,replacement_needed:1,ending_in_30_days:0,awaiting_pic:0}},
+      {...base,id:"d",name:"Klien B",metrics:null},
+    ]});
+  render(<QueryClientProvider client={new QueryClient()}><Outsourcing root="driver/organizations/org" reload={vi.fn()}/></QueryClientProvider>);
+  expect(await screen.findAllByText(/9 ditempatkan · 10 dibutuhkan · 1 posisi kosong/)).toHaveLength(2);
+  expect(screen.getByText(/8 hadir · 1 izin · 1 perlu pengganti/)).toBeInTheDocument();
+  expect(screen.getByText("Indikator harian belum tersedia")).toBeInTheDocument();
+});

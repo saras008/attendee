@@ -84,7 +84,7 @@ enforced only when the cleanup job below is scheduled and storage deletion succe
 - Do not use the placeholders in `.env.example`. Inject production values from the deployment's secret
   manager; do not commit `.env`, print secrets to logs, or reuse keys across environments.
 - Follow the [approved Compose sequence](PRODUCTION_DEPLOYMENT.md). The production
-  stack isolates runtime logins from admin and bootstrap credentials. Caddy publishes
+  stack isolates runtime logins from admin and bootstrap credentials. Nginx publishes
   the public web ports. PostgreSQL replication requires private peer-only connectivity
   through the primary TLS overlay. Do not publish Redis or the application ports.
 - The local PostgreSQL and Redis host ports default to `15432` and `16379` to avoid common local

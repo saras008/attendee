@@ -1,6 +1,6 @@
 # 57 · Serahkan pos dan buku mutasi
 
-Status: needs-triage
+Status: ready-for-agent
 
 Prioritas: P1 · Fase 6 · Lingkup modul terkait
 
@@ -22,10 +22,10 @@ Kebutuhan pengganti tetap satu. Terapkan ADR 0031 untuk interval dan ADR 0015 un
 
 ## Verifikasi
 
-- [ ] Reproduksi kondisi awal menggunakan contoh sintetis. Jika sudah terpenuhi, lampirkan regresi tanpa mengulang implementasi.
-- [ ] Pengganti datang sebelum akhir shift dapat menerima, pengganti terlambat memicu eskalasi.
-- [ ] Uji penugasan bertabrakan dan serah terima tanpa penerima.
-- [ ] Penuhi [definisi selesai](../acceptance-criteria.md) dan perbarui [pelacak](../implementation-progress.md).
+- [x] Reproduksi kondisi awal menggunakan contoh sintetis. Jika sudah terpenuhi, lampirkan regresi tanpa mengulang implementasi.
+- [x] Pengganti datang sebelum akhir shift dapat menerima, pengganti terlambat memicu eskalasi.
+- [x] Uji penugasan bertabrakan dan serah terima tanpa penerima.
+- [x] Penuhi [definisi selesai](../acceptance-criteria.md) dan perbarui [pelacak](../implementation-progress.md).
 
 ## Risiko dan pemulihan
 
@@ -37,6 +37,6 @@ Jika hasil menyimpang dari syarat di atas, tahan aktivasi. Hentikan perubahan tu
 
 ## Bukti penyelesaian
 
-Belum dilampirkan. Isi versi, lingkungan, langkah dan hasil aktual, tautan bukti tersamarkan, risiko tersisa dan peninjau.
+[Bukti sintetis, batas dan pemulihan](../fase-6/security-55-60.md)
 
 ## Comments

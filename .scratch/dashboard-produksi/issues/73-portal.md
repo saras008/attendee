@@ -1,6 +1,6 @@
 # 73 · Buka portal agregat bertahap
 
-Status: needs-triage
+Status: ready-for-agent
 
 Prioritas: P1 · Fase 7 · Lingkup modul terkait
 
@@ -23,8 +23,8 @@ Ikuti ADR 0005, 0026 dan 0034. Hindari akses langsung ke bukti kehadiran. Batasi
 ## Verifikasi
 
 - [ ] Reproduksi kondisi awal menggunakan contoh sintetis. Jika sudah terpenuhi, lampirkan regresi tanpa mengulang implementasi.
-- [ ] Dua klien pada lokasi sama hanya melihat agregat masing-masing tanpa akses foto langsung.
-- [ ] Uji dua klien satu lokasi dan akses setelah kontrak berakhir.
+- [x] Dua klien pada lokasi sama hanya melihat agregat masing-masing tanpa akses foto langsung.
+- [x] Uji dua klien satu lokasi dan akses setelah kontrak berakhir.
 - [ ] Penuhi [definisi selesai](../acceptance-criteria.md) dan perbarui [pelacak](../implementation-progress.md).
 
 ## Risiko dan pemulihan
@@ -37,6 +37,6 @@ Jika hasil menyimpang dari syarat di atas, tahan aktivasi. Tutup kemampuan baru 
 
 ## Bukti penyelesaian
 
-Belum dilampirkan. Isi versi, lingkungan, langkah dan hasil aktual, tautan bukti tersamarkan, risiko tersisa dan peninjau.
+[Bukti lokal dan batas aktivasi](../fase-7/portal-73.md)
 
 ## Comments

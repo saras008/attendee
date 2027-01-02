@@ -856,7 +856,7 @@ export default function PatrolRoutesPage() {
                 <span className="font-medium">{point.position + 1}. {point.name}</span>
                 <span className="block text-muted-foreground">
                   {point.status === "scanned" ? "Sudah dipindai" : point.status === "missing" ? "Belum dikunjungi" : `Terlewat · ${({
-                    not_scanned: "Tidak dipindai", access_blocked: "Akses tertutup", safety: "Keselamatan", other: "Lainnya",
+                    not_scanned: "Tidak dipindai", access_blocked: "Akses tertutup", technical: "Kendala teknis atau QR rusak", safety: "Keselamatan", other: "Lainnya",
                   } as Record<string, string>)[point.reason ?? ""] ?? "Alasan tercatat"}`}
                   {point.note && ` · ${point.note}`}
                 </span>
@@ -895,6 +895,7 @@ export default function PatrolRoutesPage() {
             <label className="flex flex-col gap-1">
               <span className="text-sm font-medium">Alasan</span>
               <Select value={skipForm.reason} onChange={(event) => setSkipForm((current) => ({ ...current, reason: event.target.value }))}>
+                <option value="technical">Kendala teknis atau QR rusak</option>
                 <option value="not_scanned">Tidak dipindai</option>
                 <option value="access_blocked">Akses tertutup</option>
                 <option value="safety">Keselamatan</option>

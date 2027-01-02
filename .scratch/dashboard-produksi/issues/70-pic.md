@@ -1,6 +1,6 @@
 # 70 · Pisahkan akun PIC dari karyawan
 
-Status: needs-triage
+Status: ready-for-agent
 
 Prioritas: P1 · Fase 7 · Lingkup modul terkait
 
@@ -23,8 +23,8 @@ Ikuti ADR 0024 dan batas perangkat. Pertahankan faktor kedua yang sudah terdafta
 ## Verifikasi
 
 - [ ] Reproduksi kondisi awal menggunakan contoh sintetis. Jika sudah terpenuhi, lampirkan regresi tanpa mengulang implementasi.
-- [ ] PIC lokasi A tidak dapat membaca lokasi B dan permintaan peran baru menunggu verifikasi admin.
-- [ ] Uji sesi kedaluwarsa dan akun dengan peran benar tetapi lingkup salah.
+- [x] PIC lokasi A tidak dapat membaca lokasi B dan permintaan peran baru menunggu verifikasi admin.
+- [x] Uji sesi kedaluwarsa dan akun dengan peran benar tetapi lingkup salah.
 - [ ] Penuhi [definisi selesai](../acceptance-criteria.md) dan perbarui [pelacak](../implementation-progress.md).
 
 ## Risiko dan pemulihan
@@ -37,6 +37,6 @@ Jika hasil menyimpang dari syarat di atas, tahan aktivasi. Tahan aktivasi dan pe
 
 ## Bukti penyelesaian
 
-Belum dilampirkan. Isi versi, lingkungan, langkah dan hasil aktual, tautan bukti tersamarkan, risiko tersisa dan peninjau.
+[Bukti lokal dan pemulihan](../fase-7/pic-70.md)
 
 ## Comments

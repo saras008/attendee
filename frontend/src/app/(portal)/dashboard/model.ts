@@ -18,12 +18,13 @@ export type SiteAttendance = Site & AttendanceCounts & {
   timezone: string; local_date: string | null;
   status: SiteStatus; status_label: string;
   need: number; filled: number; shortfall: number; coverage_pct: number | null;
-  basis: "staffing_target" | "scheduled_shift";
+  basis: "staffing_target" | "scheduled_shift" | "mixed";
 };
 export type RunningShift = {
   timezone: string; local_date: string;
   need: number; filled: number; shortfall: number; coverage_pct: number | null;
   basis: "staffing_target" | "scheduled_shift" | "mixed";
+  additional_bko?: number; replacement_bko?: number;
   target_sites: number; fallback_sites: number;
   on_leave: number; pending_review: number; not_checked_in: number;
   not_checked_in_overdue: number;
@@ -163,4 +164,8 @@ export const employmentLabels: Record<string, string> = {
 
 export function rateLabel(rate: number | null) {
   return rate == null ? "Tidak ada shift terjadwal" : percent.format(rate / 100);
+}
+
+export function accessDenied(error: Error | null) {
+  return !!error && "status" in error && (error.status === 401 || error.status === 403);
 }

@@ -110,7 +110,8 @@ async def driver_policy(db, snapshot, employee, record, duty, biometric_enabled,
                 base.update(normal_minutes=terms["normal_minutes"], break_mode=terms["break_mode"],
                             automatic_break_minutes=terms["break_minutes"])
                 defaults = scoped_settings(base, office_id or snapshot.office_id, employee.position_id, snapshot.values)
-                snapshot.values.update(driver_max_minutes=terms["max_minutes"], driver_outsourcing=True, driver_activity=terms["activity"],
+                snapshot.values.update(driver_consecutive_days=terms.get("consecutive_days"),
+                    driver_max_minutes=terms["max_minutes"], driver_outsourcing=True, driver_activity=terms["activity"],
                     driver_terms={k: terms[k] for k in ("version", "classes", "activity", "replacement")})
             defaults.update(placement.terms)
             defaults["unscheduled"] = defaults["work_mode"] in ("order", "flexible")

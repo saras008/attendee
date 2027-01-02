@@ -4,6 +4,7 @@ import base64
 import json
 import os
 import re
+import runpy
 import subprocess
 from ipaddress import IPv4Address, IPv4Network
 from pathlib import Path
@@ -30,6 +31,14 @@ def checkout(root):
 
 
 def check(env, revisions):
+    root = Path("/checkout") if __name__ == "__main__" else Path(__file__).resolve().parents[1]
+    limits = runpy.run_path(str(root / "app/core/pool_limits.py"))["api_limits"]
+    require(env.get("DASHBOARD_CACHE_TTL_SECONDS", "0") in set("012345"), "dashboard cache TTL")
+    require("API_WORKERS" in env, "API_WORKERS")
+    try:
+        limits(env)
+    except ValueError:
+        raise SystemExit("Cluster preflight failed (pool configuration)") from None
     node = env["EXPECTED_NODE"]
     require(env["CLUSTER_NODE"] == node, "node selection")
     hosts = [IPv4Address(env[key]) for key in ("PRIMARY_BIND_IP", "REPLICA_BIND_IP")]

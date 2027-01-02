@@ -1,5 +1,6 @@
 from fastapi import APIRouter, Depends
 
+from app.core.config import get_settings
 from app.core.release_features import gate
 
 from app.announcements.api import router as announcements_router
@@ -43,10 +44,20 @@ from app.billing.api import router as billing_router
 from app.biometrics.api import router as biometrics_router
 from app.cleaning.api import router as cleaning_router
 from app.client_portal.api import router as client_portal_router
+from app.client_portal.pic import router as pic_router
+from app.site_clients.renewals import router as renewal_router
 from app.driver.api import router as driver_router
 from app.guard.api import router as guard_router
+from app.guard.security_api import router as security_services_router
 from app.leave.api import router as leave_router
 from app.phase6.api import router as phase6_router
+from app.phase6.operations_cases import router as operations_cases_router
+from app.phase6.operations_notify import router as operations_notify_router
+from app.phase6.service_access import router as service_dashboard_router
+from app.phase6.period_closing import router as period_closing_router
+from app.phase6.site_performance import router as performance_router
+from app.phase6.service_complaints import router as service_complaints_router
+from app.phase6.shift_digest import router as shift_digest_router
 from app.roster.api import router as roster_router
 from app.roster.bko_api import router as bko_requests_router
 from app.roster.relief_api import router as relief_router
@@ -59,6 +70,7 @@ from app.schedules.simulation_api import router as simulation_api_router
 from app.schedules.swap_api import router as shift_swap_router
 from app.self_service.api import router as self_service_router
 from app.site_clients.api import router as site_clients_router
+from app.site_clients.terms import router as contract_terms_router
 from app.sync.api import router as sync_router
 
 api_router = APIRouter()
@@ -81,6 +93,7 @@ api_router.include_router(employee_accounts.router)
 api_router.include_router(self_service_router)
 api_router.include_router(leave_router)
 api_router.include_router(announcements_router)
+api_router.include_router(contract_terms_router)
 api_router.include_router(site_clients_router)
 api_router.include_router(employees.router)
 api_router.include_router(workspace.router)
@@ -94,12 +107,22 @@ api_router.include_router(device_bindings.router)
 api_router.include_router(device_management.router)
 api_router.include_router(web_security.router)
 api_router.include_router(user_mfa.router)
+api_router.include_router(pic_router, dependencies=[Depends(gate("client_portal"))])
+api_router.include_router(renewal_router)
 api_router.include_router(client_portal_router, dependencies=[Depends(gate("client_portal"))])
 api_router.include_router(billing_router, dependencies=[Depends(gate("billing"))])
+api_router.include_router(security_services_router)
 api_router.include_router(guard_router)
 api_router.include_router(cleaning_router)
 api_router.include_router(driver_router)
 api_router.include_router(phase6_router)
+api_router.include_router(operations_notify_router)
+api_router.include_router(operations_cases_router)
+api_router.include_router(shift_digest_router)
+api_router.include_router(service_complaints_router)
+api_router.include_router(period_closing_router)
+api_router.include_router(performance_router)
+api_router.include_router(service_dashboard_router)
 api_router.include_router(attendance_router)
 api_router.include_router(clarification_api_router)
 api_router.include_router(bulk_review_router)
@@ -122,3 +145,9 @@ api_router.include_router(biometrics_router)
 
 api_router.include_router(mobile_config.router)
 api_router.include_router(support.router)
+
+
+if get_settings().app_env in {"staging", "test"}:
+    from app.api.v1.endpoints.pilot_window import router as pilot_router
+
+    api_router.include_router(pilot_router)

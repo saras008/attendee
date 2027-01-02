@@ -931,6 +931,26 @@ async def visitor_sites(db: AsyncSession, ctx: TenantContext) -> list[dict]:
     ]
 
 
+def _visitor_visible():
+    """No implicit TTL. Apply office policy only once approved and provisioned."""
+    from app.models.security_journal import SecurityEntry as Entry
+
+    days = (
+        select(Entry.details["retain_days"].as_integer())
+        .where(
+            Entry.organization_id == VisitorLog.organization_id,
+            Entry.office_id == VisitorLog.office_id,
+            Entry.subject == VisitorLog.office_id,
+            Entry.kind == "visitor_retention",
+        )
+        .order_by(Entry.version.desc()).limit(1).correlate(VisitorLog).scalar_subquery()
+    )
+    return or_(
+        VisitorLog.checked_out_at.is_(None), days.is_(None),
+        func.extract("epoch", func.now() - VisitorLog.checked_out_at) < days * 86400,
+    )
+
+
 async def create_visitor_log(db: AsyncSession, ctx: TenantContext, payload, request=None) -> VisitorLog:
     if not await visitor_can_record(db, ctx):
         raise ForbiddenError("Visitor log management permission required")
@@ -952,6 +972,9 @@ async def create_visitor_log(db: AsyncSession, ctx: TenantContext, payload, requ
         organization_id=office.organization_id,
         office_id=office.id,
         visitor_name=payload.visitor_name.strip(),
+        badge=payload.badge.upper() if payload.badge else None,
+        vehicle=payload.vehicle.upper() if payload.vehicle else None,
+        admission=payload.admission,
         phone=payload.phone.strip() if payload.phone else None,
         company=payload.company.strip() if payload.company else None,
         purpose=payload.purpose.strip(),
@@ -961,6 +984,14 @@ async def create_visitor_log(db: AsyncSession, ctx: TenantContext, payload, requ
         created_by=ctx.user.id,
         request_id=payload.request_id,
     )
+    if payload.badge:
+        await db.scalar(select(Office.id).where(Office.id == office.id).with_for_update())
+        assigned = await db.scalar(select(VisitorLog).where(
+            VisitorLog.office_id == office.id, VisitorLog.badge == values["badge"],
+            VisitorLog.checked_out_at.is_(None)))
+        if assigned and (not payload.request_id or assigned.request_id != payload.request_id
+                         or assigned.created_by != ctx.user.id):
+            raise ConflictError("Kartu kunjungan masih digunakan.")
     if payload.request_id is None:
         item = VisitorLog(**values)
         db.add(item)
@@ -973,7 +1004,7 @@ async def create_visitor_log(db: AsyncSession, ctx: TenantContext, payload, requ
         )
         if item is None:
             existing = await db.scalar(select(VisitorLog).where(
-                VisitorLog.created_by == ctx.user.id,
+                _visitor_visible(), VisitorLog.created_by == ctx.user.id,
                 VisitorLog.request_id == payload.request_id,
             ))
             if existing is None or any(getattr(existing, key) != value for key, value in values.items()):
@@ -982,7 +1013,7 @@ async def create_visitor_log(db: AsyncSession, ctx: TenantContext, payload, requ
     await log_audit(
         db, ctx, action="guard.visitor_checked_in", resource_type="visitor_log",
         resource_id=item.id, organization_id=office.organization_id,
-        after={"office_id": str(office.id), "visitor_name": item.visitor_name},
+        after={"office_id": str(office.id)},
         request=request,
     )
     return item
@@ -990,7 +1021,7 @@ async def create_visitor_log(db: AsyncSession, ctx: TenantContext, payload, requ
 
 async def list_visitor_logs(db: AsyncSession, ctx: TenantContext, *, office_id: UUID | None) -> list[VisitorLog]:
     await _require_visitor_access(db, ctx)
-    stmt = select(VisitorLog)
+    stmt = select(VisitorLog).where(_visitor_visible())
     if office_id:
         office = await _get_office(db, ctx, office_id)
         stmt = stmt.where(
@@ -1021,7 +1052,7 @@ async def list_visitor_page(
     if active:
         stmt = stmt.where(VisitorLog.checked_out_at.is_(None))
     else:
-        stmt = stmt.where(VisitorLog.checked_out_at.is_not(None))
+        stmt = stmt.where(_visitor_visible(), VisitorLog.checked_out_at.is_not(None))
         if on_date is not None:
             tz = ZoneInfo(office.timezone or "UTC")
             start = datetime.combine(on_date, time.min, tzinfo=tz)
@@ -1046,7 +1077,7 @@ async def checkout_visitor(db: AsyncSession, ctx: TenantContext, visitor_id: UUI
     if not ctx.can_access_office(item.organization_id, item.office_id):
         raise ForbiddenError("Office scope required")
     item = await db.scalar(
-        select(VisitorLog).where(VisitorLog.id == visitor_id)
+        select(VisitorLog).where(VisitorLog.id == visitor_id, _visitor_visible())
         .with_for_update().execution_options(populate_existing=True)
     )
     if item is None:
@@ -1065,17 +1096,21 @@ async def checkout_visitor(db: AsyncSession, ctx: TenantContext, visitor_id: UUI
 
 async def _route_snapshot(db, route):
     rows = (await db.execute(
-        select(PatrolRouteCheckpoint.position, GuardCheckpoint.id, GuardCheckpoint.name, GuardCheckpoint.code, GuardCheckpoint.status)
+        select(PatrolRouteCheckpoint.position, GuardCheckpoint)
         .join(GuardCheckpoint, GuardCheckpoint.id == PatrolRouteCheckpoint.checkpoint_id)
         .where(PatrolRouteCheckpoint.route_id == route.id, GuardCheckpoint.office_id == route.office_id,
                GuardCheckpoint.organization_id == route.organization_id)
         .order_by(GuardCheckpoint.id)
         .with_for_update(of=GuardCheckpoint)
     )).all()
-    if any(status != "active" for _, _, _, _, status in rows):
+    if any(item.status != "active" for _, item in rows):
         return []
-    return [{"id": str(id_), "name": name, "code": code, "position": position}
-            for position, id_, name, code, _ in sorted(rows)]
+    # Freeze evidence requirements, never credentials. Revoking a QR still takes effect.
+    fields = ("verification_method", "requires_scan_photo", "indoor_reference",
+              "latitude", "longitude", "geofence_radius_meters")
+    return [{"id": str(item.id), "name": item.name, "code": item.code, "position": position,
+             "rules": {key: getattr(item, key) for key in fields}}
+            for position, item in sorted(rows, key=lambda pair: pair[0])]
 
 
 async def _assignment_window(db, item):
@@ -1138,6 +1173,8 @@ async def _published_shift_options(db, office, duty_date, *, lock=False):
 
 
 async def _validate_patrol_worker(db, office, employee_id, duty_date, start, end, *, exclude=None, lock=True):
+    from app.site_clients.lifecycle import duty_allowed
+    await duty_allowed(db, office, "security", duty_date)
     if lock:
         await db.scalar(select(Employee.id).where(
             Employee.id == employee_id, Employee.organization_id == office.organization_id
@@ -1609,6 +1646,8 @@ async def create_route_skip(db: AsyncSession, ctx: TenantContext, payload, reque
         raise ValidationError("Checkpoint bukan bagian dari penugasan ini.")
     if point["status"] == "scanned":
         raise ConflictError("Checkpoint sudah dipindai.")
+    if payload.reason == "technical" and len((payload.note or "").strip()) < 3:
+        raise ValidationError("Jelaskan kendala teknis atau kerusakan QR.")
     existing = await db.scalar(
         select(PatrolRouteSkip.id).where(
             PatrolRouteSkip.route_assignment_id == assignment.id,
@@ -1744,7 +1783,7 @@ async def _mobile_round(db, ctx, assigned):
         raise ForbiddenError("Office scope required")
     progress = await _progress(db, assigned)
     points = [SimpleNamespace(checkpoint_id=UUID(item["id"]), position=item["position"],
-                              name=item["name"], code=item["code"]) for item in assigned.checkpoint_snapshot]
+                              name=item["name"], code=item["code"], rules=item.get("rules", {})) for item in assigned.checkpoint_snapshot]
     skips = list((await db.scalars(select(PatrolRouteSkip).where(
         PatrolRouteSkip.route_assignment_id == assigned.id,
     ).order_by(PatrolRouteSkip.created_at))).all())
@@ -1821,6 +1860,12 @@ async def scan_checkpoint(db: AsyncSession, ctx: TenantContext, payload, request
     if not expected or token_hash != expected:
         raise ValidationError("Invalid checkpoint token")
 
+    assignment = await _scan_assignment(db, ctx, checkpoint, payload)
+    if assignment:
+        point = next(p for p in assignment.checkpoint_snapshot if p["id"] == str(checkpoint.id))
+        if point.get("rules"):
+            checkpoint = SimpleNamespace(id=checkpoint.id, office_id=checkpoint.office_id,
+                                         code=point["code"], **point["rules"])
     indoor = checkpoint.verification_method == "qr_primary"
     if indoor and payload.scan_method != "qr":
         raise ValidationError("Checkpoint indoor harus dipindai dengan QR.")
@@ -1841,7 +1886,6 @@ async def scan_checkpoint(db: AsyncSession, ctx: TenantContext, payload, request
         if geo["status"] == "poor_accuracy":
             raise ValidationError("GPS accuracy is too poor for checkpoint scan")
 
-    assignment = await _scan_assignment(db, ctx, checkpoint, payload)
     if indoor:
         if assignment is None:
             raise ValidationError("Checkpoint indoor harus termasuk dalam putaran patroli yang ditugaskan.")
@@ -2086,6 +2130,8 @@ async def create_sos(db: AsyncSession, ctx: TenantContext, payload, request=None
         payload={"sos_event_id": str(event.id), "office_id": str(office_id) if office_id else None, "status": event.status, "event_type": event.event_type},
     )
     db.add(notif)
+    from app.guard.security_worker import page
+    await page(db,event)
     await log_audit(db, ctx, action="guard.sos_created", resource_type="sos_event", resource_id=event.id, after={"office_id": str(office_id) if office_id else None, "status": event.status, "event_type": event.event_type}, request=request)
     await db.flush()
     return event, False
@@ -2123,6 +2169,8 @@ async def list_sos(db: AsyncSession, ctx: TenantContext, *, office_id: UUID | No
 
 async def transition_sos(db: AsyncSession, ctx: TenantContext, event_id: UUID, payload, request=None) -> SosEvent:
     event = await get_sos(db, ctx, event_id)
+    ctx.assert_read_only()
+    await db.refresh(event, with_for_update=True)
     action = payload.action
     if event.status in SOS_TERMINAL:
         raise ConflictError(f"SOS event already {event.status}")
@@ -2156,7 +2204,7 @@ async def transition_sos(db: AsyncSession, ctx: TenantContext, event_id: UUID, p
     old_status = event.status
     now = _now()
     event.status = new_status
-    if action == "acknowledge":
+    if action in {"acknowledge", "responding", "on_scene"}:
         event.acknowledged_at = event.acknowledged_at or now
         event.acknowledged_by = event.acknowledged_by or ctx.user.id
     if action in {"resolve", "false_alarm", "cancel"}:

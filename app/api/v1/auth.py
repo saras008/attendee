@@ -149,14 +149,7 @@ async def refresh(payload: DeviceRefresh, db: AsyncSession = Depends(get_db)):
     )):
         raise HTTPException(401, "Browser verification required")
     if stored.revoked_at:
-        await db.execute(
-            update(RefreshToken)
-            .where(
-                RefreshToken.family_id == stored.family_id,
-                RefreshToken.revoked_at.is_(None),
-            )
-            .values(revoked_at=now)
-        )
+        await _end_session_family(db, stored, now)
         await db.commit()
         raise HTTPException(status_code=401, detail="Invalid refresh token")
     if stored.expires_at <= now:
@@ -206,17 +199,37 @@ async def refresh(payload: DeviceRefresh, db: AsyncSession = Depends(get_db)):
     )
 
 
+async def _end_session_family(db: AsyncSession, stored: RefreshToken, now: datetime) -> None:
+    """The account row is locked before any mutation, as during rotation."""
+    await db.execute(
+        update(RefreshToken)
+        .where(
+            RefreshToken.user_id == stored.user_id,
+            RefreshToken.family_id == stored.family_id,
+            RefreshToken.audience == stored.audience,
+            RefreshToken.binding_id == stored.binding_id,
+            RefreshToken.browser_id == stored.browser_id,
+            RefreshToken.revoked_at.is_(None),
+        )
+        .values(revoked_at=now)
+    )
+    if stored.binding_id and stored.audience == "mobile":
+        from app.services.mobile_push import unregister
+
+        await unregister(db, stored.binding_id, stored.family_id)
+
+
 @router.post("/logout", status_code=204)
 async def logout(payload: RefreshRequest, db: AsyncSession = Depends(get_db)):
     result = await db.execute(
         select(RefreshToken).where(RefreshToken.token_hash == hash_token(payload.refresh_token))
     )
     stored = result.scalar_one_or_none()
-    if stored and not stored.revoked_at:
-        if stored.binding_id and stored.audience == "mobile":
-            from app.services.mobile_push import unregister
-            await unregister(db, stored.binding_id, stored.family_id)
-        stored.revoked_at = datetime.now(timezone.utc)
+    if stored:
+        # A concurrent rotation may already have replaced the token supplied by
+        # the client. Serialize with refresh and close the surviving successor.
+        await db.scalar(select(User.id).where(User.id == stored.user_id).with_for_update())
+        await _end_session_family(db, stored, datetime.now(timezone.utc))
         await db.commit()
     return None
 

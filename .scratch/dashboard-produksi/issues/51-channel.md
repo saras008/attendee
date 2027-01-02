@@ -1,6 +1,6 @@
 # 51 · Atur kanal eksternal
 
-Status: needs-triage
+Status: ready-for-agent
 
 Prioritas: P2 · Fase 5 · Lingkup modul terkait
 
@@ -22,10 +22,10 @@ Gunakan definisi pemenuhan ADR 0002 dan pembaruan terpisah ADR 0029. Batasi peru
 
 ## Verifikasi
 
-- [ ] Reproduksi kondisi awal menggunakan contoh sintetis. Jika sudah terpenuhi, lampirkan regresi tanpa mengulang implementasi.
-- [ ] Kanal nonaktif tidak mengirim apa pun dan penerima yang dicabut tidak mendapat rekap.
-- [ ] Uji satu sumber gagal dan pergantian filter saat permintaan belum selesai.
-- [ ] Penuhi [definisi selesai](../acceptance-criteria.md) dan perbarui [pelacak](../implementation-progress.md).
+- [x] Reproduksi kondisi awal menggunakan contoh sintetis. Jika sudah terpenuhi, lampirkan regresi tanpa mengulang implementasi.
+- [x] Kanal nonaktif tidak mengirim apa pun dan penerima yang dicabut tidak mendapat rekap.
+- [x] Uji satu sumber gagal dan pergantian filter saat permintaan belum selesai.
+- [x] Penuhi [definisi selesai](../acceptance-criteria.md) dan perbarui [pelacak](../implementation-progress.md).
 
 ## Risiko dan pemulihan
 
@@ -37,6 +37,8 @@ Jika hasil menyimpang dari syarat di atas, tahan aktivasi. Nonaktifkan tampilan 
 
 ## Bukti penyelesaian
 
-Belum dilampirkan. Isi versi, lingkungan, langkah dan hasil aktual, tautan bukti tersamarkan, risiko tersisa dan peninjau.
+[Bukti lokal, batas aktivasi dan pemulihan](../fase-5/notifikasi-50-51.md)
 
 ## Comments
+
+Uji lokal memakai akun sintetis. Tidak ada pengiriman eksternal ke penerima nyata. Pilot dan produksi ditahan.

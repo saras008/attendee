@@ -5,6 +5,17 @@ dir=/run/redis-tls
 marker=/data/.cluster-node
 fail() { echo "Redis cluster: $1" >&2; exit 1; }
 
+case "${CLUSTER_CAPACITY_PROFILE-standard}" in
+    standard) memory=384mb ;;
+    32cpu128gb) memory=6gb ;;
+    *) fail 'invalid capacity profile' ;;
+esac
+case "${DASHBOARD_CACHE_TTL_SECONDS-0}" in
+    0) dashboard_acl='' ;;
+    [1-5]) dashboard_acl='(~dashboard:daily:v1:* +get +set)' ;;
+    *) fail 'invalid dashboard cache TTL' ;;
+esac
+
 case "${CLUSTER_NODE:-}" in
     primary|secondary) ;;
     *) fail 'invalid CLUSTER_NODE' ;;
@@ -101,7 +112,7 @@ printf '%s' "${DB_TLS_CA_B64:?}" | base64 -d > "$dir/ca"
 printf '%s' "${DB_TLS_CERT_B64:?}" | base64 -d > "$dir/cert"
 printf '%s' "${DB_TLS_KEY_B64:?}" | base64 -d > "$dir/key"
 cat > "$dir/acl" <<ACL
-user default reset on >$REDIS_PASSWORD +ping +multi +exec +discard +client|setinfo (~attendance:maintenance:primary +get +set) (~feature_flags +hset +hgetall) (~ratelimit:* ~restore:* +incrby +expire)
+user default reset on >$REDIS_PASSWORD +ping +multi +exec +discard +client|setinfo (~attendance:maintenance:primary +get +set) (~feature_flags +hset +hgetall) (~ratelimit:* ~restore:* +incrby +expire) $dashboard_acl
 user sync reset on >$REDIS_REPL_PASSWORD +ping +psync +replconf +info
 ACL
 cat > "$dir/redis.conf" <<CONFIG
@@ -117,11 +128,19 @@ aclfile $dir/acl
 dir /data
 appendonly yes
 appendfsync everysec
-maxmemory 384mb
+maxmemory $memory
 maxmemory-policy noeviction
 replica-read-only yes
 replica-serve-stale-data no
 CONFIG
+if [ "$memory" = 6gb ]; then
+    cat >> "$dir/redis.conf" <<CONFIG
+maxclients 4096
+repl-backlog-size 128mb
+aof-rewrite-incremental-fsync yes
+auto-aof-rewrite-min-size 256mb
+CONFIG
+fi
 if [ "$CLUSTER_NODE" = secondary ]; then
     cat >> "$dir/redis.conf" <<CONFIG
 masteruser sync

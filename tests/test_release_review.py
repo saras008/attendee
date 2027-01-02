@@ -106,45 +106,135 @@ class ReleaseReviewTests(unittest.TestCase):
             self.check()
 
 
-class BranchFailureTests(unittest.TestCase):
-    def test_failed_branch_never_emits_receipt(self):
+class ReceiptCommandTests(unittest.TestCase):
+    def test_ci_command(self):
         import json
         import os
         import subprocess
         import sys
 
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory() as folder:
+            env = {
+                "PATH": os.environ["PATH"],
+                "HOME": folder,
+                "GIT_CONFIG_NOSYSTEM": "1",
+                "PYTHONPATH": str(Path(__file__).resolve().parents[1]),
+            }
 
             def git(*args):
-                subprocess.run(["git", *args], cwd=tmp, check=True, capture_output=True)
+                return subprocess.check_output(
+                    ["git", *args], cwd=folder, env=env, text=True
+                ).strip()
 
-            git("init", "-b", "test-release")
-            git("update-index", "--add", "--cacheinfo", "160000", "b" * 40, "mobile")
+            git("init", "--quiet")
+            git("update-index", "--add", "--cacheinfo", "160000," + "b" * 40 + ",mobile")
             git(
                 "-c",
-                "user.name=Local QA",
+                "user.name=Test",
                 "-c",
-                "user.email=qa@example.test",
+                "user.email=test@example.test",
                 "commit",
-                "-m",
-                "Synthetic candidate",
+                "-qm",
+                "fixture",
             )
-            jobs = {job: {"result": "success"} for job in JOBS}
-            env = {"PATH": os.environ["PATH"], "HOME": tmp, "PYTHONPATH": str(Path.cwd())}
-            for branch, status, passed in [
-                ("test-release", "failure", False),
-                ("test-release", "success", False),
-                ("main", "failure", False),
-                ("main", "success", True),
-            ]:
-                jobs["security"]["result"] = status
-                env.update(GITHUB_REF=f"refs/heads/{branch}", JOB_RESULTS=json.dumps(jobs))
-                result = subprocess.run(
+            api = git("rev-parse", "HEAD")
+            results = json.dumps({job: {"result": "success"} for job in sorted(JOBS)})
+            env.update(
+                GITHUB_SHA=api,
+                GITHUB_REF="refs/heads/main",
+                GITHUB_EVENT_NAME="push",
+                JOB_RESULTS=results,
+            )
+
+            def invoke(**updates):
+                return subprocess.run(
                     [sys.executable, "-m", "scripts.release_review", "--ci"],
-                    cwd=tmp,
-                    env=env,
-                    capture_output=True,
+                    cwd=folder,
+                    env=env | updates,
                     check=False,
+                    text=True,
+                    capture_output=True,
                 )
-                self.assertEqual(result.returncode == 0, passed)
-                self.assertEqual(bool(result.stdout), passed)
+
+            for event in ("push", "workflow_dispatch"):
+                result = invoke(GITHUB_EVENT_NAME=event)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(
+                    json.loads(result.stdout),
+                    receipt(json.loads(results), api, "b" * 40, env["GITHUB_REF"]),
+                )
+            for invalid in (
+                {"GITHUB_REF": "refs/heads/test-release"},
+                {"JOB_RESULTS": results.replace("success", "failure", 1)},
+                {"GITHUB_EVENT_NAME": "pull_request"},
+                {"GITHUB_SHA": "c" * 40},
+                {"JOB_RESULTS": results.replace('"result":', '"result":"failure","result":', 1)},
+                {"JOB_RESULTS": results.replace("success", "skipped", 1)},
+            ):
+                result = invoke(**invalid)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertFalse(result.stdout)
+
+            # A same-named file also has a Git object ID but cannot identify the app.
+            git("update-index", "--force-remove", "mobile")
+            Path(folder, "mobile").write_text("fixture")
+            git("add", "mobile")
+            git(
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.test",
+                "commit",
+                "-qm",
+                "file",
+            )
+            result = invoke(GITHUB_SHA=git("rev-parse", "HEAD"))
+            self.assertNotEqual(result.returncode, 0)
+            self.assertFalse(result.stdout)
+            self.assertIn("Release review stopped", result.stderr)
+
+    def test_independent_approval_bindings(self):
+        import subprocess
+
+        workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/ci.yml").read_text()
+        # Execute only these fixed checks. A workflow change must be reviewed first.
+        guards = [
+            '[[ "$REQUESTED" =~ ^[0-9a-f]{64}$ ]] || exit 1',
+            '[[ "$REVIEWED" == "$GITHUB_SHA:$REQUESTED" ]] || exit 1',
+        ]
+        sha, digest = "a" * 40, "b" * 64
+        for job, dependency, environment, binding in (
+            ("review", "receipt", "mobile-release-review", "MOBILE_REVIEW_BINDING"),
+            (
+                "production-approval",
+                "review",
+                "production-release-review",
+                "PRODUCTION_REVIEW_BINDING",
+            ),
+        ):
+            block = workflow.split(f"\n  {job}:\n", 1)[1].split("\n\n", 1)[0]
+            self.assertIn(f"needs: {dependency}", block)
+            self.assertIn(f"environment: {environment}", block)
+            self.assertIn("permissions: {}", block)
+            self.assertIn(
+                "github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && success()",
+                block,
+            )
+            self.assertIn("REQUESTED: ${{ inputs.evidence_sha256 }}", block)
+            self.assertIn("REVIEWED: ${{ vars." + binding + " }}", block)
+            self.assertEqual(
+                [line.strip() for line in block.split("run: |\n")[1].splitlines()][:2], guards
+            )
+            for requested, reviewed, valid in (
+                (digest, sha + ":" + digest, True),
+                (digest, "", False),
+                (digest, "c" * 40 + ":" + digest, False),
+                (digest, sha + ":" + "c" * 64, False),
+                ("*", sha + ":*", False),
+            ):
+                result = subprocess.run(
+                    ["bash", "-e", "-c", "\n".join(guards)],
+                    check=False,
+                    env={"GITHUB_SHA": sha, "REQUESTED": requested, "REVIEWED": reviewed},
+                )
+                self.assertEqual(result.returncode == 0, valid)

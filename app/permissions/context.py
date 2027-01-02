@@ -62,6 +62,7 @@ class TenantContext:
     # A foreign grant must never implicitly expand roles or offices in the home tenant.
     other_grants: tuple[RoleGrantInfo, ...] = ()
     report_organization_id: UUID | None = None
+    pic_contract_id: UUID | None = None
 
     @property
     def all_grants(self):

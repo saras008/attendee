@@ -209,6 +209,9 @@ class SecurityScheduleOptionResponse(BaseModel):
 
 
 class VisitorLogCreate(BaseModel):
+    vehicle: str | None = Field(None, min_length=1, max_length=24)
+    badge: str | None = Field(None, min_length=1, max_length=24)
+    admission: Literal["host", "supervisor"] | None = None
     model_config = ConfigDict(str_strip_whitespace=True)
 
     office_id: UUID
@@ -223,6 +226,9 @@ class VisitorLogCreate(BaseModel):
 
 
 class VisitorLogResponse(ORMModel):
+    vehicle: str | None = None
+    badge: str | None = None
+    admission: str | None = None
     id: UUID
     organization_id: UUID
     office_id: UUID
@@ -246,7 +252,7 @@ class VisitorSiteResponse(BaseModel):
 class PatrolRouteSkipCreate(BaseModel):
     route_assignment_id: UUID
     checkpoint_id: UUID
-    reason: Literal["not_scanned", "access_blocked", "safety", "other"] = "not_scanned"
+    reason: Literal["not_scanned", "access_blocked", "safety", "other", "technical"] = "not_scanned"
     note: str | None = Field(default=None, max_length=1000)
 
 

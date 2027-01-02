@@ -5,6 +5,8 @@ from sqlalchemy import pool
 from sqlalchemy.ext.asyncio import async_engine_from_config
 from app.core.config import get_settings
 from app.models.entities import Base
+from app.models import contract_terms, period_closing, pic, contract_renewal  # noqa: F401
+from app.models import operations_notify, shift_digest, site_performance, security_journal, service_complaints, cleaning_supply  # noqa: F401
 
 config = context.config
 if config.config_file_name:

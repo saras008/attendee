@@ -89,9 +89,25 @@ def certificates(directory, name, address):
     )
 
 
+def evidence_json(path):
+    """Do not allow an earlier failed check to be shadowed by a later key."""
+
+    def unique(pairs):
+        obj = dict(pairs)
+        require(len(obj) == len(pairs), "duplicate JSON field")
+        return obj
+
+    try:
+        data = json.loads(path.read_bytes(), object_pairs_hook=unique)
+    except RecursionError:
+        raise ValueError("nested evidence") from None
+    require(isinstance(data, dict), "invalid evidence")
+    return data
+
+
 def validate_backup(path, now):
     file_check(path)
-    state = json.loads(path.read_bytes())
+    state = evidence_json(path)
     require(isinstance(state, dict) and state.get("status") == "ok", "backup status")
     require(
         state.get("verified") == ["base", "config", "database", "objects", "wal"], "backup coverage"
@@ -179,6 +195,8 @@ def validate(mode: str, env: dict[str, str], root: Path):
     )
     if mode == "release":
         validate_backup(root / "backups/health/health.json", datetime.now(UTC))
+    # Compare the rendered graph to this validated snapshot, never a second read.
+    return normal, restore
 
 
 if __name__ == "__main__":

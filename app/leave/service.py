@@ -262,6 +262,36 @@ def _cancellable(leave: LeaveRequest, today: date) -> bool:
     return leave.status == "pending" or (leave.status == "approved" and leave.start_date > today)
 
 
+def can_receive(ctx, leave):
+    return (
+        leave.leave_type == "sick"
+        and leave.status in ACTIVE_STATUSES
+        and not leave.sick_received_at
+        and ctx.employee_id != leave.employee_id
+        and not ctx.is_auditor
+        and not ctx.is_client_viewer
+        and (ctx.is_super_admin or any(
+            grant.name == "hr_admin" and grant.organization_id == leave.organization_id
+            and not grant.office_id for grant in ctx.grants
+        ))
+    )
+
+
+async def receive_sick_proof(db, ctx, request_id, request):
+    ctx.assert_read_only()
+    leave = await _load_for_read(db, ctx, request_id, lock=True)
+    if not can_receive(ctx, leave):
+        raise ForbiddenError("Penerimaan bukti tidak tersedia")
+    leave.sick_received_at = utcnow()
+    await log_audit(
+        db, ctx, action="leave_request.proof_received", resource_type="leave_request",
+        resource_id=leave.id, organization_id=leave.organization_id, request=request,
+        after={"received": True},
+    )
+    await db.flush()
+    return leave
+
+
 async def request_responses(db: AsyncSession, ctx: TenantContext, leaves: list[LeaveRequest]) -> list[LeaveRequestResponse]:
     employee_ids = {leave.employee_id for leave in leaves}
     if not employee_ids:
@@ -280,6 +310,7 @@ async def request_responses(db: AsyncSession, ctx: TenantContext, leaves: list[L
         LeaveRequestResponse.model_validate(leave).model_copy(update={
             "employee_name": employee.full_name if employee else None,
             "review_stage": _review_stage(leave),
+            "can_receive_sick_proof": can_receive(ctx, leave),
             "can_decide": _can_decide(ctx, leave, employee.manager_id if employee else None),
             "can_cancel": today is not None and leave.employee_id == ctx.employee_id and _cancellable(leave, today),
             "is_own_request": leave.employee_id == ctx.employee_id,

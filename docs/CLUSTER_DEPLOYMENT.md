@@ -1,8 +1,8 @@
 # Dashboard dua server di belakang load balancer
 
-Untuk Tencent CLB dengan sertifikat manual pada masing-masing Caddy, ikuti [konfigurasi Caddy cluster](CLUSTER_CADDY.md). Panduan tersebut menggantikan pengaturan HAProxy, port web dan probe di bawah.
+Untuk Tencent CLB dengan sertifikat manual pada masing-masing Nginx, ikuti [konfigurasi Nginx cluster](CLUSTER_NGINX.md). Panduan tersebut menggantikan pengaturan HAProxy, port web dan probe di bawah.
 
-Untuk instalasi **baru** di dua mesin Linux dengan Docker Engine dan Compose v2 modern atau v5. Gunakan satu proses API per mesin. Pilih peran melalui templat .env di akar checkout. Tanpa templat cluster, Compose bawaan menjalankan lingkungan pengembangan.
+Untuk instalasi **baru** di dua mesin Linux dengan Docker Engine dan Compose v2 modern atau v5. Gunakan satu container API per mesin. Compose menjalankan dua proses Uvicorn per container secara bawaan. Pilih peran melalui templat .env di akar checkout. Tanpa templat cluster, Compose bawaan menjalankan lingkungan pengembangan.
 
 | Layanan | Primary | Secondary |
 |---|---|---|
@@ -46,6 +46,29 @@ Isi semua nilai kosong. Pertahankan COMPOSE_FILE, COMPOSE_PROJECT_NAME dan CLUST
 - Gunakan `openssl rand -hex 32` secara terpisah untuk setiap PASSWORD, SECRET_KEY dan DEVICE_WEB_BFF_KEY. Untuk STORAGE_SECRET_KEY serta DATABASE_BACKUP_KEY gunakan masing-masing `openssl rand -base64 32`. Simpan kunci pemulihan secara terpisah. Jangan menyalin kredensial khusus primary ke secondary. Perubahan .env saja tidak merotasi kata sandi administrator DB yang sudah ada.
 - Fitur biometrik, bukti foto dan persetujuan penghapusan arsip 14 hari tidak aktif secara bawaan. Jangan aktifkan tanpa pengesahan kebijakan. Profil penyimpanan aktif di DB didahulukan atas konfigurasi S3 dari .env.
 
+## Anggaran koneksi dan proses
+
+Untuk dua host 32 vCPU, RAM 128 GB dan NVMe 1 TB per host, ikuti [profil kapasitas dan urutan upgrade](CLUSTER_32CPU.md).
+
+Kedua templat cluster standar memakai nilai berikut. Pilih nilai yang sama pada kedua host. Pengaturan berlaku pada container API setelah dibuat ulang.
+
+```dotenv
+API_WORKERS=2
+DB_POOL_SIZE=8
+DB_MAX_OVERFLOW=0
+DB_POOL_TIMEOUT_SECONDS=30
+DB_POOL_PING_IDLE_MS=0
+DB_RECEIPT_POOL_SIZE=2
+```
+
+Pertahankan `DB_POOL_PING_IDLE_MS=0` untuk memeriksa koneksi sebelum digunakan. Nilai 1–1000 ms untuk [uji terkontrol](PERFORMANCE_TESTING.md) mengurangi ping jaringan pada pool HTTP asyncpg. Jika socket terputus tanpa terdeteksi selama interval ini, operasi pertama bisa gagal. Aplikasi tidak mengulang transaksi secara otomatis. Kembalikan nilai ke 0 dan buat ulang kontainer API jika galat meningkat.
+
+Setiap proses memiliki pool permintaan dan pool konfirmasi terpisah. Anggaran per host adalah `API_WORKERS × (DB_POOL_SIZE + DB_MAX_OVERFLOW + DB_RECEIPT_POOL_SIZE)`. Preflight standar menerima 1–4 proses dengan batas total 32 koneksi API per host. Nilai bawaan mengizinkan 20 per host, 40 gabungan menuju primary. Pekerja dan monitor memiliki anggaran tambahan hingga sembilan. Verifikasi max_connections aktual dan sisakan kapasitas untuk admin, migrasi, replikasi, backup, serta pergantian proses. Batas preflight mengasumsikan PostgreSQL menyediakan 100 koneksi. Jangan menaikkan pool berdasarkan jumlah pengguna saja.
+
+Semua proses API primary berbagi volume ops_state lokal. Satu proses memegang flock pada api-periodic.lock untuk menjalankan tugas berkala dan menerbitkan heartbeat. Proses lain mencoba mengambil alih setiap detik jika kunci dilepas. Jangan menghapus berkas kunci saat API aktif. Secondary tidak menjalankan tugas berkala ini. Kunci tidak mengisolasi dua mesin primary. Prosedur fencing tetap berlaku. Gunakan satu proses API pada deployment lama tanpa CLUSTER_NODE.
+
+Setiap proses API memiliki hingga 20 koneksi Redis umum dan dua koneksi pemeliharaan yang dibuka sesuai kebutuhan. Ukur semua proses karena metrik aplikasi di memori bersifat per proses. Uji probe LB di bawah beban melalui [prosedur performa](PERFORMANCE_TESTING.md) sebelum membuka trafik. Probe DB ikut memakai pool permintaan dan dapat gagal saat jenuh.
+
 ## Jalankan dan verifikasi
 
 Jalankan perintah yang sama pada primary lalu secondary. Tunggu primary menyelesaikan grants. Web primary dapat berstatus tidak sehat sampai standby menyusul.
@@ -62,3 +85,11 @@ Preflight terisolasi membaca checkout secara read-only sebelum inisialisasi DB. 
 4. Buka trafik hanya setelah semua pemeriksaan rilis dan persetujuan terpenuhi. Sebelum pembaruan, keluarkan kedua node dari LB, tunggu trafik selesai, buat cadangan terverifikasi dan periksa kompatibilitas migrasi. Hindari mencampur revisi. Jangan menjalankan down -v.
 
 Saat primary gagal, isolasi sepenuhnya sebelum mempertimbangkan promosi. Verifikasi posisi WAL dan potensi kehilangan perubahan Redis bersama DBA. Mengganti templat .env dapat memilih volume kosong. Jangan menyalakan dua primary. Pulihkan satu primary, bangun ulang standby dan ulangi verifikasi sebelum mengalihkan trafik.
+
+### Cache agregat dashboard
+
+`DASHBOARD_CACHE_TTL_SECONDS=0` menonaktifkan cache secara bawaan di kedua host. Nilai 1–5 hanya untuk lingkup agregat harian yang diizinkan dan dapat menunda tampilan koreksi selama interval tersebut. Samakan nilai di kedua host. Sebelum mengaktifkan, periksa kebijakan kesegaran data, kapasitas Redis, isolasi organisasi dan penanganan gangguan Redis di staging. Untuk menonaktifkan, kembalikan ke nol dan buat ulang API di kedua host. Lihat [prosedur benchmark](PERFORMANCE_TESTING.md).
+
+### Pengalihan koneksi HAProxy
+
+Contoh backend dashboard memakai satu percobaan koneksi tambahan melalui `retry-on conn-failure` dan `option redispatch` ketika koneksi ke web gagal sebelum pengiriman. Respons 5xx dan kegagalan sesudah pengiriman tidak diputar ulang. Backend local_operations tetap khusus primary dan memakai nol retry. Verifikasi konfigurasi aktual melalui [prosedur pengujian](PERFORMANCE_TESTING.md) sebelum mengubah load balancer. Perubahan ini tidak mengalihkan peran penulis PostgreSQL.

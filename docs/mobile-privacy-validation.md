@@ -101,3 +101,14 @@ Pemilik privasi, HR, keamanan, operasi dan penanggung jawab risiko mencatat
 referensi keputusan serta laporan independen. Pertahankan fitur nonaktif
 selama ada bukti yang belum lengkap atau ada perubahan model, ambang, metode
 keaktifan maupun populasi yang memerlukan validasi ulang.
+
+## Pemeriksaan agregat beberapa kelompok
+
+Gunakan `python -m app.biometrics.evaluation --plan "$PLAN" < "$COUNTS"` untuk membandingkan setiap kelompok dengan rencana yang telah dikunci oleh pemilik risiko di luar repositori. Pisahkan kedua berkas. Gunakan hanya hitungan agregat. Pemetaan kode kelompok, bukti izin dan konfigurasi lengkap tetap di tempat dengan akses terbatas.
+
+| Berkas | Kolom wajib |
+|---|---|
+| Rencana | `configuration` berupa SHA-256 heksadesimal huruf kecil dari konfigurasi evaluasi yang dibekukan. `groups` berupa daftar kode unik G diikuti tiga digit. `minimum_trials` dan `limits` masing-masing berupa objek dengan lima kunci metrik di atas, bernilai jumlah minimum positif dan batas proporsi yang disahkan. |
+| Hitungan | `configuration` harus cocok dengan rencana. `groups` berupa objek dengan tepat semua kode yang direncanakan. Tiap nilai memuat `counts` seperti contoh sebelumnya, `unresolved_captures` dan `unresolved_reviews` berupa jumlah kasus yang belum diputuskan menurut protokol. |
+
+Hasil `hold` (kode keluar 1) diberikan jika ada kasus terbuka, sampel kurang, atau batas atas Wilson melebihi batas risiko pada satu kelompok saja. Keluaran `review_only` (0) meminta peninjauan independen. Kode keluar 2 menunjukkan rencana atau masukan yang tidak dapat diperiksa. Alat tidak dapat memverifikasi asal hash, membuktikan semua data tercatat atau mengesahkan ambang, izin dan rilis. Periksa kelengkapan terhadap catatan pelaksanaan secara terpisah. Lihat [uji sintetis](../tests/test_face_plan.py) untuk contoh struktur tanpa data peserta.

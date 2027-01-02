@@ -1,6 +1,6 @@
 # 48 · Hitung kebutuhan berjalan per slot
 
-Status: needs-triage
+Status: ready-for-agent
 
 Prioritas: P0 · Fase 5 · Lingkup modul terkait
 
@@ -22,10 +22,10 @@ Gunakan definisi pemenuhan ADR 0002 dan pembaruan terpisah ADR 0029. Batasi peru
 
 ## Verifikasi
 
-- [ ] Reproduksi kondisi awal menggunakan contoh sintetis. Jika sudah terpenuhi, lampirkan regresi tanpa mengulang implementasi.
-- [ ] Dua izin dari sepuluh dengan delapan hadir memberi 80%, pengganti sah mengembalikan 100%.
-- [ ] Uji satu sumber gagal dan pergantian filter saat permintaan belum selesai.
-- [ ] Penuhi [definisi selesai](../acceptance-criteria.md) dan perbarui [pelacak](../implementation-progress.md).
+- [x] Reproduksi kondisi awal menggunakan contoh sintetis. Jika sudah terpenuhi, lampirkan regresi tanpa mengulang implementasi.
+- [x] Dua izin dari sepuluh dengan delapan hadir memberi 80%, pengganti sah mengembalikan 100%.
+- [x] Uji satu sumber gagal dan pergantian filter saat permintaan belum selesai.
+- [x] Penuhi [definisi selesai](../acceptance-criteria.md) dan perbarui [pelacak](../implementation-progress.md).
 
 ## Risiko dan pemulihan
 
@@ -37,6 +37,6 @@ Jika hasil menyimpang dari syarat di atas, tahan aktivasi. Nonaktifkan tampilan 
 
 ## Bukti penyelesaian
 
-Belum dilampirkan. Isi versi, lingkungan, langkah dan hasil aktual, tautan bukti tersamarkan, risiko tersisa dan peninjau.
+[Bukti lokal dan pemulihan](../fase-5/ringkasan-47-48.md)
 
 ## Comments

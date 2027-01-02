@@ -5,12 +5,14 @@ import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 
 type Policy = {
-  normal_minutes:number; max_minutes:number; break_mode:string; break_minutes:number;
+  consecutive_days?:number|null; normal_minutes:number; max_minutes:number; break_mode:string; break_minutes:number;
   settlement_days:number; rate?:number; overtime_rate?:number;
   supervisor?: string; positions: number; classes: string[]; effective: string; activity: boolean;
   replacement: boolean; bko_approval?:boolean; cutoff: number;
 };
 type Site = {
+  metrics?: { vacant:number; scheduled:number; present:number; on_leave:number;
+    replacement_needed:number; ending_in_30_days:number; awaiting_pic:number } | null;
   supervisors: Record<string,string>; id: string; name: string; filled: number; terms: Policy | null;
   latest: Policy | null; version: number; start: string; end: string | null;
 };
@@ -23,7 +25,7 @@ export default function Outsourcing({root, reload}: {root: string; reload: () =>
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
   const {data, error, refetch} = useQuery({
-    queryKey: ["driver-outsourcing", root], queryFn: () => api.get<Preview>(path), gcTime: 0,
+    queryKey: ["driver-outsourcing", root], queryFn: ({signal}) => api.get<Preview>(path, {signal}), gcTime: 0, refetchInterval: 60000,
   });
   async function update(site?: Site, event?: FormEvent<HTMLFormElement>) {
     event?.preventDefault();
@@ -35,6 +37,7 @@ export default function Outsourcing({root, reload}: {root: string; reload: () =>
       if (site && form) {
         if (!window.confirm("Terapkan kebijakan untuk " + site.name + " mulai " + form.get("effective") + "? " + site.filled + " driver ditempatkan saat ini.")) return;
         await api.put(path + "/contracts/" + site.id, {
+          consecutive_days:form.get("consecutive_days") ? Number(form.get("consecutive_days")) : null,
           normal_minutes:Number(form.get("normal_minutes")), max_minutes:Number(form.get("max_minutes")),
           break_mode:form.get("break_mode"),break_minutes:Number(form.get("break_minutes")),
           settlement_days:Number(form.get("settlement_days")),
@@ -68,10 +71,19 @@ export default function Outsourcing({root, reload}: {root: string; reload: () =>
       return <details key={site.id + site.version} className="rounded-xl border bg-card p-4">
         <summary className="cursor-pointer font-medium">{site.name}
           <span className="block pt-1 text-sm font-normal text-muted-foreground">
-            {site.filled} ditempatkan · {site.terms ?
-              site.terms.positions + " dibutuhkan · " + Math.max(0, site.terms.positions-site.filled) + " posisi kosong" :
+            {site.start > data.today ? "Kontrak mendatang" : site.filled + " ditempatkan"} · {site.terms ?
+              site.terms.positions + " dibutuhkan" + (site.start > data.today ? "" :
+                " · " + (site.metrics?.vacant ?? Math.max(0, site.terms.positions-site.filled)) + " posisi kosong") :
               "Kebijakan belum berlaku"}
           </span>
+          {data.enabled && <span className="block pt-1 text-sm font-normal">
+            {site.metrics ? [
+              data.today, site.metrics.scheduled + " terjadwal", site.metrics.present + " hadir",
+              site.metrics.on_leave + " izin", site.metrics.replacement_needed + " perlu pengganti",
+              site.metrics.ending_in_30_days + " posisi berakhir dalam 30 hari",
+              site.metrics.awaiting_pic + " lembur menunggu PIC",
+            ].join(" · ") : "Indikator harian belum tersedia"}
+          </span>}
         </summary>
         <form onSubmit={e => update(site, e)} className="mt-4 grid gap-4 sm:grid-cols-2">
           <label className="sm:col-span-2">Supervisor kontrak
@@ -88,6 +100,7 @@ export default function Outsourcing({root, reload}: {root: string; reload: () =>
           <label><input name="bko_approval" type="checkbox" defaultChecked={rule?.bko_approval}/> BKO perlu persetujuan PIC Utama</label>
           <label><input name="replacement" type="checkbox" defaultChecked={rule?.replacement}/> Wajib pengganti</label>
           <label>Kerja normal (menit)<Input name="normal_minutes" type="number" min={1} max={1440} required defaultValue={rule?.normal_minutes ?? 480}/></label>
+          <label>Peringatan hari kerja beruntun (opsional)<Input name="consecutive_days" type="number" min={2} max={31} placeholder="Nonaktif" defaultValue={rule?.consecutive_days ?? ""}/></label>
           <label>Peringatan durasi kerja (menit)<Input name="max_minutes" type="number" min={1} max={1440} required defaultValue={rule?.max_minutes ?? 720}/></label>
           <label>Istirahat<select className="block w-full rounded border p-2" name="break_mode" defaultValue={rule?.break_mode ?? "manual"}><option value="manual">Manual</option><option value="automatic">Otomatis</option></select></label>
           <label>Jeda otomatis jika tidak diatur shift (menit)<Input type="number" name="break_minutes" min={0} max={1440} defaultValue={rule?.break_minutes ?? 0}/></label>

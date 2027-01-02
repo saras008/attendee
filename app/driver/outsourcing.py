@@ -11,6 +11,7 @@ from pydantic import BaseModel, Field, StringConstraints
 from sqlalchemy import or_, select
 
 from app.biometrics.services._common import utcnow
+from app.core.config import get_settings
 from app.core.database import get_db
 from app.core.exceptions import ConflictError, ForbiddenError, ValidationError
 from app.driver.capacity import conflict_day
@@ -60,6 +61,7 @@ class Terms(BaseModel, extra="forbid", str_strip_whitespace=True):
     break_mode: Literal["manual", "automatic"] = "manual"
     break_minutes: int = Field(default=0, ge=0, le=1440)
     max_minutes: int = Field(default=720, ge=1, le=1440)
+    consecutive_days: int | None = Field(default=None, ge=2, le=31, strict=True)
     settlement_days: int = Field(default=30, ge=0, le=365)
     rate: int | None = Field(default=None, ge=0, le=1000000000)
     overtime_rate: int | None = Field(default=None, ge=0, le=1000000000)
@@ -136,6 +138,14 @@ async def supervisors(db, org, office):
     return {str(k): v for k, v in rows}
 
 
+def rollout_allowed(organization_id: UUID) -> bool:
+    settings = get_settings()
+    pilots = settings.driver_outsourcing_pilot_ids
+    if not pilots and settings.app_env.strip().lower() in {"development", "test"}:
+        return True
+    return organization_id in pilots
+
+
 async def readiness(db, org):
     today = utcnow().astimezone(ZoneInfo(org.timezone)).date()
     rows = await db.execute(
@@ -153,6 +163,13 @@ async def readiness(db, org):
         )
     )
     placed = {}
+    placement_ends = {}
+    active_contracts = []
+    licenses = {
+        row.employee_id: row for row in await db.scalars(select(DriverLicense).where(
+            DriverLicense.organization_id == org.id, DriverLicense.employee_id.in_(people),
+        ))
+    }
     reserve = False
     for p in await db.scalars(
         select(DriverPlacement).where(
@@ -162,15 +179,26 @@ async def readiness(db, org):
     ):
         reserve |= p.reserve
         if p.employee_id in people and p.start_date <= today and p.applied_at:
-            placed[p.employee_id] = p.contract_ids
+            placed[p.employee_id] = (p.client_id, p.contract_ids)
+            placement_ends[p.employee_id] = p.end_date
     sites = []
     blocked = []
+    if not org.driver_outsourcing and not rollout_allowed(org.id):
+        blocked.append("Organisasi belum terdaftar untuk aktivasi setelah verifikasi P0.")
     covered = set()
     for c, company, office in rows:
         current = effective(c, max(today, c.start_date))
         if current and (day := await conflict_day(db, c, max(today, c.start_date))):
             blocked.append(f"{company} · {office} melebihi kapasitas pada {day}.")
-        assigned = {k for k, ids in placed.items() if str(c.id) in ids}
+        assigned = {
+            k for k, (company_id, ids) in placed.items()
+            if c.start_date <= today and company_id == c.client_company_id and str(c.id) in ids
+        }
+        if c.start_date <= today and current:
+            active_contracts.append((c, current, assigned))
+            invalid = sum(not eligible(licenses.get(person), current, today) for person in assigned)
+            if invalid:
+                blocked.append(f"{company} · {office} memiliki {invalid} SIM tidak sesuai atau kedaluwarsa.")
         if c.start_date <= today:
             covered.update(assigned)
         sites.append(
@@ -186,7 +214,13 @@ async def readiness(db, org):
                 end=c.end_date,
             )
         )
-    if not sites or any(not s["terms"] for s in sites):
+    if org.driver_outsourcing:
+        from app.driver.position_metrics import position_metrics
+
+        daily = await position_metrics(db, org.id, today, active_contracts, placement_ends)
+        for site in sites:
+            site["metrics"] = daily.get(site["id"])
+    if not active_contracts or any(not s["terms"] for s in sites):
         blocked.append("Lengkapi kebijakan setiap kontrak aktif.")
     if any(s["terms"] and s["terms"].get("supervisor") not in s["supervisors"] for s in sites):
         blocked.append("Tetapkan supervisor aktif untuk setiap kontrak.")
@@ -221,7 +255,7 @@ async def preview(organization_id: UUID, ctx=context, db=database):
     require_driver_admin(ctx, organization_id)
     return dict(
         await readiness(db, await require_enabled(db, organization_id)),
-        can_activate=ctx.is_super_admin,
+        can_activate=ctx.is_super_admin and rollout_allowed(organization_id),
     )
 
 
@@ -252,6 +286,8 @@ async def configure(
     if payload.break_mode == "automatic" and not payload.break_minutes:
         raise ValidationError("Durasi istirahat otomatis wajib diisi.")
     entry = payload.model_dump(mode="json") | dict(version=len(history) + 1, actor=str(ctx.user.id))
+    if history and "consecutive_days" not in payload.model_fields_set:
+        entry["consecutive_days"] = history[-1].get("consecutive_days")
     if history and "bko_rest_minutes" not in payload.model_fields_set:
         entry["bko_rest_minutes"] = history[-1].get("bko_rest_minutes", DEFAULT_BKO_REST_MINUTES)
     if org.driver_outsourcing:

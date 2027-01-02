@@ -10,7 +10,7 @@ from redis.asyncio import Redis
 from redis.exceptions import RedisError
 
 from app.core import maintenance
-from app.core.rate_limit import get_rate_limit_pool
+from app.core.rate_limit import get_maintenance_pool
 
 LOGGER = logging.getLogger("smart_attendance.cluster")
 KEY = "attendance:maintenance:primary"
@@ -51,7 +51,7 @@ async def publish(settings):
     while True:
         payload = json.dumps([time.time(), maintenance.status(settings)]).encode()
         try:
-            async with Redis(connection_pool=get_rate_limit_pool()) as cache:
+            async with Redis(connection_pool=get_maintenance_pool()) as cache:
                 await cache.set(KEY, signature(settings, payload) + payload, ex=10)
             failed = False
         except (RedisError, OSError):
@@ -61,13 +61,35 @@ async def publish(settings):
         await asyncio.sleep(2)
 
 
+_pending: dict[asyncio.AbstractEventLoop, asyncio.Task] = {}
+
+
+async def _read():
+    try:
+        async with Redis(connection_pool=get_maintenance_pool()) as cache:
+            return await cache.get(KEY)
+    except (RedisError, OSError):
+        return None
+    finally:
+        _pending.pop(asyncio.get_running_loop(), None)
+
+
+async def _heartbeat():
+    # Share only an unfinished GET. Every caller checks the MAC and age.
+    loop = asyncio.get_running_loop()
+    task = _pending.get(loop)
+    if task is None:
+        task = loop.create_task(_read())
+        _pending[loop] = task
+    return await asyncio.shield(task)
+
+
 async def current(settings):
     local = maintenance.status(settings)
     if settings.cluster_node != "secondary" or local.get("mode") == "restore":
         return local
     try:
-        async with Redis(connection_pool=get_rate_limit_pool()) as cache:
-            data = await cache.get(KEY)
+        data = await _heartbeat()
         if data and hmac.compare_digest(data[:32], signature(settings, data[32:])):
             issued, window = json.loads(data[32:])
             if -2 <= time.time() - issued < 10:

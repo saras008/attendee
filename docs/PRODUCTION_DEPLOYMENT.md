@@ -18,7 +18,7 @@ For application security gates, legal/privacy prerequisites, and biometric appro
 Internet (80/443)
    │
    ▼
-caddy (edge network, TLS + security headers)
+nginx (edge network, TLS + security headers)
    │ reverse_proxy
    ▼
 web:3000 (Next.js BFF, HttpOnly cookies, CSRF/Origin check)
@@ -37,7 +37,7 @@ Files involved:
 |---|---|
 | `docker-compose.yml` | Base stack; loopback ports for local development. |
 | `docker-compose.prod.yml` | Production override: TLS edge, no host DB/Redis/API/web ports, `APP_ENV=production`, Secure cookies, read-only app containers, resource limits. |
-| `docker/caddy/Caddyfile` | Public TLS site, security headers, reverse proxy to `web:3000`. |
+| `docker/nginx/production.template` | Public TLS site, security headers, reverse proxy to `web:3000`. |
 | `docker-compose.primary-tls.yml` | Adds the private peer listener and TLS files for the primary. |
 | `docker-compose.replica.yml` | Standalone physical standby on the second host. |
 | `/etc/smart-attendance/production.env` | Server-local deployment settings, mode 0600. |
@@ -120,7 +120,7 @@ test ! -e .env && test ! -e frontend/.env
 git submodule update --init --recursive
 ```
 
-Verify `docker-compose.yml`, `docker-compose.prod.yml`, `docker/caddy/Caddyfile`, and `docs/PRODUCTION_HARDENING.md` exist in the checkout.
+Verify `docker-compose.yml`, `docker-compose.prod.yml`, `docker/nginx/production.template`, and `docs/PRODUCTION_HARDENING.md` exist in the checkout.
 
 ---
 
@@ -140,7 +140,7 @@ ACME_EMAIL to the operations mailbox. PRODUCTION_DB_VOLUME must identify a
 dedicated production volume. The local recovery volume is forbidden. The managed
 project name is `smart-attendance-prod`. Existing deployments with a different project,
 volume mapping or privileged application login require a reviewed migration using
-a separate copy first. Reconcile evidence, Redis, Caddy and PostgreSQL volumes.
+a separate copy first. Reconcile evidence, Redis, Nginx and PostgreSQL volumes.
 Never initialize a new cluster as a shortcut to upgrading an existing one.
 
 Set distinct private primary and replica IPv4 addresses and a non-overlapping
@@ -186,7 +186,7 @@ access and keep off-host credentials and approval signing keys outside the stack
 
    ```bash
    dig +short attendance.example.com
-   curl -I http://attendance.example.com   # expected to fail to connect before Caddy starts
+   curl -I http://attendance.example.com   # expected to fail to connect before Nginx starts
    ```
 
 3. Ensure nothing else on the host binds ports 80 or 443.
@@ -196,12 +196,45 @@ access and keep off-host credentials and approval signing keys outside the stack
 ## Step 5 — Preflight validation
 
 Run from the repository root. This only validates inputs, certificate files
-and the effective Compose graph. It never starts services.
+and the effective Compose graph. It never starts services. Set the expected
+origin independently from the approved release record, including the HTTPS
+scheme and without a trailing slash. Keep it unchanged across all three commands.
+For a separate deployment, substitute its own reviewed hostname.
+Both initialize and release require --expected-origin. Omitting the option
+in check mode only validates internal consistency. The selected revision
+must reference mobile as a Git submodule commit matching the CI receipt.
+
+Run `bash scripts/mobile-regression.sh deployment` with the project virtual
+environment, Docker Compose plugin and OpenSSL for a local rehearsal using
+synthetic inputs. Confirm that neither Compose test was skipped.
 
 ```bash
 ENVFILE=/etc/smart-attendance/production.env
-python3 scripts/production_compose.py check --env-file "$ENVFILE"
+EXPECTED_ORIGIN=https://attendance.griyaresikmandiri.com
+python3 scripts/production_compose.py check --env-file "$ENVFILE" --expected-origin "$EXPECTED_ORIGIN"
 ```
+
+The check compares the passkey origin with Nginx, CORS and the web build and
+runtime. It checks the private BFF route, secure cookies, bootstrap identity
+and restore-only profile, standby CA mount and backup settings. A successful
+check says nothing about public reachability, live replication or restored
+evidence. Verify those separately before routing traffic.
+
+### Optional local passkey and restore rehearsal
+
+Run on a development machine with the project Python and frontend dependencies,
+Playwright Chromium and the local `postgis/postgis:16-3.5` image. Use the
+approved origin from step 5. The browser intercepts page navigation locally.
+The rehearsal launches two disposable containers and uses synthetic credentials.
+
+```bash
+bash -c "$(cat scripts/test-isolated.sh)" scripts/test-isolated.sh --passkey-restore "$EXPECTED_ORIGIN"
+```
+
+This exercises migrations, bootstrap, passkey enrollment and authentication,
+encrypted logical backup, and fresh authentication on the recovered copy.
+The second database starts from template0 to avoid duplicate PostGIS schemas.
+Verify public TLS, the deployed BFF and cross-host recovery separately.
 
 ## Step 6 — Initialize once and release
 
@@ -215,7 +248,7 @@ Do not supply a fabricated receipt. Freeze writes during incompatible upgrades.
 RECEIPT=/private/review/ci-receipt.json
 # Set APPROVED_REVISION to the full independently reviewed Git SHA.
 python3 scripts/production_compose.py initialize --env-file "$ENVFILE" \
-  --ci-receipt "$RECEIPT" --approved-revision "$APPROVED_REVISION"
+  --expected-origin "$EXPECTED_ORIGIN" --ci-receipt "$RECEIPT" --approved-revision "$APPROVED_REVISION"
 ```
 
 Initialize only for a new primary. This creates a new external data volume,
@@ -230,10 +263,12 @@ After all gates pass, including a fresh five-component backup and staged recover
 
 ```bash
 python3 scripts/production_compose.py release --env-file "$ENVFILE" \
-  --ci-receipt "$RECEIPT" --approved-revision "$APPROVED_REVISION"
+  --expected-origin "$EXPECTED_ORIGIN" --ci-receipt "$RECEIPT" --approved-revision "$APPROVED_REVISION"
 ```
 
-The production chain is provision → migrate → grants → API readiness → web → Caddy.
+When migrating from Caddy, stop the old proxy before starting Nginx to free ports 80 and 443. Keep the old certificate volumes for rollback. Certbot requests a new certificate using HTTP-01, so allow public access to port 80 during deployment. Nginx enables HTTPS within 30 seconds of issuance. Schedule downtime for the switch.
+
+The production chain is provision → migrate → grants → API readiness → web → Nginx.
 The API never runs migrations. The cluster administrator remains `attendance` for compatibility. Only designated one-shot jobs and the database server receive its credentials. The CLI waits for readiness. The restore image is built separately and never started by the ordinary release profile. A failure can leave
 some services or schema changes in place. Keep ingress closed and inspect the
 specific failure before retrying. Use the following shell function for operational
@@ -258,7 +293,7 @@ attendance_compose ps --all
    curl -sS -I https://attendance.example.com/login | head -n 10
    ```
 
-   Confirm `HTTP/2 200`, HSTS, `X-Content-Type-Options`, and `X-Frame-Options` headers. Caddy stores certificates in the `caddy_data` volume and renews them automatically.
+   Confirm `HTTP/2 200`, HSTS, `X-Content-Type-Options`, and `X-Frame-Options` headers. Certbot stores certificates in the `letsencrypt` volume and renews them automatically.
 
 2. API liveness from inside the internal network:
 
@@ -328,9 +363,9 @@ migration, freeze writes and [restore to a separate candidate](BACKUP_RESTORE_RU
 Never overwrite the active database or downgrade blindly. Recheck readiness,
 mobile sessions, SOS receipts and queue recovery before switching traffic.
 
-**Certificates**: Caddy renews Let's Encrypt certificates automatically using `caddy_data`. Keep port 80 open and back up the `caddy_data` volume with the same rigor as application data.
+**Certificates**: Certbot renews Let's Encrypt certificates automatically using `letsencrypt`. Keep port 80 open and back up the `letsencrypt` volume with the same rigor as application data.
 
-**Logs and monitoring**: Compose rotates container logs (`20m` x `7` files). Monitor `attendance_compose ps`, `docker stats`, `/api/v1/admin/system-health`, `scripts/monitor_backup_age.sh`, and Caddy access logs (`docker compose logs caddy`).
+**Logs and monitoring**: Compose rotates container logs (`20m` x `7` files). Monitor `attendance_compose ps`, `docker stats`, `/api/v1/admin/system-health`, `scripts/monitor_backup_age.sh`, and Nginx access logs (`docker compose logs nginx`).
 
 ---
 
@@ -341,9 +376,9 @@ mobile sessions, SOS receipts and queue recovery before switching traffic.
 | `config --quiet` fails with `can't set distinct values on 'pids_limit'` | Compose older than v2.24 or incompatible override | Upgrade Compose; use `deploy.resources.limits.pids` (already configured). |
 | API exits with `Production requires an explicit SELFIE_RETENTION_POLICY` | Evidence or biometrics enabled without approved policy | Set an approved policy or keep both flags `false`. |
 | API exits with `Production requires externally provisioned credentials` | Localdev S3 keys or SeaweedFS override applied | Use real S3/R2 credentials; never load `docker-compose.seaweedfs.yml` in prod. |
-| Browser login returns 403 `CSRF origin check failed` | `APP_URL` does not match the public origin, or proxy headers missing | Set `APP_URL=https://<exact-domain>` and rebuild `web`; Caddy forwards `X-Forwarded-*`. |
+| Browser login returns 403 `CSRF origin check failed` | `APP_URL` does not match the public origin, or proxy headers missing | Set `APP_URL=https://<exact-domain>` and rebuild `web`; Nginx forwards `X-Forwarded-*`. |
 | Login works locally but cookies are rejected in browser | `COOKIE_SECURE=false` over HTTPS | Prod override forces `COOKIE_SECURE=true`; repeat the production preflight. |
-| Certificates not issued | Ports 80/443 blocked or DNS not pointing at server | Open 80/443, verify DNS, inspect `attendance_compose logs caddy`. |
+| Certificates not issued | Ports 80/443 blocked or DNS not pointing at server | Open 80/443, verify DNS, inspect `attendance_compose logs certbot nginx`. |
 | `403 device_id is required` for existing clients | `DEVICE_BINDING_REQUIRED=true` | Expected for bound-account rollout; follow device reset procedure in `docs/multi-model-vibe-coding-context.md`. |
 | `read-only file system` in api/cleanup/web | Writing outside mounted volumes/tmpfs | Check `CLEANUP_STATE_PATH` and `ATTENDANCE_EVIDENCE_LOCAL_DIR` point at the declared volumes; inspect container logs. |
 
@@ -353,7 +388,7 @@ mobile sessions, SOS receipts and queue recovery before switching traffic.
 
 - [ ] `APP_ENV=production` forced by `docker-compose.prod.yml`; protected inputs verified, configuration mode 0600.
 - [ ] HTTPS works with valid certificate; `sa_access`/`sa_refresh` cookies are `HttpOnly; Secure`.
-- [ ] Redis, API and web have no host ports. Only Caddy publishes public 80/443. PostgreSQL accepts replication on the private peer path.
+- [ ] Redis, API and web have no host ports. Only Nginx publishes public 80/443. PostgreSQL accepts replication on the private peer path.
 - [ ] Public firewall restricted to HTTPS, HTTP and authorized administrative access. NTP enabled.
 - [ ] Bootstrap admin password rotated; least-privilege role grants reviewed.
 - [ ] Legal/privacy approvals recorded; `BIOMETRIC_ENABLED=false` and `SELFIE_RETENTION_POLICY=not_configured` until approved.

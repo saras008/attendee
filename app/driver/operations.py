@@ -6,15 +6,16 @@ from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert
 
 from app.core.exceptions import ConflictError
-from app.driver.files import period, snapshot, uncovered_start
+from app.core.release_features import enabled
+from app.driver.files import lock_draft, period, snapshot, uncovered_start
 from app.driver.outsourcing import is_cutoff
 from app.driver.placements import contracts, site_team
 from app.driver.portal import main_users
 from app.driver.schedule import published
 from app.driver.scope import for_organization
 from app.models.entities import (AttendanceRecord as Record, ClientServiceContract as Contract,
-    DriverFile, EmployeeDailyShift as Daily, LeaveAbsence, Office, PolicyNotice,
-    RosterAssignment as Duty, Shift)
+    DriverFile, LeaveAbsence, PolicyNotice,
+    RosterAssignment as Duty)
 
 
 async def notify(db, org, recipients, event, message):
@@ -92,8 +93,7 @@ async def generate(db,org,now,scope):
     today = now.astimezone(ZoneInfo(org.timezone)).date()
     for c in await db.scalars(contracts(org.id).where(Contract.start_date<today)):
         for start,end in sorted(due_dates(c,today)):
-            if not await db.scalar(select(Contract.id).where(Contract.id==c.id,
-                Contract.organization_id==org.id).with_for_update(skip_locked=True)):
+            if not await lock_draft(db, c.id, wait=False):
                 continue
             start = await uncovered_start(db, c, start, end)
             if await db.scalar(select(DriverFile.id).where(DriverFile.organization_id==org.id,
@@ -118,4 +118,5 @@ async def generate(db,org,now,scope):
 async def process(db,org,now):
     scope = await for_organization(db,org.id)
     await reminders(db,org,now,scope)
-    await generate(db,org,now,scope)
+    if enabled("client_documents"):
+        await generate(db,org,now,scope)

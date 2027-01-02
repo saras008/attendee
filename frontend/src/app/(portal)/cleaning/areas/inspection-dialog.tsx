@@ -8,6 +8,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogTitle } f
 import { Alert } from "@/components/ui/feedback";
 import { Input } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
+import type { Rubric } from "./run-settings";
 import { Textarea } from "@/components/ui/textarea";
 import { useToast } from "@/components/ui/toast";
 import { api } from "@/lib/api/client";
@@ -27,6 +28,7 @@ export interface InspectionTask {
   employee_name: string;
   checklist_activity_id: string | null;
   inspection_required?: boolean;
+  rubric?: Rubric | null;
   inspection_status: keyof typeof inspectionLabels;
   inspection_notes: string | null;
   rework_item_codes: string[];
@@ -39,6 +41,7 @@ export function InspectionDialog({ task, area, canApprove, close }: {
   task: InspectionTask; area: string; canApprove: boolean; close: () => void;
 }) {
   const [decision, setDecision] = useState<"accepted" | "rework">("accepted");
+  const [failed,setFailed] = useState<string[]>([]);
   const [score, setScore] = useState("100");
   const [notes, setNotes] = useState("");
   const [phases, setPhases] = useState<string[]>([]);
@@ -51,12 +54,15 @@ export function InspectionDialog({ task, area, canApprove, close }: {
     queryFn: () => api.get<{ id: string; created_at: string; photo_url: string | null; has_photo: boolean;
       actor_name: string | null; payload: { photo_phase?: string } }[]>(`${endpoints.cleaning.areaAssignments}/${task.id}/activities`),
   });
+  const calculated = 100 - failed.reduce((sum,code)=>sum+(task.rubric?.weights[code] ?? 0),0);
+  const automaticRework = task.rubric && (calculated<task.rubric.minimum || failed.some(code=>task.rubric?.critical.includes(code)));
   const hrApproval = task.inspection_status === "awaiting_hr";
   const automatic = task.inspection_status === "pending" && !task.inspection_required;
   const canDecide = !automatic && Boolean(task.checklist_activity_id) && (task.inspection_status === "pending" || (hrApproval && canApprove));
   const save = useMutation({
     mutationFn: () => api.post<{ payload?: { decision?: string } }>(endpoints.cleaning.inspections, {
       area_assignment_id: task.id, checklist_activity_id: task.checklist_activity_id, decision,
+      ...(task.rubric && {failed_codes:failed,rubric_version:task.rubric.version}),
       score: Number(score), notes: notes.trim() || null, hr_approval: hrApproval,
       rework_photo_phases: decision === "rework" ? phases : [],
       rework_item_codes: decision === "rework" ? codes : [], idempotency_key: idempotencyKey,
@@ -113,6 +119,11 @@ export function InspectionDialog({ task, area, canApprove, close }: {
         <ul className="space-y-2 rounded-md border p-3 text-sm">
           {!task.checklist_items.length && <li>Checklist ini tidak memiliki langkah.</li>}
           {task.checklist_items.map((item) => <li key={item.code}>
+            {canDecide && task.rubric && <label className="flex items-center gap-2">
+              <input type="checkbox" checked={failed.includes(item.code)} disabled={save.isPending}
+                onChange={event=>setFailed(event.target.checked?[...failed,item.code]:failed.filter(c=>c!==item.code))} />
+              Gagal · {item.label} ({task.rubric.weights[item.code]} poin{task.rubric.critical.includes(item.code) && ", kritis"})
+            </label>}
             <label className="flex items-center gap-2">
               {canDecide && decision === "rework" && <input type="checkbox" checked={codes.includes(item.code)}
                 disabled={save.isPending} onChange={(event) => setCodes((current) => event.target.checked
@@ -123,15 +134,16 @@ export function InspectionDialog({ task, area, canApprove, close }: {
           </li>)}
         </ul>
         {canDecide && <>
-          <label className="grid gap-1 text-sm font-medium">Skor inspeksi
+          {task.rubric ? <p>Skor {calculated}/100 · Batas {task.rubric.minimum} · v{task.rubric.version}
+            {automaticRework && <strong> · Perbaikan wajib</strong>}</p> : <label className="grid gap-1 text-sm font-medium">Skor inspeksi
             <Input type="number" min={0} max={100} value={score} onChange={(event) => setScore(event.target.value)} disabled={save.isPending} />
-          </label>
+          </label>}
           <label className="grid gap-1 text-sm font-medium">{decision === "rework" ? "Alasan perbaikan" : "Catatan inspeksi"}
             <Textarea value={notes} maxLength={3000} onChange={(event) => setNotes(event.target.value)} disabled={save.isPending} />
           </label>
           {save.isError && <Alert variant="destructive">{save.error.message}</Alert>}
           <DialogFooter>
-            <Button disabled={!valid || save.isPending} onClick={() => save.mutate()}>Simpan keputusan</Button>
+            <Button disabled={!valid || save.isPending} onClick={() => save.mutate()}>{automaticRework ? "Kirim untuk perbaikan" : "Simpan keputusan"}</Button>
           </DialogFooter>
         </>}
       </DialogContent>

@@ -24,6 +24,7 @@ from app.schemas.office import OfficeCreate, OfficeUpdate
 from app.services import office_service
 from app.services.audit_service import log_audit
 from app.site_clients.schemas import SiteClientCreate, SiteClientUpdate
+from app.site_clients.terms import guard_legacy
 
 SITE_MANAGER_ROLES = {SUPER_ADMIN, HR_ADMIN, OFFICE_ADMIN}
 SITE_READ_ROLES = SITE_MANAGER_ROLES | {AUDITOR}
@@ -426,6 +427,7 @@ async def update_site_client(
             client_company_id = client.id
         for contract in existing:
             if contract.service_line not in desired:
+                await guard_legacy(db, contract)
                 contract.status = "inactive"
                 await log_audit(
                     db, ctx, action="site_client.contract_deactivated",
@@ -466,6 +468,8 @@ async def update_site_client(
                 if contract.end_date is not None and contract.end_date < contract.start_date:
                     raise ValidationError("contract_end_date must not precede contract start date")
                 contract.status = "active"
+                if db.is_modified(contract):
+                    await guard_legacy(db, contract)
             try:
                 await db.flush()
             except IntegrityError as exc:
@@ -539,6 +543,8 @@ async def update_site_client(
             contract.status = "inactive"
         else:
             contract.status = "active"
+        if not created_contract and db.is_modified(contract):
+            await guard_legacy(db, contract)
         try:
             await db.flush()
         except IntegrityError as exc:

@@ -2,37 +2,44 @@ import asyncio
 import base64
 import hashlib
 import logging
-from datetime import datetime, timedelta, timezone
+import os
+from datetime import UTC, datetime, timedelta
 from functools import lru_cache
 from io import BytesIO
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from threading import Lock
 from typing import Any
 from urllib.parse import urlsplit
 from uuid import UUID
 
-from app.services.photo_formats import PHOTO_FORMATS
-from app.core.timezones import local_zone
-from PIL import ImageOps, Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFont, ImageOps
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.config import get_settings
 from app.backups.receipts import required
-from app.core.exceptions import StorageUnavailableError, ForbiddenError, NotFoundError, ValidationError
+from app.core.config import get_settings
+from app.core.exceptions import (
+    ForbiddenError,
+    NotFoundError,
+    StorageUnavailableError,
+    ValidationError,
+)
+from app.core.timezones import local_zone
 from app.models.entities import (
     AttendanceEvent,
     AttendanceEvidenceArtifact,
     AttendanceRecord,
     Employee,
-    Organization,
     Office,
+    Organization,
 )
 from app.permissions.context import TenantContext
-from app.services.privacy_holds import held, lock_holds
-from app.services.media_references import lock_media_key, media_key_is_referenced
 from app.services.audit_service import log_audit
 from app.services.media_object_keys import server_photo_key, site_date
+from app.services.media_references import lock_media_key, media_key_is_referenced
+from app.services.photo_formats import PHOTO_FORMATS
+from app.services.privacy_holds import held, lock_holds
 from app.services.storage_profile_service import (
     StorageTarget,
     build_s3_client,
@@ -44,7 +51,7 @@ logger = logging.getLogger("smart_attendance.attendance_evidence")
 
 
 def _now() -> datetime:
-    return datetime.now(timezone.utc)
+    return datetime.now(UTC)
 
 
 def _decode_frame(frame: str) -> bytes:
@@ -120,37 +127,57 @@ def _r2_upload_client(target: StorageTarget):
         return build_s3_client(target)
 
 
+def _replace_local_photo(path: Path, data: bytes) -> None:
+    # Never truncate a complete proof if a retry loses disk space mid-write.
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with NamedTemporaryFile(dir=path.parent, delete_on_close=False) as staging:
+        staging.write(data)
+        staging.flush()
+        os.fsync(staging.fileno())
+        staging.close()
+        Path(staging.name).replace(path)
+
+
+def _upload_client(target: StorageTarget, *, verify: bool):
+    host = urlsplit(target.endpoint_url or "").hostname or ""
+    if host.endswith(".r2.cloudflarestorage.com"):
+        return _r2_upload_client(target)
+    client = build_s3_client(target)
+    # Durable receipt stores are provisioned independently. Do not attempt
+    # bucket creation when an endpoint is unavailable or denies access.
+    if not verify and get_settings().app_env in {"development", "test"}:
+        from botocore.exceptions import ClientError
+
+        try:
+            client.head_bucket(Bucket=target.bucket)
+        except ClientError as exc:
+            response = exc.response
+            if response.get("ResponseMetadata", {}).get("HTTPStatusCode") == 404:
+                args = {"Bucket": target.bucket}
+                if target.region and target.region != "us-east-1":
+                    args["CreateBucketConfiguration"] = {"LocationConstraint": target.region}
+                try:
+                    client.create_bucket(**args)
+                except ClientError as created:
+                    if created.response.get("Error", {}).get("Code") != "BucketAlreadyOwnedByYou":
+                        raise
+    return client
+
+
 def _put_storage(*, target: StorageTarget, storage_key: str, image_bytes: bytes, content_type: str) -> str:
     verify = required(get_settings())
     if verify and target.backend != "s3":
         raise StorageUnavailableError("Penyimpanan bukti independen belum tersedia.")
     if target.backend == "local":
-        path = _local_path(storage_key)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(image_bytes)
+        try:
+            _replace_local_photo(_local_path(storage_key), image_bytes)
+        except OSError as exc:
+            raise StorageUnavailableError("Penyimpanan bukti lokal belum tersedia.") from exc
         return "local"
     if target.backend == "s3":
         bucket = target.bucket
         if not bucket:
             raise ValidationError("Nama bucket storage wajib diisi untuk backend s3")
-        host = urlsplit(target.endpoint_url or "").hostname or ""
-        if host.endswith(".r2.cloudflarestorage.com"):
-            # R2 buckets are provisioned in advance. A PUT is sufficient.
-            client = _r2_upload_client(target)
-        else:
-            client = build_s3_client(target)
-            try:
-                client.head_bucket(Bucket=bucket)
-            except Exception:
-                # Best-effort create for dev/S3-compatible stores (SeaweedFS/RustFS).
-                create_args = {"Bucket": bucket}
-                region = target.region
-                if region and region != "us-east-1":
-                    create_args["CreateBucketConfiguration"] = {"LocationConstraint": region}
-                try:
-                    client.create_bucket(**create_args)
-                except Exception:
-                    pass
         put_args = {
             "Bucket": bucket,
             "Key": storage_key,
@@ -159,6 +186,7 @@ def _put_storage(*, target: StorageTarget, storage_key: str, image_bytes: bytes,
         }
         # Some S3-compatible stores ignore/deny SSE header; make it optional by not forcing it.
         try:
+            client = _upload_client(target, verify=verify)
             client.put_object(**put_args)
             if verify:
                 body = client.get_object(Bucket=bucket, Key=storage_key)["Body"]

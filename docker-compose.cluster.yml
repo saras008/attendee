@@ -9,6 +9,14 @@ x-app: &app
   cap_drop: [ALL]
   read_only: true
   tmpfs: [/tmp:size=128m]
+x-capacity: &capacity
+  API_WORKERS: ${API_WORKERS:-2}
+  DB_POOL_SIZE: ${DB_POOL_SIZE:-8}
+  DB_MAX_OVERFLOW: ${DB_MAX_OVERFLOW:-0}
+  DB_POOL_TIMEOUT_SECONDS: ${DB_POOL_TIMEOUT_SECONDS:-30}
+  DB_POOL_PING_IDLE_MS: ${DB_POOL_PING_IDLE_MS:-0}
+  DASHBOARD_CACHE_TTL_SECONDS: ${DASHBOARD_CACHE_TTL_SECONDS:-0}
+  DB_RECEIPT_POOL_SIZE: ${DB_RECEIPT_POOL_SIZE:-2}
 x-peer: &peer
   PRIMARY_BIND_IP: ${PRIMARY_BIND_IP:?}
   REPLICA_BIND_IP: ${REPLICA_BIND_IP:?}
@@ -26,6 +34,7 @@ services:
     command: [python, /check.py]
     environment:
       CLUSTER_NODE: ${CLUSTER_NODE:?}
+      <<: *capacity
       CLUSTER_RELEASE: ${CLUSTER_RELEASE:?}
       CI_RECEIPT_B64: ${CI_RECEIPT_B64:?}
       APP_URL: ${APP_URL:?}
@@ -60,6 +69,7 @@ services:
       preflight: {condition: service_completed_successfully}
     environment:
       <<: *peer
+      DASHBOARD_CACHE_TTL_SECONDS: ${DASHBOARD_CACHE_TTL_SECONDS:-0}
       CLUSTER_NODE: ${CLUSTER_NODE:?}
       REDIS_REPL_PASSWORD: ${REDIS_REPL_PASSWORD:?}
       REDIS_PASSWORD: ${REDIS_PASSWORD:?}
@@ -75,7 +85,7 @@ services:
   api:
     <<: *app
     build: .
-    command: [uvicorn, app.main:app, --host, 0.0.0.0, --port, "8000"]
+    command: [uvicorn, app.main:app, --host, 0.0.0.0, --port, "8000", --workers, "${API_WORKERS:-2}"]
     depends_on:
       redis: {condition: service_healthy}
       postgres: {condition: service_healthy}
@@ -85,9 +95,16 @@ services:
       timeout: 5s
       retries: 6
     environment:
+      FCM_TOKEN_KEY: ${FCM_TOKEN_KEY:-}
       APP_ENV: production
       APP_PROCESS: api
+      CLIENT_PORTAL_ENABLED: ${CLIENT_PORTAL_ENABLED:-false}
+      CLIENT_PORTAL_PILOT_IDS: ${CLIENT_PORTAL_PILOT_IDS:-[]}
+      CLIENT_DOCUMENTS_ENABLED: ${CLIENT_DOCUMENTS_ENABLED:-false}
+      DRIVER_OUTSOURCING_PILOT_IDS: ${DRIVER_OUTSOURCING_PILOT_IDS:-[]}
+      CLIENT_COMPLAINTS_ENABLED: ${CLIENT_COMPLAINTS_ENABLED:-false}
       CLUSTER_NODE: ${CLUSTER_NODE:?}
+      <<: *capacity
       CLUSTER_RELEASE: ${CLUSTER_RELEASE:?}
       DB_TLS_CA_B64: ${DB_TLS_CA_B64:?}
       RECEIPT_STANDBY: ${RECEIPT_STANDBY:?}

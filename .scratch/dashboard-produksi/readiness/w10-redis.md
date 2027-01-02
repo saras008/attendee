@@ -1,0 +1,9 @@
+# Gelombang 10 · Agregat harian dashboard
+
+`DASHBOARD_CACHE_TTL_SECONDS=0` menonaktifkan cache. Eksperimen memakai 2 detik, dengan batas 5 detik. Nilai di atas nol mengizinkan ringkasan kehadiran harian terlambat selama jendela tersebut, termasuk setelah koreksi. Gunakan nol bila diperlukan hasil langsung. Tidak ada invalidasi berbasis peristiwa.
+
+Setiap permintaan tetap memeriksa pengguna dan hak akses lalu membaca lingkup kantor dari PostgreSQL. Hanya peran tunggal super_admin atau hr_admin yang dapat berbagi hasil untuk lingkup yang sama. Kunci memisahkan lingkungan, TTL, organisasi asal, organisasi efektif, organisasi yang diberikan, peran, filter organisasi dan kantor, kumpulan kantor yang diizinkan, rentang tanggal, serta layanan. Super_admin yang memilih semua organisasi tetap menggunakan lingkup global sesuai kebijakan dashboard. Peran campuran dan akses personal melewati cache.
+
+Redis menyimpan tanggal, kategori status, jumlah dan waktu tunggu tertua untuk agregat tertunda. Tidak ada identitas pegawai, token, bukti, hasil autentikasi atau isi portal. Roster, antrean, detail aktivitas dan hitungan per kantor tetap dihitung langsung. Cache yang tidak tersedia atau rusak mengembalikan pembacaan ke SQL. Waktu eksekusi SQL mengurangi TTL. SET NX mencegah penimpaan entri yang masih ada dan pembacaan tidak memperpanjang umur entri. Pool Redis terpisah dibatasi empat koneksi per proses API dengan batas percobaan 50 ms per operasi. Periksa memori Redis dan laju kesalahan pembatas akses sebelum mengaktifkan fitur pada host bersama.
+
+Verifikasi dengan `.venv/bin/python -m pytest --noconftest -q tests/test_dashboard_cache.py tests/test_cluster_redis.py`. Sebanyak 13 tes lulus dan satu tes lonjakan pembatas akses terisolasi dilewati. Uji terpisah memakai Redis 7.4 sementara memverifikasi dua pemanggilan pertama hanya membaca sumber sekali dan pembacaan setelah 1,05 detik kembali memuat data untuk TTL satu detik.

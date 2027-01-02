@@ -1165,6 +1165,7 @@ def test_sos_summary_retry_and_operator_lifecycle(client, employee):
         assert result.json()["duplicate"] is duplicate
         snap = summary()
         assert snap["active"] == before + 1
+        assert snap["active_office_ids"] == [str(office)]
         if not duplicate:
             elapsed = datetime.fromisoformat(snap["checked_at"]) - datetime.fromisoformat(snap["latest_received_at"])
             assert 0 <= elapsed.total_seconds() < 5

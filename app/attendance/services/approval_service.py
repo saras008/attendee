@@ -8,7 +8,7 @@ from sqlalchemy import or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from app.attendance.repositories import can_read_all, get_record
+from app.attendance.repositories import can_read_all, get_record, review_match
 from app.attendance.services.audit import log_attendance_audit
 from app.biometrics.services._common import require_self_employee, utcnow
 from app.core.exceptions import ConflictError, ForbiddenError, NotFoundError, ValidationError
@@ -115,24 +115,10 @@ def high_risk(record, codes):
 
 async def review_codes(db, records):
     """Include signals observed before the device successfully submitted a record."""
-    from sqlalchemy import String, and_, cast, func
-
     if not records:
         return {}
     case, row = AttendanceException, AttendanceRecord
-    duty = func.coalesce(cast(row.roster_assignment_id, String), cast(row.attendance_date, String))
-    observed = and_(
-        case.attendance_record_id.is_(None),
-        case.code == "mock_location_signal",
-        case.status == "open",
-        case.details["office_id"].as_string() == cast(row.office_id, String),
-        case.details["duty"].as_string() == duty,
-    )
-    stmt = select(row.id, case.code).join(case, and_(
-        case.organization_id == row.organization_id,
-        case.employee_id == row.employee_id,
-        or_(case.attendance_record_id == row.id, observed),
-    )).where(row.id.in_([record.id for record in records]))
+    stmt = select(row.id, case.code).join(case, review_match()).where(row.id.in_([record.id for record in records]))
     codes = {record.id: set() for record in records}
     for key, code in await db.execute(stmt):
         codes[key].add(code)

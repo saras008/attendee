@@ -270,13 +270,21 @@ uji dibersihkan saat proses selesai. Gunakan mode ini untuk data sintetis saja.
    kandidat lama gagal rekonsiliasi dan arsip foto rusak ditolak.
 4. Pulihkan salinan fisik dan putar ulang WAL sampai titik bernama pada
    instans baru. Pastikan transaksi terakhir ada dan penanda sesudahnya
-   tidak ikut dipulihkan. Bandingkan dengan replika dan sumber terkunci.
+   tidak ikut dipulihkan. Pada kandidat sintetis, ubah status akun, hasil
+   batch dan hash bukti satu per satu dalam savepoint terpisah. Setiap
+   selisih harus menggagalkan rekonsiliasi meski jumlah baris tetap sama.
+   Batalkan tiap perubahan sebelum membandingkan dengan replika dan sumber
+   terkunci. Verifikasi versi token meningkat dan sesi lama dicabut.
 5. Cocokkan organisasi, karyawan, nomor bukti, ID peristiwa, tanda terima,
    masa berlaku, audit dan isi berkas. Uji objek hilang dan penggantian
    berukuran sama. Pastikan SHA-256 cocok dan gambar dapat dibaca.
 6. Bangun kembali replika kandidat. Uji kesiapan API dengan PostgreSQL dan
-   Redis, login akun sintetis, pembacaan batch dan pengiriman ulang SOS
-   identik serta berubah. Verifikasi audit eksternal sebelum menghentikan jam.
+   Redis dan login akun sintetis. Jeda replay hanya pada replika baru di
+   kontainer uji. Majukan WAL kandidat dan pastikan pembacaan batch mendapat
+   HTTP 503 dengan kode `receipt_pending`. Lanjutkan replay dan periksa
+   batch yang sama menjadi terbaca dengan status `pending_review`. Uji
+   pengiriman ulang SOS identik dan perubahan isi. Verifikasi audit eksternal
+   sebelum menghentikan jam.
 
 Hasil sah membutuhkan kode keluar nol dan satu baris `T20_RESULT` dengan
 `passed=true`. Ukur RPO dari transaksi terakhir yang dapat dibuktikan pulih

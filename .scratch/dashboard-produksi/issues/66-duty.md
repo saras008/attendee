@@ -1,6 +1,6 @@
 # 66 · Verifikasi hari kerja Driver
 
-Status: needs-triage
+Status: ready-for-human
 
 Prioritas: P0 · Fase 6 · Driver outsourcing
 
@@ -22,9 +22,9 @@ Ikuti ADR 0023 dan docs/driver-rollout.md. Satu klien aktif, tanpa pool cadangan
 
 ## Verifikasi
 
-- [ ] Reproduksi kondisi awal menggunakan contoh sintetis. Jika sudah terpenuhi, lampirkan regresi tanpa mengulang implementasi.
-- [ ] Standby siap kerja dihitung sekali dan kontrak berakhir tidak memberhentikan personel.
-- [ ] Uji organisasi kontrol dan transaksi lama yang belum selesai.
+- [x] Reproduksi kondisi awal menggunakan contoh sintetis. Jika sudah terpenuhi, lampirkan regresi tanpa mengulang implementasi.
+- [x] Standby siap kerja dihitung sekali dan kontrak berakhir tidak memberhentikan personel.
+- [x] Uji organisasi kontrol dan transaksi lama yang belum selesai.
 - [ ] Penuhi [definisi selesai](../acceptance-criteria.md) dan perbarui [pelacak](../implementation-progress.md).
 
 ## Risiko dan pemulihan
@@ -37,6 +37,10 @@ Jika hasil menyimpang dari syarat di atas, tahan aktivasi. Hentikan perluasan. J
 
 ## Bukti penyelesaian
 
-Belum dilampirkan. Isi versi, lingkungan, langkah dan hasil aktual, tautan bukti tersamarkan, risiko tersisa dan peninjau.
+[Bukti sintetis, batas dan pemulihan](../fase-6/driver-pengaduan.md)
 
 ## Comments
+
+[Verifikasi Fase 7](../fase-7/verifikasi-74.md) · Simulasi lintas malam lulus, P0 lapangan terbuka.
+
+[Evaluasi terbaru](../fase-7/evaluasi-6-7.md) · Lulus simulasi, perangkat fisik tertunda.

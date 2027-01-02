@@ -23,9 +23,9 @@ Pertahankan versi efektif sesuai ADR 0033 dan gunakan waktu lokasi. Batasi perub
 ## Verifikasi
 
 - [x] Reproduksi kondisi awal menggunakan contoh sintetis. Jika sudah terpenuhi, lampirkan regresi tanpa mengulang implementasi.
-- [ ] Kontrak mendatang belum aktif, perubahan 20 ke 25 per April mempertahankan Maret dan ID kontrak.
-- [ ] Uji kontrak mendatang, kontrak berakhir dan amandemen tengah periode.
-- [ ] Penuhi [definisi selesai](../acceptance-criteria.md) dan perbarui [pelacak](../implementation-progress.md).
+- [x] Kontrak mendatang belum aktif, perubahan 20 ke 25 per April mempertahankan Maret dan ID kontrak.
+- [x] Uji kontrak mendatang, kontrak berakhir dan amandemen tengah periode.
+- [x] Penuhi [definisi selesai](../acceptance-criteria.md) dan perbarui [pelacak](../implementation-progress.md).
 
 ## Risiko dan pemulihan
 
@@ -37,7 +37,7 @@ Jika hasil menyimpang dari syarat di atas, tahan aktivasi. Tahan penerbitan vers
 
 ## Bukti penyelesaian
 
-[Bukti parsial untuk temuan P0](../audit-01/verifikasi.md). Kriteria lain masih terbuka.
+[Bukti parsial untuk temuan P0](../audit-01/verifikasi.md). [Bukti implementasi dan verifikasi lokal](../fase-7/kontrak-69-77.md).
 
 ## Comments
 

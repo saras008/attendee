@@ -1,6 +1,6 @@
 # 68 · Pisahkan penguncian periode
 
-Status: needs-triage
+Status: ready-for-agent
 
 Prioritas: P0 · Fase 8 · Lingkup modul terkait
 
@@ -23,8 +23,8 @@ Ikuti ADR 0005 dan 0026. Bedakan izin baca dan unduh. Batasi perubahan pada alur
 ## Verifikasi
 
 - [ ] Reproduksi kondisi awal menggunakan contoh sintetis. Jika sudah terpenuhi, lampirkan regresi tanpa mengulang implementasi.
-- [ ] Revisi payroll tanggal 21–20 tidak membuka billing bulan kalender atau menimpa versi awal.
-- [ ] Uji data lintas periode dan pencabutan hak setelah pekerjaan dimulai.
+- [x] Revisi payroll tanggal 21–20 tidak membuka billing bulan kalender atau menimpa versi awal.
+- [x] Uji data lintas periode dan pencabutan hak setelah pekerjaan dimulai.
 - [ ] Penuhi [definisi selesai](../acceptance-criteria.md) dan perbarui [pelacak](../implementation-progress.md).
 
 ## Risiko dan pemulihan
@@ -37,6 +37,6 @@ Jika hasil menyimpang dari syarat di atas, tahan aktivasi. Tahan publikasi dan p
 
 ## Bukti penyelesaian
 
-Belum dilampirkan. Isi versi, lingkungan, langkah dan hasil aktual, tautan bukti tersamarkan, risiko tersisa dan peninjau.
+[Bukti sintetis, batas dan pemulihan](../fase-7/periode-68.md)
 
 ## Comments

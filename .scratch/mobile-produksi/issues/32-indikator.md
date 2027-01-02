@@ -44,3 +44,21 @@ Ikuti [prosedur perubahan](../implementation-plan.md) bila skema atau kontrak be
 ## Comments
 
 Kontrak sebelum implementasi · Evaluator lokal berbasis JSON untuk satu organisasi dan periode per berkas. Masukan berupa kelompok build/lokasi tersamarkan, pengajuan, penerimaan, hasil pemeriksaan integritas, agregat sesi tanpa identitas, waktu sumber dan insiden. Tolak kolom tambahan dan data tak konsisten tanpa mencetak isi masukan. Keluaran berbentuk agregat dan daftar peringatan. Tidak mengubah API, otorisasi, skema atau klien. Statistik web dan pengiriman peringatan berlanjut di tiket 12 dan 21.
+
+Gelombang 8 · Kontrak lokal sebelum perubahan. Gunakan jurnal 03 milik sesi terikat dan jumlah sesi Dart sintetis 11 untuk menguji rekonsiliasi 32 per build, lokasi, organisasi dan periode. Hanya UUID pengganti dari pemetaan uji diizinkan pada keluaran antrean. Larang penyertaan identitas, teks kesalahan, payload atau log. Jangan kirim data, ubah API atau aktifkan SDK. Tahan keputusan staging meski target sampel terpenuhi. Bedakan ID catatan absensi yang sama untuk masuk dan pulang dari duplikasi aksi yang sama.
+
+[Gelombang 8 · Rekonsiliasi dengan jurnal Android dan penghitung Dart sintetis](../p0-wave8.md) lulus lokal. Keputusan produksi tetap ditahan.
+
+Gelombang 11 · Kontrak sebelum perubahan. Gabungkan sumber server dan rekap klien yang sebelumnya disahkan operator pada organisasi, jendela dan himpunan lokasi/build yang sama. Pertahankan waktu pengamatan, jangan menyimpulkan jumlah diagnostik ketika sumber tidak tersedia. Publikasi lokal atomik ke format Export yang dibaca panel. Tidak ada pengambilan log mentah, SDK, akses basis data, perubahan API atau persetujuan rilis.
+
+[Prosedur ekspor dan bukti pengujian gelombang 11](../coding-wave11.md).
+
+Gelombang 12 · Kontrak sebelum perubahan. Catat percobaan pengajuan dan retry dalam memori selama runner staging terikat aktif. Alias transaksi berasal dari namespace acak per peserta dan jendela yang diberikan operator. Impor jumlah diagnostik terpisah tanpa identitas sesi, baca catatan penerimaan SQL secara read-only dengan filter tenant, peserta dan lokasi, lalu teruskan ke publikasi atomik 11. Tolak konflik cakupan, sumber dan waktu tanpa menampilkan data. Tidak mengubah API, skema, SDK, autentikasi atau pengiriman data.
+
+[Gelombang 12 · Pengujian sumber dan batas integrasi](../feed-wave12.md).
+
+Gelombang 13 · Kontrak sebelum perubahan. Tambahkan penyimpanan terenkripsi khusus runner staging untuk segmen lintas sesi terikat akun dan perangkat. Hanya riwayat tersamar tersimpan. Tolak riwayat hilang, terputus, tidak sah atau kedaluwarsa. Gabungkan pengulangan di perangkat tanpa pengiriman data, SDK, perubahan skema, atau pengaktifan di aplikasi produksi.
+
+[Gelombang 13 · Penyimpanan staging lintas sesi dan pembersihan](../monitor-wave13.md).
+
+[Gelombang 15](../work-wave15.md) · WorkManager staging dan rekonsiliasi tersedia. Uji Doze dan reboot fisik. Sumber vendor mengikuti 11.

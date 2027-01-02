@@ -8,7 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.entities import CleaningActivity, CleaningArea, CleaningAreaAssignment, Employee, RosterAssignment, User
 
-from app.cleaning import oversight, service, shift_board
+from app.cleaning import area_qr, inventory, oversight, runs, service, shift_board
 from app.cleaning.schemas import (
     CleaningActivityResponse,
     CleaningAreaAssignmentCreate,
@@ -42,6 +42,9 @@ from app.permissions.context import TenantContext
 from app.permissions.dependencies import get_tenant_context
 
 router = APIRouter(prefix="/cleaning", tags=["Cleaning Operations"])
+router.include_router(area_qr.router)
+router.include_router(runs.router)
+router.include_router(inventory.router)
 
 
 async def _activity_response(

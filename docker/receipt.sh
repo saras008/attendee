@@ -112,6 +112,22 @@ set -- postgres -c "hba_file=$dir/hba" -c "ident_file=$dir/ident" -c ssl=on \
   -c "ssl_cert_file=$dir/server.crt" -c "ssl_key_file=$dir/server.key" \
   -c ssl_min_protocol_version=TLSv1.2 -c password_encryption=scram-sha-256 \
   -c 'listen_addresses=*' -c port=5432
+if [ "${CLUSTER_DB:-}" = 1 ]; then
+  # Match the writer and standby, including the standby's in-place promotion.
+  # work_mem is per operation, not a per-connection memory ceiling.
+  case "${CLUSTER_CAPACITY_PROFILE-standard}" in
+    standard) ;;
+    32cpu128gb)
+      set -- "$@" -c max_connections=160 -c shared_buffers=16GB \
+        -c effective_cache_size=28GB -c work_mem=4MB -c hash_mem_multiplier=1.5 \
+        -c maintenance_work_mem=256MB -c autovacuum_work_mem=128MB \
+        -c max_parallel_workers=4 -c max_parallel_workers_per_gather=1 \
+        -c max_parallel_maintenance_workers=2 -c effective_io_concurrency=128 \
+        -c random_page_cost=1.25 -c min_wal_size=2GB -c max_wal_size=8GB
+      ;;
+    *) reject "unknown cluster capacity profile" ;;
+  esac
+fi
 if [ "$mode" = primary ]; then
   [ ! -e "$PGDATA/standby.signal" ] || reject "primary volume is standby"
   exec docker-entrypoint.sh "$@" -c wal_level=replica -c max_slot_wal_keep_size=4GB

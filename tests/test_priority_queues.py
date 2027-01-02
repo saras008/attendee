@@ -217,19 +217,28 @@ def test_live_dependencies_and_connection_loss(monkeypatch, caplog, tmp_path):
             async with httpx.AsyncClient(
                 transport=httpx.ASGITransport(app=main.app), base_url="http://fixture"
             ) as probe:
-                for minute, offline in enumerate(("none", "database", "none", "redis", "none")):
+                # Fail both dependencies, repeat the same failure, then restore
+                # them independently. Readiness must not reopen on partial recovery.
+                phases = (
+                    (), ("database",), ("database", "redis"), ("database", "redis"),
+                    ("redis",), (),
+                )
+                for minute, offline in enumerate(phases):
                     monkeypatch.setattr(
-                        database, "engine", down if offline == "database" else engine
+                        database, "engine", down if "database" in offline else engine
                     )
                     pool = ConnectionPool.from_url(
                         f"redis://127.0.0.1:{port}/0"
-                        if offline == "redis"
+                        if "redis" in offline
                         else main.settings.redis_url
                     )
                     monkeypatch.setattr(rate_limit, "_POOL", pool)
                     try:
                         ready = await probe.get("/health/ready")
-                        assert ready.status_code == (200 if offline == "none" else 503), ready.text
+                        assert ready.status_code == (503 if offline else 200), ready.text
+                        assert ready.headers["cache-control"] == "no-store"
+                        assert ready.json() == {"status": "unavailable" if offline else "ready"}
+                        assert main.app.state.unavailable_dependencies == offline
                         assert (await probe.get("/health/live")).status_code == 200
                         # Record observed probe failures through the monitor's independent sink.
                         values = dict.fromkeys(
@@ -250,9 +259,9 @@ def test_live_dependencies_and_connection_loss(monkeypatch, caplog, tmp_path):
     ]
     assert [(n["signal"], n["level"]) for n in notices] == [
         ("database", "critical"),
-        ("database", "recovered"),
         ("redis", "critical"),
+        ("database", "recovered"),
         ("redis", "recovered"),
     ]
-    assert caplog.messages.count("readiness degraded") == 2
-    assert caplog.messages.count("readiness recovered") == 2
+    assert caplog.messages.count("readiness degraded") == 3
+    assert caplog.messages.count("readiness recovered") == 1

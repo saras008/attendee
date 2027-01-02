@@ -82,6 +82,10 @@ export function CoverageCard({
                 ? `${number.format(finalDay.filled)} dari ${number.format(finalDay.scheduled)} shift terjadwal terisi · ${number.format(finalDay.absent)} tidak hadir`
                 : running ? `${number.format(running.filled)} dari ${number.format(running.need)} kebutuhan shift berjalan terisi` : "Menunggu data"}
             </p>
+            {running && !data.is_historical && <p className="mt-1 text-xs text-[#b1c6de]">
+              BKO pengganti {running.replacement_bko ?? 0} · BKO tambahan {running.additional_bko ?? 0}
+              {running.basis === "mixed" && " · Sebagian kebutuhan diperkirakan dari jadwal"}
+            </p>}
           </div>
           {coveragePct != null && (
             <span className="inline-flex items-center rounded-[3px] bg-[#f0b429] px-2 py-1 text-[11px] font-bold text-ink">

@@ -16,6 +16,7 @@ import { api } from "@/lib/api/client";
 import { endpoints } from "@/lib/api/endpoints";
 import type { CleaningArea, Office } from "@/lib/api/types";
 import type { BoardFocus } from "./hr-oversight";
+import { RunSettings, RubricSettings } from "./run-settings";
 import { AssignmentHistoryDialog } from "./assignment-history-dialog";
 import { InspectionDialog, inspectionLabels, type InspectionTask } from "./inspection-dialog";
 import { CleaningSiteFilter } from "./site-filter";
@@ -46,6 +47,7 @@ interface Assignment extends InspectionTask {
   completed_required: number;
   required: number;
   sequence: number;
+  run_group?: string | null; occurrence?: number;
   roster_assignment_id: string;
   replaced_at: string | null;
   replaces_assignment_id: string | null;
@@ -309,7 +311,7 @@ export function CleaningShiftBoard({ initialOffice, focus, canApprove, monitorin
                           {item.members?.some((member) => !member.is_lead) && <p className="text-xs">{item.members.filter((member) => !member.is_lead).map((member) => member.name).join(", ")}</p>}
                           {!!item.members?.length && item.members.length < (item.workers_required ?? 1) &&
                             <Badge variant="warning">Kurang {item.workers_required! - item.members.length} petugas</Badge>}
-                          <p className="text-xs text-muted-foreground">Urutan {item.sequence}</p>
+                          <p className="text-xs text-muted-foreground">Urutan {item.sequence}{item.run_group && " · Pelaksanaan " + ((item.occurrence ?? 0)+1)}</p>
                           <p className="text-xs text-muted-foreground">{formatWindow(item.planned_start, item.planned_end, timezone)}</p>
                         </div>)}
                       </td>
@@ -332,6 +334,8 @@ export function CleaningShiftBoard({ initialOffice, focus, canApprove, monitorin
                         {active.map((item) => <Button key={item.id} size="sm" variant="ghost" onClick={() => openEdit(item)}>
                           {item.members?.length ? "Kelola petugas" : `Ubah tugas ${item.employee_name}`}
                         </Button>)}
+                        {active.filter(item=>!item.run_group && item.work_status==="not_started").map(item=><RunSettings key={item.id} task={item} />)}
+                        {active.filter(item=>item.work_status==="not_started" && item.checklist_items?.length).map(item=><RubricSettings key={item.id+":"+item.rubric?.version} task={item} />)}
                         {!active.length && <Button size="sm" disabled={!workers.length} onClick={() => openAssignment(row)}>
                           Tugaskan
                         </Button>}</td>}

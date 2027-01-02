@@ -6,13 +6,15 @@ from uuid import UUID
 from zoneinfo import ZoneInfo
 
 from fastapi import Request
-from sqlalchemy import and_, func, literal, or_, select, tuple_
+from sqlalchemy import Date, DateTime, and_, case, func, literal, or_, select, tuple_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
+from app.client_portal.aggregates import live_metrics, owned_day
 from app.core.exceptions import ConflictError, ForbiddenError, NotFoundError, ValidationError
 from app.core.release_features import enabled, portal_company_enabled, require
+from app.core.timezones import local_zone
 from app.models.entities import (
     AttendanceRecord,
     BillingRun,
@@ -52,6 +54,12 @@ SERVICE_CODES = set(SERVICE_LABELS)
 
 class _ServiceMetrics(TypedDict):
     service_line: str
+    need: int
+    filled: int
+    shortfall: int
+    replacement_bko: int
+    estimated: bool
+    verified_outputs: int
     scheduled_count: int
     on_duty_count: int
     late_count: int
@@ -322,6 +330,10 @@ async def _replace_customer_configuration(
     retained = set(await db.scalars(select(ClientCompanyUser.user_id).where(
         ClientCompanyUser.organization_id == company.organization_id,
         ClientCompanyUser.client_company_id == company.id).with_for_update()))
+    from app.models.pic import PicRequest
+    changed = retained.symmetric_difference(user_ids)
+    if changed and await db.scalar(select(PicRequest.id).where(PicRequest.user_id.in_(changed))):
+        raise ConflictError("Gunakan verifikasi PIC untuk mengubah anggota portal")
     await db.execute(
         ClientCompanyUser.__table__.delete().where(
             ClientCompanyUser.organization_id == company.organization_id,
@@ -329,25 +341,28 @@ async def _replace_customer_configuration(
             ClientCompanyUser.user_id.not_in(user_ids),
         )
     )
-    await db.execute(
-        ClientServiceContract.__table__.delete().where(
+    # A configuration replacement must preserve contract ids and dependent records.
+    from app.site_clients.terms import guard_legacy
+    existing = await db.scalars(
+        select(ClientServiceContract).where(
+            ClientServiceContract.organization_id == company.organization_id,
             ClientServiceContract.client_company_id == company.id,
-            ClientServiceContract.service_line != "driver",
-        )
+        ).order_by(ClientServiceContract.id).with_for_update()
     )
-    # Driver orders and trips retain the placement id even after the contract ends.
-    existing = await db.scalars(select(ClientServiceContract).where(
-        ClientServiceContract.client_company_id == company.id, ClientServiceContract.service_line == "driver"
-    ).with_for_update())
+    incoming = {(c.office_id, c.service_line, c.contract_reference): c for c in contracts}
     placements = {}
     for item in existing:
-        item.status = "inactive"
-        placements[item.office_id, item.contract_reference] = item
-    for contract in contracts:
-        if contract.service_line == "driver":
-            item = placements.get((contract.office_id, contract.contract_reference))
-            if item:
-                item.start_date, item.end_date, item.status = contract.start_date, contract.end_date, contract.status
+        key = (item.office_id, item.service_line, item.contract_reference)
+        if key in placements:
+            raise ConflictError("Identitas kontrak ganda, periksa referensi terlebih dahulu.")
+        placements[key] = item
+        replacement = incoming.get(key)
+        desired = (replacement.start_date, replacement.end_date, replacement.status) if replacement else (
+            item.start_date, item.end_date, "inactive"
+        )
+        if (item.start_date, item.end_date, item.status) != desired:
+            await guard_legacy(db, item, replacement=desired)
+            item.start_date, item.end_date, item.status = desired
     db.add_all(
         [
             ClientCompanyUser(
@@ -371,7 +386,7 @@ async def _replace_customer_configuration(
                 status=contract.status,
             )
             for contract in contracts
-            if contract.service_line != "driver" or (contract.office_id, contract.contract_reference) not in placements
+            if (contract.office_id, contract.service_line, contract.contract_reference) not in placements
         ]
     )
 
@@ -389,7 +404,7 @@ async def configure_customer(
         select(ClientCompany).where(
             ClientCompany.id == customer_id,
             ClientCompany.organization_id == ctx.organization_id,
-        )
+        ).with_for_update()
     )
     if company is None:
         raise NotFoundError("Client company not found")
@@ -446,48 +461,52 @@ async def _client_contract_scope(
     ctx: TenantContext,
     *,
     today: date,
+    instant: datetime | None = None,
 ) -> tuple[ClientCompany, dict[UUID, set[str]]]:
+    if not any(g.name == CLIENT_VIEWER and g.organization_id == ctx.organization_id for g in ctx.grants):
+        raise ForbiddenError("Akun klien di luar organisasi")
     # Check competing owners in the same snapshot as the user's contracts.
     other = aliased(ClientServiceContract)
-    conflict = select(other.id).where(
-        other.organization_id == ctx.organization_id,
-        other.client_company_id != ClientCompany.id,
-        other.office_id == ClientServiceContract.office_id,
-        other.service_line == ClientServiceContract.service_line,
-        other.status == "active",
-        other.start_date <= today,
-        or_(other.end_date.is_(None), other.end_date >= today),
-    ).exists()
-    rows = (
-        await db.execute(
-            select(
-                ClientCompany,
-                ClientServiceContract.office_id,
-                ClientServiceContract.service_line,
-                conflict,
-            )
-            .join(
-                ClientCompanyUser,
-                ClientCompanyUser.client_company_id == ClientCompany.id,
-            )
-            .join(
-                ClientServiceContract,
-                ClientServiceContract.client_company_id == ClientCompany.id,
-            )
-            .where(
-                ClientCompanyUser.user_id == ctx.user.id,
-                ClientCompany.organization_id == ctx.organization_id,
-                ClientCompany.status == "active",
-                ClientServiceContract.organization_id == ctx.organization_id,
-                ClientServiceContract.status == "active",
-                ClientServiceContract.start_date <= today,
-                or_(
-                    ClientServiceContract.end_date.is_(None),
-                    ClientServiceContract.end_date >= today,
-                ),
-            )
+    instant = instant or datetime.now(UTC)
+    c = ClientServiceContract
+    query = (
+        select(ClientCompany, c.office_id, c.service_line, Office.timezone,
+               c.start_date, c.end_date, other.start_date, other.end_date)
+        .select_from(ClientCompany)
+        .join(ClientCompanyUser, ClientCompanyUser.client_company_id == ClientCompany.id)
+        .join(c, c.client_company_id == ClientCompany.id)
+        .join(Office, Office.id == c.office_id)
+        .outerjoin(other, and_(
+            other.organization_id == c.organization_id,
+            other.id != c.id if ctx.pic_contract_id else other.client_company_id != ClientCompany.id,
+            other.office_id == c.office_id,
+            other.service_line == c.service_line,
+            other.status == "active",
+            other.start_date <= today + timedelta(days=2),
+            or_(other.end_date.is_(None), other.end_date >= today - timedelta(days=2)),
+        ))
+        .where(
+            ClientCompanyUser.user_id == ctx.user.id,
+            ClientCompanyUser.organization_id == ctx.organization_id,
+            ClientCompany.organization_id == ctx.organization_id,
+            ClientCompany.status == "active",
+            Office.organization_id == ctx.organization_id,
+            Office.status == "active",
+            Office.deleted_at.is_(None),
+            c.organization_id == ctx.organization_id,
+            c.status == "active",
+            c.start_date <= today + timedelta(days=2),
+            or_(c.end_date.is_(None), c.end_date >= today - timedelta(days=2)),
         )
-    ).all()
+    )
+    if ctx.pic_contract_id:
+        query = query.where(c.id == ctx.pic_contract_id)
+    rows = []
+    for company, office, line, zone, start, end, first, last in await db.execute(query):
+        day = instant.astimezone(local_zone(zone)).date()
+        if start <= day and (end is None or day <= end):
+            shared = first is not None and first <= day and (last is None or day <= last)
+            rows.append((company, office, line, shared))
     if not rows:
         raise ForbiddenError("Active client company and service contracts are required")
 
@@ -551,7 +570,7 @@ def _active_service_scope(
     }
 
 
-async def _contract_counts(db, roster, attendance, services, metrics):
+async def _contract_counts(db, roster, attendance, services, metrics, company, today):
     """Count authorized office/service pairs without loading names or capping totals."""
     pairs = [(office, line) for office, lines in services.items() for line in lines]
     assignment_line = func.coalesce(
@@ -560,7 +579,6 @@ async def _contract_counts(db, roster, attendance, services, metrics):
     duty_line = func.coalesce(
         func.nullif(AttendanceRecord.service_line_at_entry, ""),
         func.nullif(RosterAssignment.service_line, ""),
-        Employee.service_line,
     )
     scheduled = (
         roster.with_only_columns(
@@ -584,7 +602,12 @@ async def _contract_counts(db, roster, attendance, services, metrics):
             func.count(),
             func.count().filter(AttendanceRecord.late_minutes > 0),
         )
-        .where(tuple_(AttendanceRecord.office_id, duty_line).in_(pairs))
+        .where(
+            tuple_(AttendanceRecord.office_id, duty_line).in_(pairs),
+            AttendanceRecord.assignment_review_required.is_(False),
+            AttendanceRecord.approval_status.not_in(("pending", "rejected")),
+            owned_day(company, today, AttendanceRecord.office_id, duty_line, AttendanceRecord.attendance_date),
+        )
         .group_by(duty_line)
     )
     for line, scheduled_count, bko, present_count, late in await db.execute(
@@ -609,6 +632,8 @@ async def overview(
     organization = await db.get(Organization, ctx.organization_id)
     if organization is None or organization.deleted_at is not None:
         raise NotFoundError("Organization not found")
+    if organization.status != "active":
+        raise ForbiddenError("Organisasi tidak aktif")
     tenant_timezone = ZoneInfo(organization.timezone)
     today = now_utc.astimezone(tenant_timezone).date()
     today_start = datetime.combine(today, time.min, tzinfo=tenant_timezone)
@@ -616,7 +641,7 @@ async def overview(
 
     client_company = None
     if ctx.is_client_viewer:
-        client_company, services_by_office = await _client_contract_scope(db, ctx, today=today)
+        client_company, services_by_office = await _client_contract_scope(db, ctx, today=today, instant=now_utc)
     else:
         allowed = _assert_internal_portal_scope(ctx)
         services_by_office = {}
@@ -648,6 +673,12 @@ async def overview(
     service_metrics_by_code: dict[str, _ServiceMetrics] = {
         code: {
             "service_line": code,
+            "need": 0,
+            "filled": 0,
+            "shortfall": 0,
+            "replacement_bko": 0,
+            "estimated": False,
+            "verified_outputs": 0,
             "scheduled_count": 0,
             "on_duty_count": 0,
             "late_count": 0,
@@ -678,6 +709,32 @@ async def overview(
         for office in offices
     ]
 
+    # Compare every date against the same instant, including sites across midnight.
+    starts = {
+        site.id: datetime.combine(now_utc.astimezone(local_zone(site.timezone)).date(),
+                                  time.min, tzinfo=local_zone(site.timezone))
+        for site in offices
+    } if client_company else {}
+
+    def per_site(column, values, fallback, sql_type):
+        if not values:
+            return fallback
+        if len(set(values.values())) == 1:
+            return next(iter(values.values()))
+        # Bind explicit SQL types for CASE, including timezone-aware datetime subclasses.
+        return case(
+            {key: literal(value, type_=sql_type) for key, value in values.items()},
+            value=column,
+        )
+
+    def day_at(column):
+        return per_site(column, {key: value.date() for key, value in starts.items()}, today, Date())
+
+    def in_day(timestamp, column):
+        start = per_site(column, starts, today_start, DateTime(timezone=True))
+        end = per_site(column, {key: value + timedelta(days=1) for key, value in starts.items()}, next_day_start, DateTime(timezone=True))
+        return and_(timestamp >= start, timestamp < end)
+
     roster_rows: list[dict] = []
     if office_ids:
         roster_stmt = (
@@ -693,7 +750,7 @@ async def overview(
             .where(
                 RosterAssignment.organization_id == ctx.organization_id,
                 RosterAssignment.office_id.in_(office_ids),
-                RosterAssignment.duty_date == today,
+                RosterAssignment.duty_date == day_at(RosterAssignment.office_id),
                 RosterAssignment.status != "cancelled",
                 Employee.organization_id == ctx.organization_id,
                 Employee.deleted_at.is_(None),
@@ -729,7 +786,8 @@ async def overview(
         )
     on_duty: list[dict] = []
     if office_ids and ctx.is_client_viewer:
-        await _contract_counts(db, roster_stmt, attendance_stmt, services_by_office, service_metrics_by_code)
+        await _contract_counts(db, roster_stmt, attendance_stmt, services_by_office, service_metrics_by_code, client_company, day_at(AttendanceRecord.office_id))
+        await live_metrics(db, client_company, day_at, now_utc, office_by_id, services_by_office, service_metrics_by_code)
     elif office_ids:
         roster_stmt = roster_stmt.order_by(RosterAssignment.planned_start.asc()).limit(500)
         attendance_stmt = attendance_stmt.order_by(AttendanceRecord.actual_check_in.desc()).limit(200)
@@ -795,8 +853,7 @@ async def overview(
                 .where(
                     PatrolScan.organization_id == ctx.organization_id,
                     PatrolScan.office_id.in_(security_office_ids),
-                    PatrolScan.scanned_at >= today_start,
-                    PatrolScan.scanned_at < next_day_start,
+                    in_day(PatrolScan.scanned_at, PatrolScan.office_id),
                 )
                 .group_by(PatrolScan.finding_status)
             )
@@ -864,8 +921,10 @@ async def overview(
                 CleaningAreaAssignment.office_id.in_(cleaning_office_ids),
                 CleaningAreaAssignment.status == "active",
                 RosterAssignment.organization_id == ctx.organization_id,
-                RosterAssignment.duty_date == today,
-                RosterAssignment.status != "cancelled",
+                RosterAssignment.duty_date == day_at(RosterAssignment.office_id),
+                RosterAssignment.office_id == CleaningAreaAssignment.office_id,
+                RosterAssignment.service_line == "cleaning",
+                RosterAssignment.status.not_in(("cancelled", "replaced")),
             )
         )
         cleaning_metrics["cleaning_area_assignment_count_today"] = (
@@ -881,7 +940,17 @@ async def overview(
             .where(
                 CleaningActivity.organization_id == ctx.organization_id,
                 CleaningActivity.activity_type == "issue",
+                in_day(CleaningActivity.created_at, CleaningAreaAssignment.office_id),
                 CleaningActivity.status.in_(("open", "acknowledged")),
+                CleaningAreaAssignment.roster_assignment_id.in_(
+                    select(RosterAssignment.id).where(
+                        RosterAssignment.organization_id == ctx.organization_id,
+                        RosterAssignment.office_id == CleaningAreaAssignment.office_id,
+                        RosterAssignment.service_line == "cleaning",
+                        RosterAssignment.duty_date == day_at(RosterAssignment.office_id),
+                        RosterAssignment.status.not_in(("cancelled", "replaced")),
+                    )
+                ),
                 CleaningAreaAssignment.organization_id == ctx.organization_id,
                 CleaningAreaAssignment.office_id.in_(cleaning_office_ids),
             )
@@ -904,12 +973,14 @@ async def overview(
                 )
                 .where(
                     CleaningActivity.organization_id == ctx.organization_id,
-                    CleaningActivity.created_at >= today_start,
-                    CleaningActivity.created_at < next_day_start,
+                    in_day(CleaningActivity.created_at, CleaningAreaAssignment.office_id),
                     CleaningAreaAssignment.organization_id == ctx.organization_id,
                     CleaningAreaAssignment.office_id.in_(cleaning_office_ids),
                     RosterAssignment.organization_id == ctx.organization_id,
-                    RosterAssignment.duty_date == today,
+                    RosterAssignment.duty_date == day_at(RosterAssignment.office_id),
+                    RosterAssignment.office_id == CleaningAreaAssignment.office_id,
+                    RosterAssignment.service_line == "cleaning",
+                    RosterAssignment.status.not_in(("cancelled", "replaced")),
                 )
                 .group_by(CleaningActivity.activity_type)
             )
@@ -921,7 +992,8 @@ async def overview(
                 cleaning_metrics["cleaning_inspection_count_today"] += count
 
     billing_reports: list[dict] = []
-    if office_ids and enabled("billing"):
+    # Approval alone does not establish publication or a Finance grant.
+    if office_ids and enabled("billing") and not ctx.is_client_viewer:
         billing_stmt = (
             select(BillingRun)
             .where(
@@ -973,11 +1045,25 @@ async def overview(
                 )
 
     for metric in service_metrics_by_code.values():
+        if ctx.is_client_viewer:
+            metric["coverage_pct"] = (
+                round(100 * metric["filled"] / metric["need"], 1) if metric["need"] else None
+            )
+            continue
         scheduled = metric["scheduled_count"]
         metric["coverage_pct"] = (
             min(100, round(100 * metric["on_duty_count"] / scheduled, 1)) if scheduled else None
         )
     now = datetime.now(UTC)
+    pic_access = {}
+    if ctx.pic_contract_id:
+        from app.models.pic import PicRequest
+        grant = await db.scalar(select(PicRequest).where(
+            PicRequest.user_id == ctx.user.id, PicRequest.contract_id == ctx.pic_contract_id,
+            PicRequest.status == "approved",
+        ))
+        if grant:
+            pic_access = {"pic_profile": grant.profile, "pic_delegate": grant.operation == "delegate"}
     present_count = len(on_duty)
     expected_count = sum(row["status"] in {"assigned", "checked_in"} for row in roster_rows)
     late_count = sum(row["late"] for row in on_duty)
@@ -1007,6 +1093,7 @@ async def overview(
         "patrol_logs": [] if ctx.is_client_viewer else patrol_logs,
         "billing_reports": billing_reports,
         "access": {
+            **pic_access,
             "scope": "client_contract" if ctx.is_client_viewer else "scoped",
             "office_ids": [str(current_office_id) for current_office_id in office_ids],
             "read_only": True,

@@ -23,6 +23,20 @@ angka tersebut sebagai jumlah karyawan unik atau menganggapnya jumlah hadir.
 Permintaan pengganti tidak menciptakan driver cadangan. Pengaduan dan skor
 tidak menjatuhkan sanksi.
 
+## Batas pengalihan per organisasi
+
+API membaca `DRIVER_OUTSOURCING_PILOT_IDS` sebagai daftar JSON UUID organisasi penyedia.
+Nilai bawaan `[]` menutup pengalihan baru di luar lingkungan development dan test.
+Daftar berisi UUID membatasi pengalihan di semua lingkungan. Samakan konfigurasi
+kedua server. Setelah bukti P0 ditinjau dan disetujui, pengelola rilis dapat
+mendaftarkan organisasi yang disetujui. Pratinjau dan permintaan aktivasi
+memeriksa batas ini. Hak Super Admin dan pemeriksaan data tetap diperlukan.
+
+Daftar ini terpisah dari `CLIENT_PORTAL_PILOT_IDS` yang berisi UUID perusahaan
+klien. Menghapus organisasi dari daftar menghentikan izin pengalihan baru.
+Organisasi yang sudah beralih tetap memakai mode outsourcing. Pertahankan
+riwayat dan gunakan prosedur pemulihan bila ditemukan masalah.
+
 ## Urutan aktivasi untuk pengujian
 
 1. Siapkan salinan lingkungan terisolasi dengan akun dan identitas sintetis.
@@ -92,3 +106,32 @@ lembur, dan tarif lembur hanya berlaku pada menit yang disetujui. Pembulatan
 ke rupiah dilakukan sekali per rekap. Contoh 540 menit kerja, 60 menit
 kandidat dan 30 menit disetujui pada tarif Rp20.000 dan Rp30.000 menghasilkan
 Rp175.000. Estimasi hanya untuk HR dan tidak mengubah payroll atau membuat faktur.
+
+## Pemeriksaan ulang tiket 74
+
+Pada uji terisolasi, aktifkan kebijakan kontrak untuk organisasi sintetis saja.
+Selain durasi kerja, HR dapat memilih ambang peringatan 2–31 hari beruntun.
+Kolom kosong menonaktifkan peringatan ini. Aturan dibekukan saat absen masuk.
+Pergantian tanggal tengah sif tidak menambah hari. Beberapa sesi satu tanggal
+kerja dihitung sekali. Peringatan tidak menutup tugas atau mengurangi upah.
+
+Pengajuan sakit dapat masuk sebelum bukti diterima. HR organisasi atau Super
+Admin selain pemohon mencatat penerimaan bukti di halaman cuti. Periksa bukti
+melalui saluran resmi organisasi. Sistem mencatat waktu dan pelaku, tanpa
+menyimpan berkas medis. Tindakan tersebut tidak mengubah keputusan izin.
+Pengajuan sakit yang masih menunggu pada hari tanpa kehadiran menahan pembuatan
+atau konfirmasi rekap terkait sampai petugas menyelesaikan pengajuan.
+
+Jalankan migrasi sampai 0128_sick_receipt dan sinkronkan hak database sebelum
+memulai worker. Draf setelah cutoff memerlukan CLIENT_DOCUMENTS_ENABLED.
+Pengiriman pengingat PIC mengikuti CLIENT_PORTAL_ENABLED dan daftar pilot.
+Kedua server harus menggunakan konfigurasi yang sama. Worker memerlukan INSERT
+pada driver_files. API dan worker menggunakan kunci transaksi PostgreSQL yang
+sama untuk mencegah draf ganda. Worker tidak memerlukan UPDATE pada kontrak.
+
+Regresi otomatis meliputi eskalasi 15/30/60, proses berulang, hari belum
+terverifikasi, SIM tidak berlaku, tinjauan cutoff, verifikasi BKO, koreksi
+setelah ekspor, penggantian dokumen dan batas kontrak. Untuk menutup P0,
+sertakan hasil perangkat fisik, pengiriman SOS aktual, uji perpindahan
+antarserver dan persetujuan pemilik layanan. Hentikan pilot bila satu
+pemeriksaan gagal. Jangan menghapus catatan atau menurunkan skema berisi data.

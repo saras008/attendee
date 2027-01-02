@@ -1,10 +1,12 @@
 from dataclasses import replace
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import or_, select
 
-from app.models.entities import ClientCompany, ClientCompanyUser, ClientServiceContract as Contract, Office
+from app.core.release_features import portal_pilot_scope
+from app.models.entities import ClientCompany, ClientCompanyUser, Office
+from app.models.entities import ClientServiceContract as Contract
 from app.phase6.report_modes import report_permissions
 
 
@@ -19,7 +21,7 @@ async def access(db, ctx, org):
     ctx = local_context(ctx)
     if not ctx.is_client_viewer:
         return report_permissions(ctx)["reports.read"], False
-    today = datetime.now(timezone.utc).astimezone(ZoneInfo(org.timezone)).date()
+    today = datetime.now(UTC).astimezone(ZoneInfo(org.timezone)).date()
     lines = set(await db.scalars(active_contracts(ctx, org, today).with_only_columns(Contract.service_line)))
     if org.driver_outsourcing and await settlement_contracts(db, ctx, org, today):
         lines.add("driver")
@@ -36,6 +38,11 @@ def active_contracts(ctx, org, today):
                    Office.status == "active", Office.deleted_at.is_(None),
                    Contract.status == "active", Contract.start_date <= today,
                    or_(Contract.end_date.is_(None), Contract.end_date >= today)))
+    if ctx.pic_contract_id:
+        stmt = stmt.where(Contract.id == ctx.pic_contract_id)
+    pilots = portal_pilot_scope()
+    if pilots is not None:
+        stmt = stmt.where(Contract.client_company_id.in_(pilots))
     if offices:
         stmt = stmt.where(Office.id.in_(offices))
     return stmt
@@ -52,6 +59,11 @@ async def settlement_contracts(db, ctx, org, today):
         ClientCompanyUser.client_company_id == Contract.client_company_id).where(
         ClientCompanyUser.organization_id == org.id, ClientCompanyUser.user_id == ctx.user.id,
         Contract.end_date < today)
+    if ctx.pic_contract_id:
+        stmt = stmt.where(Contract.id == ctx.pic_contract_id)
+    pilots = portal_pilot_scope()
+    if pilots is not None:
+        stmt = stmt.where(Contract.client_company_id.in_(pilots))
     if offices:
         stmt = stmt.where(Contract.office_id.in_(offices))
     return {c.id for c in await db.scalars(stmt)

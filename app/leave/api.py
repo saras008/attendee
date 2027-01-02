@@ -1,5 +1,5 @@
 from datetime import date
-from typing import Literal
+from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, Request
@@ -61,6 +61,19 @@ async def list_requests(
         db, ctx, status=status, employee_id=employee_id, review_stage=review_stage, offset=offset, limit=limit,
     )
     return await service.request_responses(db, ctx, leaves)
+
+
+@router.post("/requests/{request_id}/proof-received", response_model=LeaveRequestResponse)
+async def receive_sick_proof(
+    request_id: UUID,
+    request: Request,
+    ctx: Annotated[TenantContext, Depends(get_tenant_context)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+):
+    leave = await service.receive_sick_proof(db, ctx, request_id, request)
+    result = (await service.request_responses(db, ctx, [leave]))[0]
+    await db.commit()
+    return result
 
 
 @router.get("/requests/{request_id}", response_model=LeaveRequestResponse)

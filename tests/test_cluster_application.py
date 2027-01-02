@@ -37,7 +37,7 @@ def test_secondary_verifies_database_server_identity():
 async def test_secondary_only_serves_matching_healthy_cluster(monkeypatch):
     cache = AsyncMock()
     cache.__aenter__.return_value = cache
-    monkeypatch.setattr(mirror, "get_rate_limit_pool", lambda: None)
+    monkeypatch.setattr(mirror, "get_maintenance_pool", lambda: None)
     monkeypatch.setattr(mirror, "Redis", lambda **kwargs: cache)
     monkeypatch.setattr(mirror.maintenance, "status", lambda settings: {"state": "normal"})
     cfg = main.settings.model_copy(

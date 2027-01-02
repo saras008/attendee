@@ -11,15 +11,27 @@ from app.core.exceptions import ForbiddenError
 from app.driver.alerts import show
 from app.driver.policy import require_enabled
 from app.driver.reviews import values
-from app.driver.scope import reviewers
+from app.driver.scope import monitor_enabled, reviewers
 from app.driver.trips import context, database, driver
 from app.models.entities import (
-    AttendanceBreak, AttendanceEvent, AttendanceRecord as Record, ClientCompany, ClientServiceContract,
-    DriverCorrection, DriverOrder, DriverTrip, DriverVehicle,
-    DriverAlert, DriverPermit, Employee, EmployeeOffice, Office, ReportOvertimeRequest as OT,
+    AttendanceBreak,
+    AttendanceEvent,
+    ClientCompany,
+    ClientServiceContract,
+    DriverAlert,
+    DriverCorrection,
+    DriverOrder,
+    DriverPermit,
+    DriverTrip,
+    DriverVehicle,
+    Employee,
+    EmployeeOffice,
+    Office,
 )
-from app.phase6.overtime_evidence import stale
+from app.models.entities import AttendanceRecord as Record
+from app.models.entities import ReportOvertimeRequest as OT
 from app.phase6.driver_overtime import cutoff_due, eligible
+from app.phase6.overtime_evidence import stale
 
 router = APIRouter()
 
@@ -60,6 +72,15 @@ async def personal(ctx=context, db=database):
 @router.get("/monitor")
 async def monitor(ctx=context, db=database, client_id: UUID | None = None):
     org = await require_enabled(db, ctx.organization_id)
+    if not await monitor_enabled(db, ctx, org):
+        if ctx.roles == {"supervisor"} or ctx.roles == {"supervisor", "employee"}:
+            # Preserve the empty-team response for unassigned supervisors.
+            return {
+                "clients": [], "other_sos_count": 0, "journeys": [], "temporary": [],
+                "kinds": [], "as_of": utcnow(), "sos": [], "contracts": [], "drivers": [],
+                "orders": [], "issues": [], "overtime": [], "pending_orders": 0,
+            }
+        raise ForbiddenError("Akses pengawasan Driver ditolak.")
     scope = await reviewers(db, ctx)
     hr = ctx.user.id in scope.hr
     if not hr and not any(ctx.user.id in group for group in scope.office.values()):
@@ -86,6 +107,10 @@ async def monitor(ctx=context, db=database, client_id: UUID | None = None):
         ClientCompany.id == contract.client_company_id).where(contract.organization_id == org.id,
         contract.service_line == "driver", ClientCompany.organization_id == org.id)
     if org.driver_outsourcing:
+        catalog = catalog.where(
+            contract.status == "active", ClientCompany.status == "active",
+            contract.start_date <= today, or_(contract.end_date.is_(None), contract.end_date >= today),
+        )
         if not hr:
             catalog = catalog.where(contract.id.in_(
                 [UUID(key) for key, supervisor in scope.contracts.items() if supervisor == ctx.user.id]

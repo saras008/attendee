@@ -43,4 +43,6 @@ Ikuti [prosedur perubahan](../implementation-plan.md) bila skema atau kontrak be
 
 ## Comments
 
-Kontrak sebelum implementasi · Pemeriksa lokal membaca register bukti tersanitasi, pasangan staging 01 serta CSV asli 33. Hasil JSON tunda menjadi bawaan. Tujuh rujukan keputusan Q78 harus terikat ke sidik lingkup, versi dan bukti yang sama. Keputusan akhir pemilik produk dicatat setelah fungsi lain. Keluaran untuk 04 berisi decision, blockers, organization, sites, owner, max_participants, candidate, build, version, scope_sha256, approval_ref. Tanpa API baru, aktivasi atau pengiriman.
+Kontrak sebelum implementasi · Pemeriksa lokal membaca register bukti tersanitasi, pasangan staging 01 serta CSV asli 33. Hasil JSON tunda menjadi bawaan. Tujuh rujukan keputusan Q78 harus terikat ke sidik lingkup, versi dan bukti yang sama. Keputusan akhir pemilik produk dicatat setelah fungsi lain. Keluaran untuk 04 berisi decision, blockers, organization, sites, owner, max_participants, candidate, build, version, scope_sha256, approval_ref, approved_at. Tanpa API baru, aktivasi atau pengiriman.
+
+[Gelombang 15](../regression-wave15.md) · Waktu izin terikat keputusan produk. Perubahan bukti membatalkan persetujuan simulasi.

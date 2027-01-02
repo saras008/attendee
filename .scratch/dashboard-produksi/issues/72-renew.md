@@ -1,6 +1,6 @@
 # 72 · Kelola akhir kontrak
 
-Status: needs-triage
+Status: ready-for-agent
 
 Prioritas: P1 · Fase 7 · Lingkup modul terkait
 
@@ -23,8 +23,8 @@ Pertahankan versi efektif sesuai ADR 0033 dan gunakan waktu lokasi. Batasi perub
 ## Verifikasi
 
 - [ ] Reproduksi kondisi awal menggunakan contoh sintetis. Jika sudah terpenuhi, lampirkan regresi tanpa mengulang implementasi.
-- [ ] Hari setelah berakhir menolak monitoring langsung dan setelah masa penyelesaian akses lama ditutup.
-- [ ] Uji kontrak mendatang, kontrak berakhir dan amandemen tengah periode.
+- [x] Hari setelah berakhir menolak monitoring langsung dan setelah masa penyelesaian akses lama ditutup.
+- [x] Uji kontrak mendatang, kontrak berakhir dan amandemen tengah periode.
 - [ ] Penuhi [definisi selesai](../acceptance-criteria.md) dan perbarui [pelacak](../implementation-progress.md).
 
 ## Risiko dan pemulihan
@@ -37,6 +37,6 @@ Jika hasil menyimpang dari syarat di atas, tahan aktivasi. Tahan penerbitan vers
 
 ## Bukti penyelesaian
 
-Belum dilampirkan. Isi versi, lingkungan, langkah dan hasil aktual, tautan bukti tersamarkan, risiko tersisa dan peninjau.
+[Bukti lokal dan batas aktivasi](../fase-7/akhir-72.md)
 
 ## Comments

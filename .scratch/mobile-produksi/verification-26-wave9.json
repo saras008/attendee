@@ -1,0 +1,69 @@
+{
+  "incident_utc": "2027-01-01T15:15:39.265743+00:00",
+  "environment": "local_synthetic",
+  "tables": 42,
+  "rpo_seconds": 59.075,
+  "rto_seconds": 439.873,
+  "proofs": 1,
+  "missing": 0,
+  "duplicates": 0,
+  "old_rejected": true,
+  "tampered_rejected": true,
+  "rejected_divergence": [
+    "evidence",
+    "identity",
+    "receipt"
+  ],
+  "standby_delay_withheld": true,
+  "prior_sessions_revoked": true,
+  "pitr": true,
+  "ready": true,
+  "initial_not_ready": 2,
+  "budgets_seconds": {
+    "transactions": [
+      300,
+      3600
+    ],
+    "evidence": [
+      900,
+      7200
+    ],
+    "dashboard": [
+      300,
+      3600
+    ],
+    "history": [
+      86400,
+      14400
+    ],
+    "payroll_billing": [
+      300,
+      7200
+    ]
+  },
+  "secondary_copy": true,
+  "class_seconds": {
+    "transactions": [
+      59.075,
+      350.211
+    ],
+    "evidence": [
+      59.075,
+      350.719
+    ],
+    "dashboard": [
+      59.075,
+      439.873
+    ],
+    "history": [
+      58.549,
+      350.741
+    ],
+    "payroll_billing": [
+      58.411,
+      350.763
+    ]
+  },
+  "passed": true,
+  "script_sha256": "f05e91c425a2fa4eb5dbd841d7dfb80e0b173c04270e34bf0fac7e924e427a6b"
+}

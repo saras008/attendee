@@ -1,8 +1,10 @@
 """Exercise both data planes on an isolated Docker network. No host ports or live env."""
 
+import argparse
 import base64
 import json
 import os
+import platform
 import secrets
 import shutil
 import subprocess
@@ -53,7 +55,7 @@ def wait(probe):
     raise RuntimeError("Timeout waiting for synthetic replica or writer")
 
 
-def main(folder):
+def main(folder, *, native=False):
     project = "failover" + secrets.token_hex(8)
     subnet = f"10.{secrets.randbelow(240) + 10}.{secrets.randbelow(240)}"
     a, b = subnet + ".2", subnet + ".3"
@@ -131,6 +133,13 @@ def main(folder):
         if not primary:
             pg["environment"]["CLUSTER_TEST_FAST_CHECKPOINT"] = "1"
         pg["volumes"] = [f"{prefix}pg:{database}"]
+        if native:
+            pg.pop("build", None)
+            pg["image"] = "attendance-capacity-postgis:16"
+            pg["pull_policy"] = "never"
+            pg["entrypoint"] = ["/bin/sh", "/opt/cluster-db.sh"]
+            for script in ("cluster-db.sh", "receipt.sh"):
+                pg["volumes"].append(f"{folder}/docker/{script}:/opt/{script}:ro")
         pg["networks"] = {"default": {"ipv4_address": ip}}
         cache["network_mode"] = "service:" + prefix + "pg"
         cache["volumes"] = [
@@ -224,6 +233,14 @@ def main(folder):
         slot("a")
         redis("a", "HSET", "feature_flags", "probe", "before")
         wait(lambda: synced("b") and verify("b", "before"))
+        if native:
+            machines = {"arm64": "aarch64", "aarch64": "aarch64", "x86_64": "x86_64"}
+            expected = machines.get(platform.machine())
+            for node in ("a", "b"):
+                version = sql(node, "SELECT version();")
+                if not expected or f" on {expected}-" not in version:
+                    raise RuntimeError("PostgreSQL is not native to the test host")
+                print(f"{node}: {version}", flush=True)
         print("Both markers replicated, fencing initial writer", flush=True)
         start = time.monotonic()
         compose("stop", "acache", "apg")
@@ -296,5 +313,8 @@ def main(folder):
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--native", action="store_true")
+    args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="cluster-drill-") as tmp:
-        main(Path(tmp))
+        main(Path(tmp), native=args.native)

@@ -46,3 +46,11 @@ Belum diverifikasi. Catat revisi, lingkungan, hasil aktual dibanding target, tau
 Kontrak sebelum implementasi · CI baca-saja menjalankan pekerjaan backend, frontend, mobile, keamanan, build dan rollback sementara. Bukti CI mengikat revisi induk dan submodul. Pemeriksa lokal mencocokkan pasangan APK/AAB staging terverifikasi, sidik sertifikat staging tepercaya, hasil UAT 33 dan revisi dengan bukti CI. Permintaan tinjauan manual dibatasi main dan lingkungan persetujuan terpisah. Kegagalan, hasil kosong atau revisi berbeda menahan proses. Tidak ada hak publikasi, perubahan API atau persetujuan produksi otomatis.
 
 [Hasil latihan dan prosedur tinjauan](../verification-27.md).
+
+[Gelombang 15](../regression-wave15.md) · Perintah CI dan pengikatan dua persetujuan diuji lokal. Jalankan pipeline resmi untuk kandidat.
+
+[Gelombang 16 · Audit deployment dan login 2FA](../deploy-wave16.md).
+
+[Gelombang 17](../handoff-wave17.md) · Paket deployment offline dan lembar keputusan 24 baris tersedia. Seluruh persetujuan masih tertahan.
+
+[Gelombang 18](../audit-wave18.md) · Audit lokal dan pemeriksaan deployment selesai. Rilis ditahan.
