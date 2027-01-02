@@ -1,1 +1,1 @@
-from app.services import audit_service
+"""Import individual services on demand so offline tools do not initialize the database."""

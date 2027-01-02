@@ -14,7 +14,8 @@ httpx>=0.28,<1.0
 pytest>=9.0.3,<10
 pytest-asyncio>=1.3,<2
 numpy>=2.0,<3.0
-Pillow>=13.0,<14
+# Upstream fix for GHSA-rr9w-vmjp-9cg9 pending a patched PyPI release.
+Pillow @ https://codeload.github.com/python-pillow/Pillow/tar.gz/f1d7ae17507a9131ee5f7599dd045a6ef4d40e08#sha256=df52016021bf423b62e56a09d5feb303d3ff429c320df4b2dbe7dff6bff25e05
 opencv-python-headless>=4.10,<5.0
 onnxruntime>=1.19,<2.0
 cryptography>=50,<51
