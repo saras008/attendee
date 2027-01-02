@@ -38,6 +38,11 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.14"
+      - &pillow-deps
+        name: Install image codec headers for patched Pillow
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libjpeg-dev zlib1g-dev libwebp-dev libfreetype-dev libtiff-dev libopenjp2-7-dev liblcms2-dev
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
@@ -101,6 +106,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.14"
+      - *pillow-deps
       - name: Check Flutter requests against local FastAPI before building
         working-directory: .
         run: |
@@ -151,6 +157,7 @@ jobs:
         with:
           channel: stable
           flutter-version: "3.50.1"
+      - *pillow-deps
       - name: Install audit tools
         run: pip install -r requirements-dev.txt
       - run: bash scripts/scan_dependencies.sh
@@ -165,6 +172,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.14"
+      - *pillow-deps
       - run: python -m pip install -r requirements.txt
       - name: Check release, pilot decisions and scale scheduling
         run: >-
@@ -206,6 +214,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
+      - *pillow-deps
       - run: python -m pip install -r requirements.txt
       - name: Check attendance, SOS, isolation, feature gates and migration compatibility
         run: |
