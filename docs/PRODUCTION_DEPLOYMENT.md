@@ -6,7 +6,7 @@ For synthetic dashboard verification use the [separate staging runbook](dashboar
 Keep its Compose project, credentials, local evidence and database separate from this deployment.
 
 Use a dedicated Linux primary and a physical standby on another host. The deployment
-operator must have the approved revision and either a trusted CI receipt or a [signed local verification](MANUAL_DEPLOYMENT.md). Ordinary
+operator must have the approved revision and its trusted CI receipt. Ordinary
 `docker compose up` is a development command. Keep the public route closed
 until all checks pass. The CLI below always selects the local default Docker context.
 
@@ -238,7 +238,7 @@ Verify public TLS, the deployed BFF and cross-host recovery separately.
 
 ## Step 6 — Initialize once and release
 
-For manual deployment, follow [local verification and signing](MANUAL_DEPLOYMENT.md) for both initialize and release. For the CI path, use the protected CI artifact for the reviewed main revision. The CLI checks
+Use the protected CI artifact for the reviewed main revision. The CLI checks
 job results and Git identities. It does not authenticate the artifact issuer
 or prove independent approval. Confirm the approved SHA through the release
 record, verify artifact provenance, and require independent review before running.

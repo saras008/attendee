@@ -87,10 +87,6 @@ if [[ "${1:-}" == "--receipt-drill" || -n "${RECOVERY_DRILL:-}" ]]; then
   set -- tests/test_guard_routes.py::test_sos_receipt_after_standby_timeout
 fi
 db_image=postgis/postgis:16-3.5
-if [[ "${1:-}" == --manual-backend ]]; then
-  [[ ${ATTENDANCE_DISPOSABLE_VM:-} == 1 && ! -e /etc/smart-attendance ]] || exit 2
-  db_image=postgis/postgis:16-3.4
-fi
 if [[ "${CAPACITY_TIERS:-}" == native* ]]; then
   db_image=attendance-capacity-postgis:16
   command -v haproxy >/dev/null || { echo "Local HAProxy required" >&2; exit 2; }
@@ -141,18 +137,6 @@ for i in {1..60}; do
 done
 docker exec "$cid" psql -v ON_ERROR_STOP=1 -U postgres -d attendance_test \
   -c "COMMENT ON DATABASE attendance_test IS 'disposable:$marker'" >/dev/null
-if [[ "${1:-}" == --manual-backend ]]; then
-  export APP_ENV=test RATE_LIMIT_ENABLED=false FIXTURE_DB_MARKER="$marker"
-  export DATABASE_URL="postgresql+asyncpg://postgres:$POSTGRES_PASSWORD@127.0.0.1:$port/attendance_test"
-  export REDIS_URL=redis://127.0.0.1:1/0
-  SECRET_KEY=$(openssl rand -hex 32)
-  BOOTSTRAP_ADMIN_PASSWORD=$(openssl rand -hex 32)
-  export SECRET_KEY BOOTSTRAP_ADMIN_PASSWORD
-  "$py" -m alembic upgrade head
-  "$py" -m alembic current --check-heads
-  "$py" -m pytest -q --tb=short -p no:randomly
-  exit 0
-fi
 if [[ "$restore_passkey" == 1 ]]; then
   PASSKEY_RESTORE_CID=$(docker run --rm -d --pull=never --tmpfs /var/lib/postgresql/data:rw \
     -p 127.0.0.1::5432 -e POSTGRES_PASSWORD -e POSTGRES_DB=postgres "$db_image")
@@ -206,7 +190,7 @@ with tempfile.TemporaryDirectory(prefix="attendance-fixture-") as work:
     Path(work, "scripts").mkdir(exist_ok=True)
     for helper in ("provision_security.py", "pilot_feed.py", "pilot_metrics.py", "pilot_staging.py", "mobile_uat.py", "release_review.py", "scale_mobile.py",
                    "pilot_readiness.py", "pilot_rollout.py", "check_receipt_stack.py",
-                   "drill_receipt_tls.py", "production_compose.py", "manual_verify.py", "check_cluster_promotion.py",
+                   "drill_receipt_tls.py", "production_compose.py", "check_cluster_promotion.py",
                    "compare_sync.py", "staging_capacity.py", "test-isolated.sh",
                    "check_native_postgres.py", "check_cluster_capacity.py"):
         shutil.copy(Path("scripts", helper), Path(work, "scripts"))

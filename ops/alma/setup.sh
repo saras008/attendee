@@ -6,8 +6,6 @@ etc=/etc/smart-attendance
 repo=https://github.com/saras008/attendee.git
 action=${1:-help}
 fail() { echo "$*" >&2; exit 1; }
-[[ $# == 1 || ( $# == 2 && $2 == --manual ) ]] || fail "Gunakan satu aksi dan opsi --manual bila diperlukan"
-manual=${2:-}
 case "$action" in
   prepare|check|initialize|up|status) ;;
   *) fail "setup.sh prepare | check | initialize | up | status";;
@@ -17,7 +15,6 @@ cd "$etc"
 if [[ -f production.env && ! -e replica.env ]]; then
   role=primary; ipaddr=192.168.20.2
 elif [[ -f replica.env && ! -e production.env ]]; then
-  [[ -z $manual ]] || fail "Opsi --manual hanya untuk primary"
   role=replica; ipaddr=192.168.20.3
 else
   fail "Pasang hanya paket untuk host ini"
@@ -88,10 +85,7 @@ if [[ $action == up ]]; then
   action=release
   [[ -s backups/health/health.json ]] || fail "Backup terverifikasi belum tersedia"
 fi
-if [[ $manual == --manual ]]; then
-  [[ -s $etc/manual-approval.sig ]] || fail "Pasang tanda tangan verifikasi lokal"
-  args+=(--approved-revision "$sha" --manual-signature "$etc/manual-approval.sig")
-elif [[ $action != check ]]; then
+if [[ $action != check ]]; then
   [[ -s $etc/ci-receipt.json ]] || fail "Pasang artifact CI resmi"
   args+=(--approved-revision "$sha" --ci-receipt "$etc/ci-receipt.json")
 fi
