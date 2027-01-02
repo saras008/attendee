@@ -8,6 +8,7 @@ import tempfile
 from pathlib import Path
 
 from generate import HERE, generate, read, save
+from randomize import generate as replace_secrets
 
 repo = Path(sys.argv[1]).resolve()
 with tempfile.TemporaryDirectory() as tmp:
@@ -49,6 +50,12 @@ with tempfile.TemporaryDirectory() as tmp:
     for folder, name in [(p, "production.env"), (r, "replica.env")]:
         path = folder / name
         path.write_text(path.read_text().replace("/etc/smart-attendance", str(folder)))
+    prod = p / "production.env"
+    receipt = root / "storage/database-backup/.env.receipts"
+    updated, dsn = replace_secrets(prod.read_bytes(), receipt.read_bytes())
+    prod.write_bytes(updated)
+    receipt.write_bytes(dsn)
+    (r / "replica/replica.pass").write_text(read(prod)["ATTENDANCE_REPLICA_PASSWORD"] + "\n")
     for cmd in [
         [
             sys.executable,

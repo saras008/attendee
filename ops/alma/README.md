@@ -39,6 +39,18 @@ Primary membaca production.env, primary/{server.key,server.crt,standby-ca.crt}, 
 
 prepare pada primary mengatur pemilik alert.token, direktori backups/database, backups/health dan health.json bila tersedia ke UID/GID 10001 untuk bind mount. File privat memakai mode 0600 dan direktori backup 0700. Sertifikat CA publik standby-ca.crt memakai mode 0644. Tidak ada chown rekursif. Proses aplikasi tetap memakai UID container 10001. Periksa pemetaan UID, ACL dan izin akses storage sebelum menjalankan. Pastikan tidak ada user lokal tak tepercaya dengan UID 10001. Jalankan check untuk validasi tanpa perubahan permission.
 
+## Opsional sebelum initialize pertama — ganti semua nilai acak production.env
+
+Hanya untuk instalasi kosong tanpa database, data terenkripsi, atau backup yang harus dipulihkan. Jalankan sekali pada primary setelah verifikasi fingerprint SSH Server 2 dan sebelum initialize. Skrip memerlukan SSH root yang sudah terotorisasi ke 192.168.20.3 untuk opsi sinkronisasi. Jangan mengaktifkan login root baru demi langkah ini. Skrip memeriksa volume dan kontainer lokal, tetapi tidak dapat mendeteksi data yang disimpan di luar host.
+
+```bash
+attendance-setup randomize --new-install --sync-replica
+```
+
+Atau jalankan file mandiri dari direktori paket dengan `python3.11 -I randomize.py --new-install --sync-replica`. Skrip memakai sumber acak OS untuk 11 nilai hex dan satu STORAGE_SECRET_KEY Base64, masing-masing 32 byte. Password backup disamakan dengan DSN di storage/database-backup/.env.receipts. Public key cutover, DATABASE_BACKUP_KEY, token monitoring, TLS, alamat, komentar dan fitur tidak diganti. File asli disimpan privat di /etc/smart-attendance/before-randomize dan replica/replica.pass.before-randomize. Simpan kredensial baru di vault. Jangan mencetak isi file ke terminal bersama.
+
+Jika SSH tidak tersedia, opsi --new-install saja mengubah primary. Samakan replica.pass melalui vault sebelum initialize. Jika penulisan ke replica gagal setelah primary berhasil, ulangi hanya `attendance-setup randomize --sync-replica`. Perubahan lintas host tidak atomik. Jika validasi lokal gagal, kedua file primary dipulihkan. Jangan menghapus penanda atau mengulang pembuatan secret setelah initialize.
+
 ## 3. Startup berurutan
 
 Unduh ci-receipt.json yang sesuai dari workflow ci untuk commit main yang sudah ditinjau. Verifikasi asalnya dan pasang di /etc/smart-attendance/ci-receipt.json pada primary dengan mode 0600. Isi SHA dengan commit yang disetujui pada kedua host. Jangan menyetujui HEAD secara otomatis.
@@ -80,7 +92,7 @@ Salin artifact ci-receipt.json dari CI terpercaya ke folder $HOME/attendance-pri
 ```bash
 ssh admin@192.168.20.2 'mkdir -m 700 attendance-stage'
 ssh admin@192.168.20.3 'mkdir -m 700 attendance-stage'
-scp -r setup.sh install.sh "$HOME/attendance-private/primary" admin@192.168.20.2:attendance-stage/
+scp -r setup.sh install.sh randomize.py "$HOME/attendance-private/primary" admin@192.168.20.2:attendance-stage/
 scp -r setup.sh install.sh "$HOME/attendance-private/replica" admin@192.168.20.3:attendance-stage/
 ```
 

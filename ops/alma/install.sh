@@ -27,5 +27,8 @@ else
   find "$etc" -type d -exec chmod 700 {} +
   find "$etc" -type f -exec chmod 600 {} +
 fi
+if [[ $1 == primary && -f randomize.py && ! -L randomize.py ]]; then
+  install -m 700 -o root -g root randomize.py /usr/local/bin/attendance-randomize
+fi
 install -m 755 -o root -g root setup.sh /usr/local/bin/attendance-setup
 echo "Jalankan /usr/local/bin/attendance-setup prepare sebagai root"

@@ -7,6 +7,11 @@ repo=https://github.com/saras008/attendee.git
 action=${1:-help}
 fail() { echo "$*" >&2; exit 1; }
 [[ $EUID == 0 ]] || fail "Jalankan sebagai root"
+if [[ $action == randomize ]]; then
+  [[ -f /usr/local/bin/attendance-randomize ]] || fail "Pasang randomize.py di primary dahulu"
+  shift
+  exec python3.11 -I /usr/local/bin/attendance-randomize "$@"
+fi
 case "$action" in
   prepare|check|initialize|up|status) ;;
   *) fail "attendance-setup prepare|check|initialize|up|status [--revision SHA]";;
