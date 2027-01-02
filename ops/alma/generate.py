@@ -2,12 +2,12 @@
 
 import base64
 import os
-from pathlib import Path
 import re
 import secrets
 import subprocess
 import sys
 import tempfile
+from pathlib import Path
 from urllib.parse import urlsplit
 
 HERE = Path(__file__).resolve().parent

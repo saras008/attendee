@@ -1,12 +1,13 @@
 """Only synthetic data and docker compose config, never starts services."""
 
 import base64
-from pathlib import Path
 import shutil
 import subprocess
 import sys
 import tempfile
-from generate import generate, HERE, read, save
+from pathlib import Path
+
+from generate import HERE, generate, read, save
 
 repo = Path(sys.argv[1]).resolve()
 with tempfile.TemporaryDirectory() as tmp:

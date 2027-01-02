@@ -279,6 +279,69 @@ def review(record, revision, mobile):
     )
 
 
+SIGNERS = Path("/etc/attendance-release/allowed_signers")
+
+
+def manual_payload(revision, mobile, origin):
+    return (
+        "attendance-release-v1\n"
+        f"main={revision}\nmobile={mobile}\norigin={origin}\n"
+        "verified=backend,frontend,mobile,security,recovery,staging\n"
+    ).encode("ascii")
+
+
+def check_signers():
+    require(SIGNERS.is_file(), "missing trusted manual signers")
+    for path in (SIGNERS.parent, SIGNERS):
+        metadata = path.lstat()
+        require(
+            not path.is_symlink() and metadata.st_uid == 0 and not metadata.st_mode & 0o022,
+            "manual signer policy must be protected by root",
+        )
+
+
+def verify_manual(signature, revision, mobile, origin):
+    check_signers()
+    require(signature.is_file() and not signature.is_symlink(), "missing manual signature")
+    result = subprocess.run(
+        [
+            "ssh-keygen",
+            "-Y",
+            "verify",
+            "-f",
+            str(SIGNERS),
+            "-I",
+            "attendance-release",
+            "-n",
+            "attendance-production-v1",
+            "-s",
+            str(signature.absolute()),
+        ],
+        check=False,
+        input=manual_payload(revision, mobile, origin),
+        capture_output=True,
+        timeout=15,
+        env={k: os.environ[k] for k in ("HOME", "PATH")},
+    )
+    require(result.returncode == 0, "invalid manual signature, revision or origin")
+
+
+def authorize(args):
+    revision = run(["git", "rev-parse", "HEAD"]).decode().strip()
+    require(args.approved_revision == revision, "approved revision required")
+    require(not run(["git", "status", "--porcelain", "--ignore-submodules=none"]), "dirty checkout")
+    mobile = mobile_revision(revision)
+    if args.manual_signature:
+        require(
+            run(["git", "submodule", "status", "--", "mobile"]).startswith(f" {mobile} ".encode()),
+            "initialize the pinned mobile submodule",
+        )
+        verify_manual(args.manual_signature, revision, mobile, args.expected_origin)
+    else:
+        require(args.ci_receipt, "CI receipt or manual signature required")
+        review(evidence_json(args.ci_receipt), revision, mobile)
+
+
 def runtime_probe(service):
     probe = "from app.core.config import get_settings; settings = get_settings()"
     if service == "migrate":
@@ -295,13 +358,17 @@ def main():
     parser.add_argument("mode", choices=["check", "initialize", "release"])
     parser.add_argument("--env-file", type=Path, required=True)
     parser.add_argument("--expected-origin", help="Independently approved HTTPS origin")
-    parser.add_argument("--ci-receipt", type=Path)
+    approval = parser.add_mutually_exclusive_group()
+    approval.add_argument("--ci-receipt", type=Path)
+    approval.add_argument(
+        "--manual-signature", type=Path, help="Signed local verification approval"
+    )
     parser.add_argument("--approved-revision")
     args = parser.parse_args()
     path = args.env_file.absolute()
     env = read_env(path)
     credentials(env)
-    if args.mode != "check":
+    if args.mode != "check" or args.manual_signature:
         require(args.expected_origin, "independently approved origin required")
     if args.expected_origin is not None:
         require(env["APP_URL"] == args.expected_origin, "approved origin mismatch")
@@ -317,16 +384,11 @@ def main():
         )
     actual = model["services"]["database-restore"]["environment"]
     require(all(actual.get(k) == v for k, v in restore.items()), "standby settings mismatch")
+    if args.mode != "check" or args.manual_signature:
+        authorize(args)
     if args.mode == "check":
         print("Production configuration passed offline checks. No services started.")
         return
-    revision = run(["git", "rev-parse", "HEAD"]).decode().strip()
-    require(
-        args.approved_revision == revision and args.ci_receipt, "approved revision and CI required"
-    )
-    require(not run(["git", "status", "--porcelain", "--ignore-submodules=none"]), "dirty checkout")
-    mobile = mobile_revision(revision)
-    review(evidence_json(args.ci_receipt), revision, mobile)
     print("Building approved revision and validating runtime settings", flush=True)
     run(cmd + ["--profile", "restore", "build"])
     volume = env["PRODUCTION_DB_VOLUME"]

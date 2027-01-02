@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Only on disposable GitHub-hosted workers. No connection to an existing stack.
+# Only on disposable workers. No connection to an existing stack.
 set -euo pipefail
-[[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted ]] || exit 2
+[[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted ]] ||
+  [[ ${ATTENDANCE_DISPOSABLE_VM:-} == 1 && ! -e /etc/smart-attendance ]] || exit 2
 umask 077
 unset STAGE_DB_PASSWORD STAGE_REDIS_PASSWORD STAGE_ADMIN_PASSWORD STAGE_SECRET_KEY STAGE_BFF_KEY
 tmp=$(mktemp -d)

@@ -11,3 +11,7 @@ dist/
 build/
 /backups/
 /storage/
+/cutover-private.pem
+/attendance-release
+/manual-approval
+/manual-approval.sig
