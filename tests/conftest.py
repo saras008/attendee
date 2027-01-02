@@ -64,6 +64,10 @@ async def _reset_database():
         await connection.execute(text("CREATE EXTENSION IF NOT EXISTS btree_gist"))
         await connection.execute(text("CREATE EXTENSION IF NOT EXISTS pgcrypto"))
         await connection.run_sync(Base.metadata.drop_all)
+        # A preceding Alembic upgrade leaves standalone reader functions behind.
+        # Restore the pre-migration fixture after dropping their table policies.
+        await connection.exec_driver_sql("DROP FUNCTION IF EXISTS public.office_reader_allowed(uuid, uuid)")
+        await connection.exec_driver_sql("DROP FUNCTION IF EXISTS public.security_reader_allowed(uuid, uuid)")
         await connection.run_sync(Base.metadata.create_all)
         await connection.execute(text(
             "ALTER TABLE offices ADD COLUMN IF NOT EXISTS location "
